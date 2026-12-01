@@ -164,7 +164,9 @@ func (g *GitClient) CheckoutBranch(branchName string) error {
 func (g *GitClient) PullLatest() error {
 	log.Info("📋 Starting to pull latest changes")
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
+	// plain rebase pull refuses, so the job could never resume.
+	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 
@@ -1602,7 +1604,9 @@ func (g *GitClient) CleanUntrackedInWorktree(worktreePath string) error {
 func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	log.Info("📋 Starting to pull latest changes in worktree: %s", worktreePath)
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
+	// plain rebase pull refuses, so the job could never resume.
+	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
 

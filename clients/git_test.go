@@ -1011,3 +1011,76 @@ func TestRedactURLCredentials(t *testing.T) {
 		}
 	}
 }
+
+// TestPullLatestInWorktree_ResumesWithUncommittedChanges covers a job interrupted
+// mid-edit (pod kill / OOM): the worktree is left dirty while origin moved on.
+// The pull must succeed and keep the interrupted edits, instead of failing with
+// "cannot pull with rebase: You have unstaged changes" forever.
+func TestPullLatestInWorktree_ResumesWithUncommittedChanges(t *testing.T) {
+	clonePath, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+
+	run(clonePath, "checkout", "-b", "job-branch")
+	if err := os.WriteFile(filepath.Join(clonePath, "tracked.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(clonePath, "add", "tracked.txt")
+	run(clonePath, "commit", "-m", "add tracked")
+	run(clonePath, "push", "-u", "origin", "job-branch")
+
+	// Origin moves ahead from a second clone.
+	other, err := os.MkdirTemp("", "git-other-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(other) }()
+	originURL, err := exec.Command("git", "-C", clonePath, "remote", "get-url", "origin").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("", "clone", "--branch", "job-branch", strings.TrimSpace(string(originURL)), other)
+	run(other, "config", "user.email", "test@example.com")
+	run(other, "config", "user.name", "Test User")
+	if err := os.WriteFile(filepath.Join(other, "remote.txt"), []byte("remote\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(other, "add", "remote.txt")
+	run(other, "commit", "-m", "remote change")
+	run(other, "push")
+
+	// The interrupted job's uncommitted work: one staged, one unstaged edit.
+	if err := os.WriteFile(filepath.Join(clonePath, "tracked.txt"), []byte("v2-interrupted\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clonePath, "README.md"), []byte("staged\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(clonePath, "add", "README.md")
+
+	if err := NewGitClient().PullLatestInWorktree(clonePath); err != nil {
+		t.Fatalf("PullLatestInWorktree with dirty tree: %v", err)
+	}
+
+	if _, err := os.Stat(filepath.Join(clonePath, "remote.txt")); err != nil {
+		t.Errorf("remote commit not pulled: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(clonePath, "tracked.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "v2-interrupted\n" {
+		t.Errorf("interrupted edit lost: got %q", got)
+	}
+	if out, _ := exec.Command("git", "-C", clonePath, "stash", "list").Output(); len(out) != 0 {
+		t.Errorf("autostash left an entry behind: %s", out)
+	}
+}
