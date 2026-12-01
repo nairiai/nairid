@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -1082,5 +1083,74 @@ func TestPullLatestInWorktree_ResumesWithUncommittedChanges(t *testing.T) {
 	}
 	if out, _ := exec.Command("git", "-C", clonePath, "stash", "list").Output(); len(out) != 0 {
 		t.Errorf("autostash left an entry behind: %s", out)
+	}
+}
+
+// TestPullLatestInWorktree_AutostashConflictResetsTree covers an interrupted edit
+// to the same line the remote changed: git exits 0 but leaves conflict markers,
+// which would make every later pull fail on unmerged files.
+func TestPullLatestInWorktree_AutostashConflictResetsTree(t *testing.T) {
+	clonePath, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+	write := func(path, content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run(clonePath, "checkout", "-b", "job-branch")
+	write(filepath.Join(clonePath, "f.txt"), "base\n")
+	run(clonePath, "add", "f.txt")
+	run(clonePath, "commit", "-m", "add f")
+	run(clonePath, "push", "-u", "origin", "job-branch")
+
+	other, err := os.MkdirTemp("", "git-other-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(other) }()
+	originURL, err := exec.Command("git", "-C", clonePath, "remote", "get-url", "origin").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("", "clone", "--branch", "job-branch", strings.TrimSpace(string(originURL)), other)
+	run(other, "config", "user.email", "test@example.com")
+	run(other, "config", "user.name", "Test User")
+	write(filepath.Join(other, "f.txt"), "remote\n")
+	run(other, "commit", "-am", "remote edit")
+	run(other, "push")
+
+	write(filepath.Join(clonePath, "f.txt"), "interrupted\n")
+
+	client := NewGitClient()
+	err = client.PullLatestInWorktree(clonePath)
+	if !errors.Is(err, ErrAutostashConflict) {
+		t.Fatalf("want ErrAutostashConflict, got %v", err)
+	}
+
+	got, _ := os.ReadFile(filepath.Join(clonePath, "f.txt"))
+	if string(got) != "remote\n" {
+		t.Errorf("tree not reset to pulled HEAD: f.txt = %q", got)
+	}
+	if out, _ := exec.Command("git", "-C", clonePath, "status", "--porcelain").Output(); len(out) != 0 {
+		t.Errorf("tree not clean after recovery: %s", out)
+	}
+	stash, _ := exec.Command("git", "-C", clonePath, "stash", "show", "-p", "stash@{0}").Output()
+	if !strings.Contains(string(stash), "+interrupted") {
+		t.Errorf("interrupted edit not kept in stash: %s", stash)
+	}
+
+	if err := client.PullLatestInWorktree(clonePath); err != nil {
+		t.Errorf("next resume pull should succeed, got %v", err)
 	}
 }

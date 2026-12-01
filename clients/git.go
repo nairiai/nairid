@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -169,6 +170,9 @@ func (g *GitClient) PullLatest() error {
 	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
+	if err == nil {
+		err = g.recoverAutostashConflict(cmd.Dir, output)
+	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -1609,6 +1613,9 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
+	if err == nil {
+		err = g.recoverAutostashConflict(worktreePath, output)
+	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -2125,4 +2132,25 @@ func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
 
 	log.Info("✅ Successfully moved worktree to %s", newPath)
 	return nil
+}
+
+// ErrAutostashConflict means the pull succeeded but re-applying the uncommitted
+// changes conflicted. The tree has been reset to the pulled HEAD and the changes
+// are kept in the stash, so the next pull starts clean.
+var ErrAutostashConflict = errors.New("uncommitted changes conflicted with the pulled commits and were kept in the git stash")
+
+// recoverAutostashConflict handles `git pull --autostash` exiting 0 while leaving
+// conflict markers behind; left alone, every later pull fails on unmerged files.
+func (g *GitClient) recoverAutostashConflict(dir string, pullOutput []byte) error {
+	if !strings.Contains(strings.ToLower(string(pullOutput)), "applying autostash resulted in conflicts") {
+		return nil
+	}
+	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash", dir)
+
+	reset := newRepoCommand("git", "reset", "--hard", "HEAD")
+	reset.Dir = dir
+	if out, err := reset.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w; resetting the conflicted tree failed: %v\nOutput: %s", ErrAutostashConflict, err, string(out))
+	}
+	return fmt.Errorf("%w\nOutput: %s", ErrAutostashConflict, string(pullOutput))
 }
