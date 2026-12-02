@@ -154,7 +154,10 @@ func (mh *MessageHandler) saveUnfinishedWork(jobData models.JobData, failurePref
 	if jobData.Mode == models.AgentModeAsk || mh.turns.isReleased(jobData.JobID) {
 		return
 	}
-	err := mh.gitUseCase.CommitStoppedWork(jobData.WorktreePath, jobData.BranchName)
+	branch, err := mh.gitUseCase.CommitStoppedWork(jobData.WorktreePath, jobData.BranchName)
+	if branch != jobData.BranchName {
+		mh.storeJobBranch(jobData.JobID, branch)
+	}
 	if err == nil {
 		return
 	}
@@ -162,6 +165,24 @@ func (mh *MessageHandler) saveUnfinishedWork(jobData models.JobData, failurePref
 	notice := fmt.Sprintf("%s: %v", failurePrefix, clients.RedactURLCredentials(err.Error()))
 	if sendErr := mh.sendSystemMessage(notice, jobData.ProcessedMessageID, jobData.JobID); sendErr != nil {
 		log.Error("❌ Failed to report the unsaved work of job %s: %v", jobData.JobID, sendErr)
+	}
+}
+
+// moveWorkToPushableBranch moves a turn's work off a branch nairid may not push and stores the new
+// branch on the job before anything is committed, so the work stays with the job if a later step
+// fails. It returns the job's branch for the rest of the turn.
+func (mh *MessageHandler) moveWorkToPushableBranch(jobID, jobBranch, worktreePath string) (string, error) {
+	branch, err := mh.gitUseCase.MoveWorkToPushableBranch(worktreePath, jobBranch)
+	if err != nil || branch == "" {
+		return jobBranch, err
+	}
+	mh.storeJobBranch(jobID, branch)
+	return branch, nil
+}
+
+func (mh *MessageHandler) storeJobBranch(jobID, branch string) {
+	if _, err := mh.appState.SetJobBranchName(jobID, branch); err != nil {
+		log.Error("❌ Failed to store branch %s on job %s: %v", branch, jobID, err)
 	}
 }
 

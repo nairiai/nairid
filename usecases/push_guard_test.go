@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -253,16 +254,20 @@ func TestPushGuard_DoesNotApplyToNairidsOwnPush(t *testing.T) {
 	}
 	writeHalfDoneFile(t, jobFolder)
 
-	if err := r.useCase.CommitStoppedWork(jobFolder, "nairid/job"); err != nil {
+	if _, err := r.useCase.CommitStoppedWork(jobFolder, "nairid/job"); err != nil {
 		t.Fatalf("CommitStoppedWork: %v", err)
 	}
 	if r.remoteBranch("nairid/job") == "" {
 		t.Error("nairid's save of the job's branch did not reach the remote")
 	}
 
+	mainBefore := r.remoteBranch("main")
 	r.git(r.repo, "commit", "-q", "--allow-empty", "-m", "on main")
-	if err := r.client.PushBranch("main"); err != nil {
-		t.Fatalf("nairid's own git was stopped by the hook: %v", err)
+	if err := r.client.PushBranch("main", "nairid/job"); !errors.Is(err, clients.ErrNotPushable) {
+		t.Fatalf("nairid's own push of the default branch: got %v, want nairid's own refusal", err)
+	}
+	if r.remoteBranch("main") != mainBefore {
+		t.Error("the default branch moved on the remote")
 	}
 }
 
