@@ -497,7 +497,7 @@ func (p *WorktreePool) unlinkFromDefaultBranch(wtPath, branchName string) error 
 	}
 	p.branchMu.Lock()
 	defer p.branchMu.Unlock()
-	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, "origin/"+defaultBranch)
+	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, "refs/remotes/origin/"+defaultBranch)
 	return err
 }
 

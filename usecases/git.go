@@ -1460,7 +1460,7 @@ func (g *GitUseCase) unlinkFromDefaultBranch(worktreePath, branchName, defaultBr
 		g.worktreePool.LockBranches()
 		defer g.worktreePool.UnlockBranches()
 	}
-	if _, err := g.gitClient.UnsetUpstreamIfInWorktree(worktreePath, branchName, "origin/"+defaultBranch); err != nil {
+	if _, err := g.gitClient.UnsetUpstreamIfInWorktree(worktreePath, branchName, "refs/remotes/origin/"+defaultBranch); err != nil {
 		return fmt.Errorf("failed to unlink branch %s from %s: %w", branchName, defaultBranch, err)
 	}
 	return nil

@@ -356,7 +356,7 @@ func currentBranchIn(dir string) (string, error) {
 // branchUpstreamIn reads the link from config, so it still answers after a fetch --prune removed
 // the remote-tracking ref the link names.
 func branchUpstreamIn(dir, branchName string) (string, error) {
-	cmd := newRepoCommand("git", "for-each-ref", "--format=%(upstream:short)", "refs/heads/"+branchName)
+	cmd := newRepoCommand("git", "for-each-ref", "--format=%(upstream)", "refs/heads/"+branchName)
 	cmd.Dir = dir
 	output, err := cmd.CombinedOutput()
 	if err != nil {
@@ -366,7 +366,7 @@ func branchUpstreamIn(dir, branchName string) (string, error) {
 }
 
 // CurrentBranchAndUpstreamInWorktree returns the checked-out branch and the branch it follows,
-// like "origin/main". Each is "" when there is none.
+// like "refs/remotes/origin/main". Each is "" when there is none.
 func (g *GitClient) CurrentBranchAndUpstreamInWorktree(worktreePath string) (string, string, error) {
 	branch, err := currentBranchIn(worktreePath)
 	if err != nil || branch == "" {
@@ -379,8 +379,8 @@ func (g *GitClient) CurrentBranchAndUpstreamInWorktree(worktreePath string) (str
 	return branch, upstream, nil
 }
 
-// UnsetUpstreamIfInWorktree clears branchName's link when it follows upstream, like "origin/main",
-// and leaves any other link alone. It reports whether it cleared the link.
+// UnsetUpstreamIfInWorktree clears branchName's link when it follows upstream, like
+// "refs/remotes/origin/main", and leaves any other link alone. It reports whether it cleared the link.
 func (g *GitClient) UnsetUpstreamIfInWorktree(worktreePath, branchName, upstream string) (bool, error) {
 	current, err := branchUpstreamIn(worktreePath, branchName)
 	if err != nil {

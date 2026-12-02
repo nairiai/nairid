@@ -135,22 +135,22 @@ func TestUnsetUpstreamIfInWorktree_ClearsOnlyTheLinkItIsGiven(t *testing.T) {
 	mustGit(t, clone, "branch", "--track", "follows-feature", "origin/feature")
 	mustGit(t, clone, "branch", "--no-track", "follows-none", "origin/main")
 
-	cleared, err := client.UnsetUpstreamIfInWorktree(clone, "follows-main", "origin/main")
+	cleared, err := client.UnsetUpstreamIfInWorktree(clone, "follows-main", "refs/remotes/origin/main")
 	if err != nil || !cleared {
 		t.Fatalf("UnsetUpstreamIfInWorktree(follows-main) = %v, %v; want true, nil", cleared, err)
 	}
 	if upstream := upstreamOf(t, clone, "follows-main"); upstream != "" {
 		t.Errorf("follows-main still follows %q", upstream)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-main", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-main", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a second call = %v, %v; want false, nil", cleared, err)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-none", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-none", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a branch with no link = %v, %v; want false, nil", cleared, err)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-feature", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-feature", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a branch with another link = %v, %v; want false, nil", cleared, err)
 	}
@@ -359,5 +359,21 @@ func TestPullLatestInWorktree_ABranchNameIsNeverReadAsAnOption(t *testing.T) {
 	}
 	if err != nil {
 		t.Errorf("a never-pushed branch should have nothing to pull: %v", err)
+	}
+}
+
+func TestUnsetUpstreamIfInWorktree_ALocalBranchNamedLikeTheLinkDoesNotHideIt(t *testing.T) {
+	withoutMachineGitConfig(t)
+	clone, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+	mustGit(t, clone, "branch", "origin/main")
+	mustGit(t, clone, "branch", "--track", "nairid/job", "refs/remotes/origin/main")
+
+	cleared, err := NewGitClient().UnsetUpstreamIfInWorktree(clone, "nairid/job", "refs/remotes/origin/main")
+	if err != nil || !cleared {
+		t.Fatalf("UnsetUpstreamIfInWorktree = %v, %v; want true, nil", cleared, err)
+	}
+	if upstream := mustGit(t, clone, "for-each-ref", "--format=%(upstream)", "refs/heads/nairid/job"); upstream != "" {
+		t.Errorf("nairid/job still follows %q", upstream)
 	}
 }
