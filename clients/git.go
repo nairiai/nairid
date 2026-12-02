@@ -379,6 +379,12 @@ func (g *GitClient) CurrentBranchAndUpstreamInWorktree(worktreePath string) (str
 	return branch, upstream, nil
 }
 
+// UpstreamOfBranchInWorktree returns the branch that branchName follows, like
+// "refs/remotes/origin/main", or "" when there is none.
+func (g *GitClient) UpstreamOfBranchInWorktree(worktreePath, branchName string) (string, error) {
+	return branchUpstreamIn(worktreePath, branchName)
+}
+
 // UnsetUpstreamIfInWorktree clears branchName's link when it follows upstream, like
 // "refs/remotes/origin/main", and leaves any other link alone. It reports whether it cleared the link.
 func (g *GitClient) UnsetUpstreamIfInWorktree(worktreePath, branchName, upstream string) (bool, error) {
