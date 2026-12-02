@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -253,6 +254,7 @@ func fakeGHWithAnOpenPR(t *testing.T) {
 // oneResumeAtATime is a CLI that, like Codex, refuses to resume a session another call is still resuming.
 type oneResumeAtATime struct {
 	services.CLIAgent
+	failOn   string
 	mu       sync.Mutex
 	resuming bool
 	asked    []string
@@ -263,13 +265,13 @@ const resumeTakes = 100 * time.Millisecond
 
 func (a *oneResumeAtATime) resume(prompt string) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
+	a.asked = append(a.asked, prompt)
 	if a.resuming {
 		a.refused++
 		a.mu.Unlock()
 		return nil, errors.New("thread-store conflict: thread already has an active writer")
 	}
 	a.resuming = true
-	a.asked = append(a.asked, prompt)
 	a.mu.Unlock()
 
 	time.Sleep(resumeTakes)
@@ -277,6 +279,9 @@ func (a *oneResumeAtATime) resume(prompt string) (*services.CLIAgentResult, erro
 	a.mu.Lock()
 	a.resuming = false
 	a.mu.Unlock()
+	if prompt == a.failOn {
+		return nil, errors.New("agent failed")
+	}
 	return &services.CLIAgentResult{Output: "Written by the agent"}, nil
 }
 
@@ -288,64 +293,114 @@ func (a *oneResumeAtATime) ContinueConversationInDir(_, prompt, _ string) (*serv
 	return a.resume(prompt)
 }
 
-func TestWritingThePR_AsksForTheTitleThenTheTextNeverBothAtOnce(t *testing.T) {
-	notReleased := func() bool { return false }
-	tests := []struct {
-		name        string
-		gh          func(t *testing.T)
-		titlePrompt string
-		writePR     func(r *stoppedJobRepo) error
-	}{
-		{
-			name:        "new PR",
-			gh:          func(t *testing.T) { fakeGH(t) },
-			titlePrompt: PRTitleGenerationPrompt("agent-branch"),
-			writePR: func(r *stoppedJobRepo) error {
-				_, err := r.useCase.handlePRCreationOrUpdate("session", "agent-branch", "", notReleased)
-				return err
-			},
-		},
-		{
-			name:        "new PR from a worktree",
-			gh:          func(t *testing.T) { fakeGH(t) },
-			titlePrompt: PRTitleGenerationPrompt("agent-branch"),
-			writePR: func(r *stoppedJobRepo) error {
-				_, err := r.useCase.handlePRCreationOrUpdateInWorktree("session", "agent-branch", "", r.worktree, notReleased)
-				return err
-			},
-		},
-		{
-			name:        "open PR",
-			gh:          fakeGHWithAnOpenPR,
-			titlePrompt: PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
-			writePR: func(r *stoppedJobRepo) error {
-				return r.useCase.updatePRTitleAndDescriptionIfNeeded("session", "agent-branch", "")
-			},
-		},
-		{
-			name:        "open PR from a worktree",
-			gh:          fakeGHWithAnOpenPR,
-			titlePrompt: PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
-			writePR: func(r *stoppedJobRepo) error {
-				return r.useCase.updatePRTitleAndDescriptionInWorktreeIfNeeded("session", "agent-branch", "", r.worktree)
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			r := newStoppedJobRepo(t)
-			tt.gh(t)
-			agent := &oneResumeAtATime{}
-			r.useCase.claudeService = agent
+// writingThePR is one place that asks the agent for a PR's title and text, with the errors it has always returned.
+type writingThePR struct {
+	name           string
+	gh             func(t *testing.T)
+	titlePrompt    string
+	textPrompt     string
+	titleFailedErr string
+	textFailedErr  string
+	writePR        func(r *stoppedJobRepo) error
+}
 
-			if err := tt.writePR(r); err != nil {
+func notReleased() bool { return false }
+
+var writingThePRPlaces = []writingThePR{
+	{
+		name:           "new PR",
+		gh:             func(t *testing.T) { fakeGH(t) },
+		titlePrompt:    PRTitleGenerationPrompt("agent-branch"),
+		textPrompt:     PRDescriptionGenerationPrompt("agent-branch", ""),
+		titleFailedErr: "failed to generate PR title with Claude: claude failed to generate PR title: agent failed",
+		textFailedErr:  "failed to generate PR body with Claude: claude failed to generate PR body: agent failed",
+		writePR: func(r *stoppedJobRepo) error {
+			_, err := r.useCase.handlePRCreationOrUpdate("session", "agent-branch", "", notReleased)
+			return err
+		},
+	},
+	{
+		name:           "new PR from a worktree",
+		gh:             func(t *testing.T) { fakeGH(t) },
+		titlePrompt:    PRTitleGenerationPrompt("agent-branch"),
+		textPrompt:     PRDescriptionGenerationPrompt("agent-branch", ""),
+		titleFailedErr: "failed to generate PR title with Claude: claude failed to generate PR title: agent failed",
+		textFailedErr:  "failed to generate PR body with Claude: claude failed to generate PR body: agent failed",
+		writePR: func(r *stoppedJobRepo) error {
+			_, err := r.useCase.handlePRCreationOrUpdateInWorktree("session", "agent-branch", "", r.worktree, notReleased)
+			return err
+		},
+	},
+	{
+		name:           "open PR",
+		gh:             fakeGHWithAnOpenPR,
+		titlePrompt:    PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
+		textPrompt:     PRDescriptionUpdatePrompt("Earlier PR", "agent-branch"),
+		titleFailedErr: "failed to generate updated PR title with Claude: claude failed to generate updated PR title: agent failed",
+		textFailedErr:  "failed to generate updated PR description with Claude: claude failed to generate updated PR description: agent failed",
+		writePR: func(r *stoppedJobRepo) error {
+			return r.useCase.updatePRTitleAndDescriptionIfNeeded("session", "agent-branch", "")
+		},
+	},
+	{
+		name:           "open PR from a worktree",
+		gh:             fakeGHWithAnOpenPR,
+		titlePrompt:    PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
+		textPrompt:     PRDescriptionUpdatePrompt("Earlier PR", "agent-branch"),
+		titleFailedErr: "failed to generate updated PR title: claude failed to generate updated PR title: agent failed",
+		textFailedErr:  "failed to generate updated PR description: claude failed to generate updated PR description: agent failed",
+		writePR: func(r *stoppedJobRepo) error {
+			return r.useCase.updatePRTitleAndDescriptionInWorktreeIfNeeded("session", "agent-branch", "", r.worktree)
+		},
+	},
+}
+
+func (w writingThePR) run(t *testing.T, failOn string) (*oneResumeAtATime, error) {
+	t.Helper()
+	r := newStoppedJobRepo(t)
+	w.gh(t)
+	agent := &oneResumeAtATime{failOn: failOn}
+	r.useCase.claudeService = agent
+	return agent, w.writePR(r)
+}
+
+func TestWritingThePR_AsksForTheTitleThenTheTextNeverBothAtOnce(t *testing.T) {
+	for _, place := range writingThePRPlaces {
+		t.Run(place.name, func(t *testing.T) {
+			agent, err := place.run(t, "")
+			if err != nil {
 				t.Fatalf("writing the PR: %v", err)
 			}
 			if agent.refused != 0 {
 				t.Errorf("%d resume(s) started while another resume of the same session was running", agent.refused)
 			}
-			if len(agent.asked) != 2 || agent.asked[0] != tt.titlePrompt {
-				t.Errorf("want the title prompt, then the text prompt; got %d prompts: %.60q", len(agent.asked), agent.asked)
+			if want := []string{place.titlePrompt, place.textPrompt}; !slices.Equal(agent.asked, want) {
+				t.Errorf("want the title prompt, then the text prompt; got %.60q", agent.asked)
+			}
+		})
+	}
+}
+
+func TestWritingThePR_AFailedTitleIsReturnedWithoutAskingForTheText(t *testing.T) {
+	for _, place := range writingThePRPlaces {
+		t.Run(place.name, func(t *testing.T) {
+			agent, err := place.run(t, place.titlePrompt)
+			if err == nil || err.Error() != place.titleFailedErr {
+				t.Errorf("got error %v, want %q", err, place.titleFailedErr)
+			}
+			if want := []string{place.titlePrompt}; !slices.Equal(agent.asked, want) {
+				t.Errorf("want only the title prompt; got %.60q", agent.asked)
+			}
+		})
+	}
+}
+
+func TestWritingThePR_AFailedTextIsReturned(t *testing.T) {
+	for _, place := range writingThePRPlaces {
+		t.Run(place.name, func(t *testing.T) {
+			_, err := place.run(t, place.textPrompt)
+			if err == nil || err.Error() != place.textFailedErr {
+				t.Errorf("got error %v, want %q", err, place.textFailedErr)
 			}
 		})
 	}

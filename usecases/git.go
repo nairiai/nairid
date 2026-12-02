@@ -548,14 +548,12 @@ func (g *GitUseCase) handlePRCreationOrUpdate(
 
 	// One call after the other: Codex refuses a second resume of a session that is still being resumed.
 	prTitle, titleErr := g.generatePRTitleWithClaude(sessionID, branchName)
-	prBody, bodyErr := g.generatePRBodyWithClaude(sessionID, branchName, threadLink)
-
-	// Check for errors
 	if titleErr != nil {
 		log.Error("❌ Failed to generate PR title with Claude: %v", titleErr)
 		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleErr)
 	}
 
+	prBody, bodyErr := g.generatePRBodyWithClaude(sessionID, branchName, threadLink)
 	if bodyErr != nil {
 		log.Error("❌ Failed to generate PR body with Claude: %v", bodyErr)
 		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyErr)
@@ -993,19 +991,17 @@ func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, 
 	}
 
 	updatedTitle, titleUpdateErr := g.generateUpdatedPRTitleWithClaude(sessionID, branchName, currentTitle)
+	if titleUpdateErr != nil {
+		log.Error("❌ Failed to generate updated PR title with Claude: %v", titleUpdateErr)
+		return fmt.Errorf("failed to generate updated PR title with Claude: %w", titleUpdateErr)
+	}
+
 	updatedDescription, descriptionUpdateErr := g.generateUpdatedPRDescriptionWithClaude(
 		sessionID,
 		branchName,
 		currentDescription,
 		threadLink,
 	)
-
-	// Check for errors
-	if titleUpdateErr != nil {
-		log.Error("❌ Failed to generate updated PR title with Claude: %v", titleUpdateErr)
-		return fmt.Errorf("failed to generate updated PR title with Claude: %w", titleUpdateErr)
-	}
-
 	if descriptionUpdateErr != nil {
 		log.Error("❌ Failed to generate updated PR description with Claude: %v", descriptionUpdateErr)
 		return fmt.Errorf("failed to generate updated PR description with Claude: %w", descriptionUpdateErr)
@@ -1782,13 +1778,12 @@ func (g *GitUseCase) handlePRCreationOrUpdateInWorktree(
 	log.Info("🆕 No existing PR found - creating new PR from worktree")
 
 	prTitle, titleErr := g.generatePRTitleWithClaudeInWorktree(sessionID, branchName, worktreePath)
-	prBody, bodyErr := g.generatePRBodyWithClaudeInWorktree(sessionID, branchName, threadLink, worktreePath)
-
 	if titleErr != nil {
 		log.Error("❌ Failed to generate PR title with Claude: %v", titleErr)
 		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleErr)
 	}
 
+	prBody, bodyErr := g.generatePRBodyWithClaudeInWorktree(sessionID, branchName, threadLink, worktreePath)
 	if bodyErr != nil {
 		log.Error("❌ Failed to generate PR body with Claude: %v", bodyErr)
 		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyErr)
@@ -1886,15 +1881,14 @@ func (g *GitUseCase) updatePRTitleAndDescriptionInWorktreeIfNeeded(
 	}
 
 	updatedTitle, titleUpdateErr := g.generateUpdatedPRTitleWithClaudeInWorktree(sessionID, branchName, currentTitle, worktreePath)
-	updatedDescription, descriptionUpdateErr := g.generateUpdatedPRDescriptionWithClaudeInWorktree(
-		sessionID, branchName, currentDescription, threadLink, worktreePath,
-	)
-
 	if titleUpdateErr != nil {
 		log.Error("❌ Failed to generate updated PR title: %v", titleUpdateErr)
 		return fmt.Errorf("failed to generate updated PR title: %w", titleUpdateErr)
 	}
 
+	updatedDescription, descriptionUpdateErr := g.generateUpdatedPRDescriptionWithClaudeInWorktree(
+		sessionID, branchName, currentDescription, threadLink, worktreePath,
+	)
 	if descriptionUpdateErr != nil {
 		log.Error("❌ Failed to generate updated PR description: %v", descriptionUpdateErr)
 		return fmt.Errorf("failed to generate updated PR description: %w", descriptionUpdateErr)
