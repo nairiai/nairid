@@ -37,10 +37,7 @@ func (c *CodexClient) StartNewSession(ctx context.Context, prompt string, option
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := clients.BuildAgentCommandWithContext(ctx, "codex", args...)
-	if c.workDir != "" {
-		cmd.Dir = c.workDir
-	}
+	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, c.folder(options), "codex", args...)
 
 	log.Info("Running Codex command (timeout: %s)", timeout)
 	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
@@ -68,10 +65,7 @@ func (c *CodexClient) ContinueSession(ctx context.Context, threadID, prompt stri
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := clients.BuildAgentCommandWithContext(ctx, "codex", args...)
-	if c.workDir != "" {
-		cmd.Dir = c.workDir
-	}
+	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, c.folder(options), "codex", args...)
 
 	log.Info("Running Codex command (timeout: %s)", timeout)
 	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
@@ -82,6 +76,14 @@ func (c *CodexClient) ContinueSession(ctx context.Context, threadID, prompt stri
 	log.Info("Codex command completed successfully, outputLength: %d", len(result))
 	log.Info("📋 Completed successfully - continued Codex session")
 	return result, nil
+}
+
+// folder is the job's folder, or the one the client was made with when the call names none.
+func (c *CodexClient) folder(options *clients.CodexOptions) string {
+	if options != nil && options.WorkDir != "" {
+		return options.WorkDir
+	}
+	return c.workDir
 }
 
 // handleCommandError converts a clients.CommandError to a core.ErrClaudeCommandErr,
@@ -113,9 +115,8 @@ func (c *CodexClient) buildBaseArgs(options *clients.CodexOptions) []string {
 
 	// GLOBAL OPTIONS (before 'exec' subcommand)
 
-	// Working directory
-	if c.workDir != "" {
-		args = append(args, "-C", c.workDir)
+	if folder := c.folder(options); folder != "" {
+		args = append(args, "-C", folder)
 	}
 
 	// Model selection

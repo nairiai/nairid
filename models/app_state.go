@@ -62,6 +62,9 @@ type JobData struct {
 	// pull_request_id stays as it was, for older versions that know only that key. This version always
 	// writes the list, also when it is empty, so a missing key means an older version wrote the job.
 	PullRequests []JobPullRequest `json:"pull_requests"`
+	// The folder the coding tool's session began in. Empty for a job of an agent with no repository,
+	// and for a job an older version began: its tool began in WorktreePath, or where nairid was started.
+	SessionFolder string `json:"session_folder,omitempty"`
 }
 
 type JobPullRequest struct {

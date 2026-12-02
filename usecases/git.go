@@ -372,7 +372,9 @@ func (g *GitUseCase) resetAndPullDefaultBranch() (string, error) {
 	return defaultBranch, nil
 }
 
-func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID string, released func() bool) (*AutoCommitResult, error) {
+// toolFolder is the folder the turn's tool ran in. Its session is asked for the texts from there,
+// because Claude Code and OpenCode keep their sessions per folder.
+func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID, toolFolder string, released func() bool) (*AutoCommitResult, error) {
 	log.Info("📋 Starting to auto-commit changes if needed")
 
 	// Check if we're in repo mode
@@ -412,7 +414,7 @@ func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID string, rel
 	log.Info("✅ Uncommitted changes detected - proceeding with auto-commit")
 
 	// Generate commit message using Claude
-	commitMessage, err := g.generateCommitMessageWithClaude(sessionID, currentBranch)
+	commitMessage, err := g.generateCommitMessageWithClaude(sessionID, toolFolder, currentBranch)
 	if err != nil {
 		log.Error("❌ Failed to generate commit message with Claude: %v", err)
 		return nil, fmt.Errorf("failed to generate commit message with Claude: %w", err)
@@ -459,7 +461,7 @@ func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID string, rel
 	if released() {
 		return nil, ErrJobReleased
 	}
-	prResult, err := g.handlePRCreationOrUpdate(sessionID, currentBranch, threadLink, released)
+	prResult, err := g.handlePRCreationOrUpdate(sessionID, toolFolder, currentBranch, threadLink, released)
 	if err != nil {
 		log.Error("❌ Failed to handle PR creation/update: %v", err)
 		return nil, fmt.Errorf("failed to handle PR creation/update: %w", err)
@@ -495,12 +497,12 @@ func (g *GitUseCase) generateRandomBranchName() (string, error) {
 	return finalBranchName, nil
 }
 
-func (g *GitUseCase) generateCommitMessageWithClaude(sessionID, branchName string) (string, error) {
+func (g *GitUseCase) generateCommitMessageWithClaude(sessionID, toolFolder, branchName string) (string, error) {
 	log.Info("🤖 Asking Claude to generate commit message")
 
 	prompt := CommitMessageGenerationPrompt(branchName)
 
-	result, err := g.claudeService.ContinueConversation(sessionID, prompt)
+	result, err := g.claudeService.ContinueConversationInDir(sessionID, prompt, toolFolder)
 	if err != nil {
 		return "", fmt.Errorf("claude failed to generate commit message: %w", err)
 	}
@@ -509,7 +511,7 @@ func (g *GitUseCase) generateCommitMessageWithClaude(sessionID, branchName strin
 }
 
 func (g *GitUseCase) handlePRCreationOrUpdate(
-	sessionID, branchName, threadLink string,
+	sessionID, toolFolder, branchName, threadLink string,
 	released func() bool,
 ) (*AutoCommitResult, error) {
 	log.Info("📋 Starting to handle PR creation or update for branch: %s", branchName)
@@ -533,7 +535,7 @@ func (g *GitUseCase) handlePRCreationOrUpdate(
 		}
 
 		// Update PR title and description based on new changes
-		if err := g.updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, threadLink); err != nil {
+		if err := g.updatePRTitleAndDescriptionIfNeeded(sessionID, toolFolder, branchName, threadLink); err != nil {
 			log.Error("❌ Failed to update PR title/description: %v", err)
 			// Log error but don't fail the entire operation
 		}
@@ -557,13 +559,13 @@ func (g *GitUseCase) handlePRCreationOrUpdate(
 
 	// Start PR title generation
 	go func() {
-		output, err := g.generatePRTitleWithClaude(sessionID, branchName)
+		output, err := g.generatePRTitleWithClaude(sessionID, toolFolder, branchName)
 		titleChan <- CLIAgentResult{Output: output, Err: err}
 	}()
 
 	// Start PR body generation
 	go func() {
-		output, err := g.generatePRBodyWithClaude(sessionID, branchName, threadLink)
+		output, err := g.generatePRBodyWithClaude(sessionID, toolFolder, branchName, threadLink)
 		bodyChan <- CLIAgentResult{Output: output, Err: err}
 	}()
 
@@ -616,12 +618,12 @@ func (g *GitUseCase) handlePRCreationOrUpdate(
 	}, nil
 }
 
-func (g *GitUseCase) generatePRTitleWithClaude(sessionID, branchName string) (string, error) {
+func (g *GitUseCase) generatePRTitleWithClaude(sessionID, toolFolder, branchName string) (string, error) {
 	log.Info("🤖 Asking Claude to generate PR title")
 
 	prompt := PRTitleGenerationPrompt(branchName)
 
-	result, err := g.claudeService.ContinueConversation(sessionID, prompt)
+	result, err := g.claudeService.ContinueConversationInDir(sessionID, prompt, toolFolder)
 	if err != nil {
 		return "", fmt.Errorf("claude failed to generate PR title: %w", err)
 	}
@@ -629,7 +631,7 @@ func (g *GitUseCase) generatePRTitleWithClaude(sessionID, branchName string) (st
 	return clients.SanitizePRTitle(result.Output), nil
 }
 
-func (g *GitUseCase) generatePRBodyWithClaude(sessionID, branchName, threadLink string) (string, error) {
+func (g *GitUseCase) generatePRBodyWithClaude(sessionID, toolFolder, branchName, threadLink string) (string, error) {
 	log.Info("🤖 Asking Claude to generate PR body")
 
 	// Look for GitHub PR template
@@ -641,7 +643,7 @@ func (g *GitUseCase) generatePRBodyWithClaude(sessionID, branchName, threadLink 
 
 	prompt := PRDescriptionGenerationPrompt(branchName, prTemplate)
 
-	result, err := g.claudeService.ContinueConversation(sessionID, prompt)
+	result, err := g.claudeService.ContinueConversationInDir(sessionID, prompt, toolFolder)
 	if err != nil {
 		return "", fmt.Errorf("claude failed to generate PR body: %w", err)
 	}
@@ -1000,7 +1002,7 @@ func (g *GitUseCase) CleanupStaleBranches() error {
 	return nil
 }
 
-func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, threadLink string) error {
+func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, toolFolder, branchName, threadLink string) error {
 	log.Info("📋 Starting to update PR title and description if needed for branch: %s", branchName)
 
 	// Get current PR title and description
@@ -1022,7 +1024,7 @@ func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, 
 
 	// Start updated PR title generation
 	go func() {
-		output, err := g.generateUpdatedPRTitleWithClaude(sessionID, branchName, currentTitle)
+		output, err := g.generateUpdatedPRTitleWithClaude(sessionID, toolFolder, branchName, currentTitle)
 		titleUpdateChan <- CLIAgentResult{Output: output, Err: err}
 	}()
 
@@ -1030,6 +1032,7 @@ func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, 
 	go func() {
 		output, err := g.generateUpdatedPRDescriptionWithClaude(
 			sessionID,
+			toolFolder,
 			branchName,
 			currentDescription,
 			threadLink,
@@ -1083,12 +1086,12 @@ func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, 
 	return nil
 }
 
-func (g *GitUseCase) generateUpdatedPRTitleWithClaude(sessionID, branchName, currentTitle string) (string, error) {
+func (g *GitUseCase) generateUpdatedPRTitleWithClaude(sessionID, toolFolder, branchName, currentTitle string) (string, error) {
 	log.Info("🤖 Asking Claude to generate updated PR title")
 
 	prompt := PRTitleUpdatePrompt(currentTitle, branchName)
 
-	result, err := g.claudeService.ContinueConversation(sessionID, prompt)
+	result, err := g.claudeService.ContinueConversationInDir(sessionID, prompt, toolFolder)
 	if err != nil {
 		return "", fmt.Errorf("claude failed to generate updated PR title: %w", err)
 	}
@@ -1097,7 +1100,7 @@ func (g *GitUseCase) generateUpdatedPRTitleWithClaude(sessionID, branchName, cur
 }
 
 func (g *GitUseCase) generateUpdatedPRDescriptionWithClaude(
-	sessionID, branchName, currentDescription, threadLink string,
+	sessionID, toolFolder, branchName, currentDescription, threadLink string,
 ) (string, error) {
 	log.Info("🤖 Asking Claude to generate updated PR description")
 
@@ -1106,7 +1109,7 @@ func (g *GitUseCase) generateUpdatedPRDescriptionWithClaude(
 
 	prompt := PRDescriptionUpdatePrompt(currentDescriptionClean, branchName)
 
-	result, err := g.claudeService.ContinueConversation(sessionID, prompt)
+	result, err := g.claudeService.ContinueConversationInDir(sessionID, prompt, toolFolder)
 	if err != nil {
 		return "", fmt.Errorf("claude failed to generate updated PR description: %w", err)
 	}
