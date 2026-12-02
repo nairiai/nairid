@@ -2141,8 +2141,16 @@ var ErrAutostashConflict = errors.New("uncommitted changes conflicted with the p
 
 // recoverAutostashConflict handles `git pull --autostash` exiting 0 while leaving
 // conflict markers behind; left alone, every later pull fails on unmerged files.
+// It checks for unmerged paths rather than parsing the output, whose wording
+// differs between git versions and between the rebase and fast-forward paths.
 func (g *GitClient) recoverAutostashConflict(dir string, pullOutput []byte) error {
-	if !strings.Contains(strings.ToLower(string(pullOutput)), "applying autostash resulted in conflicts") {
+	unmerged := newRepoCommand("git", "diff", "--name-only", "--diff-filter=U")
+	unmerged.Dir = dir
+	out, err := unmerged.Output()
+	if err != nil {
+		return fmt.Errorf("checking for unmerged files after pull: %w", err)
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
 		return nil
 	}
 	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash", dir)
