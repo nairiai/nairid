@@ -765,6 +765,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		Repos:              jobData.Repos,
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -856,6 +857,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			UpdatedAt:          time.Now(),
 			StartedAt:          jobData.StartedAt,
 			PullRequests:       jobData.PullRequests,
+			Repos:              jobData.Repos,
 		}
 		if updateErr := mh.appState.UpdateJobData(payload.JobID, failedJob); updateErr != nil {
 			log.Error("❌ Failed to mark job as failed: %v", updateErr)
@@ -955,6 +957,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       pullRequests,
+		Repos:              jobData.Repos,
 	}, assistantMsg); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)
 		return fmt.Errorf("failed to persist final job state: %w", err)

@@ -65,6 +65,17 @@ type JobData struct {
 	// Whether the coding tool's session began in the job's folder. False for a job of an agent with no
 	// repository, and for a job an older version began: its tool began in WorktreePath, or where nairid was started.
 	SessionInJobFolder bool `json:"session_in_job_folder,omitempty"`
+	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
+	Repos []JobRepo `json:"repos,omitempty"`
+}
+
+// JobRepo is one repo of a job in a job folder.
+type JobRepo struct {
+	Repo         string           `json:"repo"` // as in acme/api
+	ClonePath    string           `json:"clone_path"`
+	WorktreePath string           `json:"worktree_path"`
+	BranchName   string           `json:"branch_name"`
+	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
 }
 
 type JobPullRequest struct {
@@ -119,7 +130,36 @@ func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
 func copyOfJob(job *JobData) JobData {
 	copied := *job
 	copied.PullRequests = slices.Clone(job.PullRequests)
+	copied.Repos = copyOfRepos(job.Repos)
 	return copied
+}
+
+func copyOfRepos(repos []JobRepo) []JobRepo {
+	copied := slices.Clone(repos)
+	for i := range copied {
+		copied[i].PullRequests = slices.Clone(copied[i].PullRequests)
+	}
+	return copied
+}
+
+// An older version reads only the job's own branch and folder. With the branch name and the job folder there,
+// it ends the job with an error at its next turn: an empty branch name would crash it, and the folder of one
+// repo would let it go on in that repo alone.
+func checkJobFolderJob(job JobData) error {
+	if len(job.Repos) == 0 {
+		return nil
+	}
+	if job.BranchName == "" {
+		return fmt.Errorf("job %s has repos but no branch name", job.JobID)
+	}
+	for _, repo := range job.Repos {
+		inside, err := filepath.Rel(job.WorktreePath, repo.WorktreePath)
+		if job.WorktreePath == "" || err != nil || inside == "." || !filepath.IsLocal(inside) {
+			return fmt.Errorf("job %s has repos, so its folder must be the job folder that holds them, not %q",
+				job.JobID, job.WorktreePath)
+		}
+	}
+	return nil
 }
 
 // QueuedMessage represents a message that has been queued for processing but not yet started
@@ -222,9 +262,13 @@ func (a *AppState) GetAgentID() string {
 
 // UpdateJobData updates or creates job data for a given JobID
 func (a *AppState) UpdateJobData(jobID string, data JobData) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -402,6 +446,9 @@ func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error 
 // be sent, and the message as done. Written apart, a crash between them gives a second reply:
 // a job still in progress is run again, and a message not yet done is delivered again.
 func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[data.JobID]
@@ -409,6 +456,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
 		a.outbox[reply.ID] = reply
@@ -446,6 +494,7 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	for jobID, jobData := range jobs {
 		copied := *jobData
 		copied.PullRequests = storedPullRequests(jobData.PullRequests)
+		copied.Repos = copyOfRepos(jobData.Repos)
 		a.jobs[jobID] = &copied
 	}
 	for msgID, queuedMsg := range queued {
