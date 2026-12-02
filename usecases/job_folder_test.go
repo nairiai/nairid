@@ -904,6 +904,14 @@ func TestCleanupOrphanedJobFolders_KeepsAFolderWithWorkThatIsNotOnGitHub(t *test
 				t.Fatal(err)
 			}
 		}},
+		{"a link named like a file nairid puts there", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
+			original := JobFolderFiles
+			JobFolderFiles = []string{"AGENTS.md"}
+			t.Cleanup(func() { JobFolderFiles = original })
+			if err := os.Symlink(t.TempDir(), filepath.Join(folder, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"a link in place of a repo folder", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
 			moveAndLink(t, repos[1].WorktreePath)
 		}},
