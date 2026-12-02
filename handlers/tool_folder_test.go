@@ -196,20 +196,24 @@ func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 	}
 }
 
-func TestEveryWriteOfAFollowUpKeepsSessionInJobFolder(t *testing.T) {
+func TestEveryWriteOfAFollowUpKeepsWhereAndHowItsSessionBegan(t *testing.T) {
 	t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
 	agent := &effortRecordingAgent{}
 	handler := startHandlerLikeAFreshProcess(t, agent, filepath.Join(t.TempDir(), "state.json"), quietBackend(t))
 	if err := handler.appState.UpdateJobData("j1", models.JobData{
 		JobID: "j1", ClaudeSessionID: "session-1", Status: models.JobStatusCompleted, Mode: models.AgentModeExecute,
-		SessionInJobFolder: true,
+		SessionInJobFolder: true, SessionHasRules: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assertKept := func(when string) {
 		t.Helper()
-		if job, _ := handler.appState.GetJobData("j1"); !job.SessionInJobFolder {
+		job, _ := handler.appState.GetJobData("j1")
+		if !job.SessionInJobFolder {
 			t.Errorf("%s the job lost session_in_job_folder", when)
+		}
+		if !job.SessionHasRules {
+			t.Errorf("%s the job lost session_has_rules", when)
 		}
 	}
 	agent.duringTurn = func() { assertKept("while a follow-up runs,") }

@@ -65,6 +65,9 @@ type JobData struct {
 	// Whether the coding tool's session began in the job's folder. False for a job of an agent with no
 	// repository, and for a job an older version began: its tool began in WorktreePath, or where nairid was started.
 	SessionInJobFolder bool `json:"session_in_job_folder,omitempty"`
+	// Whether the job's Claude Code session began with Nairi's rules in its system prompt. Claude Code keeps
+	// the system prompt of a session's first turn, so a session begun without them gets them in front of each message.
+	SessionHasRules bool `json:"session_has_rules,omitempty"`
 }
 
 type JobPullRequest struct {
