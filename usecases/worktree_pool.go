@@ -484,20 +484,16 @@ func (p *WorktreePool) deleteBranch(branchName string) {
 	}
 }
 
-// unlinkFromDefaultBranch clears the link to origin/<default> that pool branches made before
-// --no-track carry. The default branch is looked up only for a branch that has a link.
-func (p *WorktreePool) unlinkFromDefaultBranch(wtPath, branchName string) error {
-	_, upstream, err := p.gitClient.CurrentBranchAndUpstreamInWorktree(wtPath)
+// unlinkPoolBranch clears the link that pool branches made before --no-track carry. No job has used
+// a pool branch, so any link is cleared, without asking origin which branch is the default.
+func (p *WorktreePool) unlinkPoolBranch(wtPath, branchName string) error {
+	upstream, err := p.gitClient.UpstreamOfBranchInWorktree(wtPath, branchName)
 	if err != nil || upstream == "" {
-		return err
-	}
-	defaultBranch, err := p.gitClient.GetDefaultBranch()
-	if err != nil {
 		return err
 	}
 	p.branchMu.Lock()
 	defer p.branchMu.Unlock()
-	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, "origin/"+defaultBranch)
+	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, upstream)
 	return err
 }
 
@@ -750,8 +746,8 @@ func (p *WorktreePool) ReclaimOrphanedPoolWorktrees() error {
 			continue
 		}
 
-		if err := p.unlinkFromDefaultBranch(wtPath, branchName); err != nil {
-			log.Warn("⚠️ Failed to unlink reclaimed worktree %s from the default branch: %v", wtPath, err)
+		if err := p.unlinkPoolBranch(wtPath, branchName); err != nil {
+			log.Warn("⚠️ Failed to unlink reclaimed worktree %s: %v", wtPath, err)
 			continue
 		}
 
