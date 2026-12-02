@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -25,7 +26,7 @@ const pushGuardHook = "#!/bin/sh\n" + pushGuardMarker + `
 default_branch=$(git symbolic-ref --quiet "refs/remotes/$1/HEAD" 2>/dev/null)
 default_branch=${default_branch#"refs/remotes/$1/"}
 if [ -z "$default_branch" ]; then
-	default_branch=$(git ls-remote --symref "$1" HEAD </dev/null 2>/dev/null |
+	default_branch=$(git ls-remote --symref -- "$1" HEAD </dev/null 2>/dev/null |
 		sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')
 fi
 [ -n "$default_branch" ] || exit 0
@@ -40,15 +41,26 @@ done
 exit 0
 `
 
+// pushGuardWarnings holds each repo and reason this process has already warned about.
+var (
+	pushGuardWarnings sync.Map
+	warnNoPushGuard   = log.Warn
+)
+
 // InstallPushGuard writes nairid's pre-push hook into the repo, for an agent with a repo. A repo
-// with its own pre-push hook, or a core.hooksPath at any level, gets none, and nairid logs a warning.
+// with its own pre-push hook, a core.hooksPath at any level, a linked hooks folder or Git LFS gets
+// none, and nairid logs a warning once.
 func (g *GitUseCase) InstallPushGuard() {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode || !clients.IsRepoMode() {
 		return
 	}
-	if err := g.installPushGuard(repoContext.RepoPath); err != nil {
-		log.Warn("⚠️ No pre-push hook against pushes to the default branch: %v", err)
+	err := g.installPushGuard(repoContext.RepoPath)
+	if err == nil {
+		return
+	}
+	if _, warned := pushGuardWarnings.LoadOrStore(repoContext.RepoPath+"\n"+err.Error(), true); !warned {
+		warnNoPushGuard("⚠️ No pre-push hook against pushes to the default branch: %v", err)
 	}
 }
 
@@ -69,35 +81,85 @@ func (g *GitUseCase) installPushGuard(repoPath string) error {
 	}
 
 	dir := filepath.Join(repoPath, ".git", "hooks")
-	hookPath := filepath.Join(dir, "pre-push")
-	info, err := os.Lstat(hookPath)
+	dirInfo, err := os.Lstat(dir)
+	hasDir := err == nil
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case !dirInfo.IsDir():
+		return fmt.Errorf("the repository's hooks folder %s is a link or not a folder", dir)
+	}
+
+	hookPath := filepath.Join(dir, "pre-push")
+	content, hasHook, err := readPrePushHook(repoPath, hookPath)
+	if err != nil {
+		return err
+	}
+	if hasHook && !isPushGuard(content) {
+		return fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
+	}
+
+	usesLFS, err := g.usesGitLFS(repoPath)
+	if err != nil {
+		return err
+	}
+	if usesLFS {
+		if hasHook {
+			if err := clients.RemoveRepoFile(hookPath); err != nil {
+				return fmt.Errorf("failed to remove %s: %w", hookPath, err)
+			}
+			log.Info("🗑️ Removed nairid's pre-push hook so that Git LFS can install its own: %s", hookPath)
+		}
+		return errors.New("the repository uses Git LFS, which needs a pre-push hook of its own")
+	}
+
+	if hasHook && string(content) == pushGuardHook {
+		return nil
+	}
+	if !hasDir {
 		if err := clients.MakeRepoDir(dir); err != nil {
 			return err
 		}
-	case err != nil:
-		return err
-	case !info.Mode().IsRegular():
-		return fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
-	default:
-		content, err := clients.ReadRepoFile(repoPath, filepath.Join(".git", "hooks", "pre-push"))
-		if err != nil {
-			return fmt.Errorf("failed to read %s: %w", hookPath, err)
-		}
-		if string(content) == pushGuardHook {
-			return nil
-		}
-		if !isPushGuard(content) {
-			return fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
-		}
 	}
-
 	if err := utils.ReplaceRepoFile(hookPath, []byte(pushGuardHook), 0o755); err != nil {
 		return fmt.Errorf("failed to write %s: %w", hookPath, err)
 	}
-	log.Info("🛡️ Wrote nairid's pre-push hook, which refuses an agent's push to the default branch: %s", hookPath)
+	log.Info("🛡️ Wrote nairid's pre-push hook, which stops a plain push by the agent to the default branch: %s", hookPath)
 	return nil
+}
+
+// readPrePushHook reads the repo's pre-push hook. A link, or anything else that is not a plain file,
+// is the repository's own.
+func readPrePushHook(repoPath, hookPath string) (content []byte, exists bool, err error) {
+	info, err := os.Lstat(hookPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
+	}
+	content, err = clients.ReadRepoFile(repoPath, filepath.Join(".git", "hooks", "pre-push"))
+	if err != nil {
+		return nil, false, fmt.Errorf("failed to read %s: %w", hookPath, err)
+	}
+	return content, true, nil
+}
+
+// usesGitLFS: a tracked .gitattributes names the LFS filter, even before git-lfs is installed here,
+// or git-lfs keeps its data in this clone's .git/lfs.
+func (g *GitUseCase) usesGitLFS(repoPath string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(repoPath, ".git", "lfs"))
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	return g.gitClient.AttributesNameGitLFS()
 }
 
 func isPushGuard(content []byte) bool {

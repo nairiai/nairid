@@ -34,6 +34,22 @@ func (g *GitClient) HooksDir() (string, error) {
 	return strings.TrimSpace(string(output)), nil
 }
 
+// AttributesNameGitLFS tells whether a tracked .gitattributes, at any depth, names the Git LFS filter.
+// git reads them from its index, so no file in the checked-out tree is opened.
+func (g *GitClient) AttributesNameGitLFS() (bool, error) {
+	cmd := newRepoCommand("git", "grep", "--cached", "-q", "-F", "filter=lfs", "--", ":(glob)**/.gitattributes")
+	g.setWorkDir(cmd)
+	_, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("git grep for the Git LFS filter: %w\nOutput: %s", err, stderrOf(err))
+	}
+	return true, nil
+}
+
 func stderrOf(err error) string {
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {

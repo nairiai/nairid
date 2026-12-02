@@ -156,6 +156,20 @@ func MakeRepoDir(path string) error {
 	return nil
 }
 
+// RemoveRepoFile removes a file in an agent-writable tree as the agent user. A file that is gone is fine.
+func RemoveRepoFile(path string) error {
+	if AgentExecUser() == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if output, err := newRepoCommand("rm", "-f", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("rm %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
 // EnsureWorktreeBaseDir creates the directory job worktrees go in. In managed mode the agent user
 // adds worktrees there, so it must be group-writable, and older versions created it 0755. os.Root
 // keeps a link the agent planted from pointing the chmod outside the agent's home.

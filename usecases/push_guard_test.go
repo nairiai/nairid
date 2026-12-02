@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,6 +31,7 @@ func newGuardedRepo(t *testing.T, defaultBranch string, cloneArgs ...string) *gu
 	t.Helper()
 	git := isolatedGit(t)
 	t.Setenv("AGENT_EXEC_USER", "")
+	unsetPushGuardVariable(t)
 	setAgentRepoMode(t, true)
 	r := &guardedRepo{git: git, remote: t.TempDir(), repo: filepath.Join(t.TempDir(), "repo")}
 	seed := t.TempDir()
@@ -45,6 +47,15 @@ func newGuardedRepo(t *testing.T, defaultBranch string, cloneArgs ...string) *gu
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
 	r.useCase = NewGitUseCase(r.client, nil, appState)
 	return r
+}
+
+// unsetPushGuardVariable keeps a variable in the test runner's own environment out of these tests.
+func unsetPushGuardVariable(t *testing.T) {
+	t.Helper()
+	t.Setenv(clients.PushGuardVariable, "")
+	if err := os.Unsetenv(clients.PushGuardVariable); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func setAgentRepoMode(t *testing.T, isRepoMode bool) {
@@ -66,6 +77,19 @@ func (r *guardedRepo) writeHook(t *testing.T, content string) {
 	if err := os.WriteFile(r.hookPath(), []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func (r *guardedRepo) commitFile(t *testing.T, name, content string) {
+	t.Helper()
+	path := filepath.Join(r.repo, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.repo, "add", name)
+	r.git(r.repo, "commit", "-q", "-m", "add "+name)
 }
 
 func (r *guardedRepo) remoteBranch(branch string) string {
@@ -417,6 +441,171 @@ func TestPushGuard_NothingOutsideTheRepositorysOwnGitFolder(t *testing.T) {
 			t.Errorf("nairid wrote a hook into the other clone's git folder (%v)", err)
 		}
 	})
+	t.Run("git reads the hooks of another clone", func(t *testing.T) {
+		r := newGuardedRepo(t, "main")
+		other := filepath.Join(t.TempDir(), "other")
+		r.git("", "clone", "-q", r.remote, other)
+		t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
+
+		r.useCase.InstallPushGuard()
+
+		for _, path := range []string{r.hookPath(), filepath.Join(other, ".git", "hooks", "pre-push")} {
+			if _, err := os.Lstat(path); !os.IsNotExist(err) {
+				t.Errorf("nairid wrote %s although git reads the hooks of another clone (%v)", path, err)
+			}
+		}
+	})
+}
+
+func TestPushGuard_NothingThroughALinkedHooksFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need extra rights on Windows")
+	}
+	for _, target := range []string{"a folder the repository tracks", "a folder outside the clone"} {
+		t.Run(target, func(t *testing.T) {
+			r := newGuardedRepo(t, "main")
+			hooks := filepath.Join(t.TempDir(), "shared-hooks")
+			link := hooks
+			if target == "a folder the repository tracks" {
+				hooks = filepath.Join(r.repo, ".githooks")
+				link = filepath.Join("..", ".githooks")
+			}
+			if err := os.MkdirAll(hooks, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(hooks, "README"), []byte("the team's hooks\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if target == "a folder the repository tracks" {
+				r.git(r.repo, "add", ".githooks")
+				r.git(r.repo, "commit", "-q", "-m", "the team's hooks")
+			}
+			hooksDir := filepath.Dir(r.hookPath())
+			if err := os.RemoveAll(hooksDir); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(link, hooksDir); err != nil {
+				t.Fatal(err)
+			}
+
+			r.useCase.InstallPushGuard()
+
+			entries, err := os.ReadDir(hooks)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "README" {
+				t.Errorf("nairid wrote into the linked hooks folder: %v", entries)
+			}
+			if info, err := os.Lstat(hooksDir); err != nil || info.Mode()&os.ModeSymlink == 0 {
+				t.Errorf("the linked hooks folder was replaced (%v)", err)
+			}
+			if status := r.git(r.repo, "status", "--porcelain"); status != "" {
+				t.Errorf("the clone has changes nobody made:\n%s", status)
+			}
+			r.startJobBranch(t, r.repo)
+			if out, err := agentPush(r.repo, "-u", "origin", "HEAD"); err != nil {
+				t.Fatalf("push of the job's branch: %v\n%s", err, out)
+			}
+		})
+	}
+}
+
+// The hook hands the remote's name to git after "--", so a name that reads as an option runs nothing.
+func TestPushGuard_ARemoteNameThatStartsWithADashRunsNothing(t *testing.T) {
+	r := newGuardedRepo(t, "main")
+	r.useCase.InstallPushGuard()
+	remoteName := "--upload-pack=touch ran;:"
+	r.git(r.repo, "config", "remote."+remoteName+".url", r.remote)
+	r.startJobBranch(t, r.repo)
+	mainBefore := r.remoteBranch("main")
+
+	out, err := agentPush(r.repo, "--", remoteName, "HEAD:main")
+	wantRefused(t, refusedMain, out, err)
+	if _, err := os.Lstat(filepath.Join(r.repo, "ran")); !os.IsNotExist(err) {
+		t.Errorf("the remote's name ran as a command (%v)", err)
+	}
+	if after := r.remoteBranch("main"); after != mainBefore {
+		t.Errorf("origin/main moved from %s to %s", mainBefore, after)
+	}
+}
+
+// Git LFS needs a pre-push hook of its own to upload file contents, and its installer stops when
+// another pre-push is there. So a repository that uses LFS gets no hook from nairid.
+func TestPushGuard_NoHookForARepositoryThatUsesGitLFS(t *testing.T) {
+	lfsAttributes := "*.psd filter=lfs diff=lfs merge=lfs -text\n"
+	for _, setup := range []string{".gitattributes", "a .gitattributes in a subfolder", "git-lfs data in .git/lfs"} {
+		t.Run(setup, func(t *testing.T) {
+			r := newGuardedRepo(t, "main")
+			switch setup {
+			case ".gitattributes":
+				r.commitFile(t, ".gitattributes", lfsAttributes)
+			case "a .gitattributes in a subfolder":
+				r.commitFile(t, filepath.Join("design", ".gitattributes"), lfsAttributes)
+			case "git-lfs data in .git/lfs":
+				if err := os.MkdirAll(filepath.Join(r.repo, ".git", "lfs", "objects"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			r.useCase.InstallPushGuard()
+
+			if _, err := os.Lstat(r.hookPath()); !os.IsNotExist(err) {
+				t.Errorf("a repository that uses Git LFS got nairid's hook (%v)", err)
+			}
+		})
+	}
+}
+
+func TestPushGuard_RemovesItsOwnHookWhenGitLFSShowsUpLater(t *testing.T) {
+	r := newGuardedRepo(t, "main")
+	r.useCase.InstallPushGuard()
+	if got := readFile(t, r.hookPath()); got != pushGuardHook {
+		t.Fatalf("no hook before LFS:\n%s", got)
+	}
+
+	r.commitFile(t, ".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n")
+	r.useCase.InstallPushGuard()
+
+	if _, err := os.Lstat(r.hookPath()); !os.IsNotExist(err) {
+		t.Errorf("nairid's hook is still there after the repository started to use Git LFS (%v)", err)
+	}
+	r.useCase.InstallPushGuard()
+	if _, err := os.Lstat(r.hookPath()); !os.IsNotExist(err) {
+		t.Errorf("nairid wrote its hook back into a repository that uses Git LFS (%v)", err)
+	}
+}
+
+func TestPushGuard_LeavesGitLFSsOwnHookAlone(t *testing.T) {
+	r := newGuardedRepo(t, "main")
+	lfsHook := "#!/bin/sh\ncommand -v git-lfs >/dev/null 2>&1 || exit 2\ngit lfs pre-push \"$@\"\n"
+	r.writeHook(t, lfsHook)
+	r.commitFile(t, ".gitattributes", "*.psd filter=lfs diff=lfs merge=lfs -text\n")
+
+	r.useCase.InstallPushGuard()
+
+	if got := readFile(t, r.hookPath()); got != lfsHook {
+		t.Errorf("Git LFS's own pre-push changed:\n%s", got)
+	}
+}
+
+func TestPushGuard_WarnsOncePerRepositoryAndReason(t *testing.T) {
+	var warnings []string
+	original := warnNoPushGuard
+	warnNoPushGuard = func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }
+	t.Cleanup(func() { warnNoPushGuard = original })
+	r := newGuardedRepo(t, "main")
+	writeMarkerHook(t, r.hookPath(), filepath.Join(t.TempDir(), "ran"))
+
+	r.useCase.InstallPushGuard()
+	r.useCase.InstallPushGuard()
+	r.git(r.repo, "config", "core.hooksPath", ".husky/_")
+	r.useCase.InstallPushGuard()
+	r.useCase.InstallPushGuard()
+
+	if len(warnings) != 2 {
+		t.Errorf("want one warning for each of the two reasons, got %d:\n%s", len(warnings), strings.Join(warnings, "\n"))
+	}
 }
 
 func TestPushGuard_DoesNotWriteThroughAPlantedLink(t *testing.T) {
