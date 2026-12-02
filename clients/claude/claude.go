@@ -12,6 +12,9 @@ import (
 	"nairid/core/log"
 )
 
+// includeCoAuthoredBy is for Claude Code before 2.0.62, which does not know attribution.
+const noAttributionSettings = `{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}`
+
 type ClaudeClient struct {
 	permissionMode string
 	// allowedTools returns the tools to allow outside bypass mode, read at each launch so it
@@ -30,6 +33,7 @@ func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, optio
 	log.Info("📋 Starting to create new Claude session")
 	args := c.buildPermissionArgs()
 	args = append(args,
+		"--settings", noAttributionSettings,
 		"--verbose",
 		"--output-format", "stream-json",
 		"-p",
@@ -85,6 +89,7 @@ func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt st
 	log.Info("📋 Starting to continue Claude session: %s", sessionID)
 	args := c.buildPermissionArgs()
 	args = append(args,
+		"--settings", noAttributionSettings,
 		"--verbose",
 		"--output-format", "stream-json",
 		"--resume", sessionID,

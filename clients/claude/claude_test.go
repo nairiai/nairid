@@ -1,11 +1,184 @@
 package claude
 
 import (
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"nairid/clients"
 )
+
+// installRecordingClaude puts a claude first on PATH that writes each argument it gets on its own line.
+func installRecordingClaude(t *testing.T) (argsFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	argsFile = filepath.Join(dir, "args")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_ARGS_FILE", argsFile)
+	return argsFile
+}
+
+func recordedArgs(t *testing.T, argsFile string) []string {
+	t.Helper()
+	data, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("claude was not started: %v", err)
+	}
+	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+}
+
+func settingsValues(args []string) []string {
+	var values []string
+	for i, arg := range args {
+		if arg == "--settings" && i+1 < len(args) {
+			values = append(values, args[i+1])
+		}
+	}
+	return values
+}
+
+func TestNoAttributionSettings_HidesClaudeCodesCommitAndPRLines(t *testing.T) {
+	trimmed := strings.TrimSpace(noAttributionSettings)
+	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
+		t.Fatalf("Claude Code reads a --settings value as JSON only when it starts with { and ends with }, else as a file path: %s", noAttributionSettings)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(noAttributionSettings), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"includeCoAuthoredBy": false,
+		"attribution":         map[string]any{"commit": "", "pr": ""},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+}
+
+func TestEveryClaudeStartPassesTheNoAttributionSettings(t *testing.T) {
+	const prompt = "fix the login bug in acme/api"
+	allOptions := &clients.ClaudeOptions{Model: "sonnet", Effort: "high", SystemPrompt: "be brief", DisallowedTools: []string{"WebFetch"}}
+	starts := []struct {
+		name string
+		run  func(c *ClaudeClient, options *clients.ClaudeOptions) error
+	}{
+		{"new session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
+			_, err := c.StartNewSession(context.Background(), prompt, options, nil)
+			return err
+		}},
+		{"resumed session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
+			_, err := c.ContinueSession(context.Background(), "session-1", prompt, options, nil)
+			return err
+		}},
+	}
+	optionSets := []struct {
+		name    string
+		options *clients.ClaudeOptions
+	}{
+		{"nil options", nil},
+		{"all options", allOptions},
+		{"work dir", &clients.ClaudeOptions{WorkDir: os.TempDir()}},
+	}
+	for _, mode := range []string{"bypassPermissions", "acceptEdits"} {
+		for _, opts := range optionSets {
+			for _, start := range starts {
+				t.Run(mode+"/"+opts.name+"/"+start.name, func(t *testing.T) {
+					argsFile := installRecordingClaude(t)
+					client := NewClaudeClient(mode, func() []string { return []string{"mcp__nairi"} })
+
+					if err := start.run(client, opts.options); err != nil {
+						t.Fatal(err)
+					}
+
+					got := settingsValues(recordedArgs(t, argsFile))
+					if !reflect.DeepEqual(got, []string{noAttributionSettings}) {
+						t.Errorf("--settings values %q, want exactly one %q", got, noAttributionSettings)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestHostedStartHandsTheSettingsToClaudeUnchanged(t *testing.T) {
+	argsFile := installRecordingClaude(t)
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	cmd := NewClaudeClient("bypassPermissions", nil).buildCommand(context.Background(), nil, []string{"--settings", noAttributionSettings})
+	if len(cmd.Args) != 6 || cmd.Args[0] != "sudo" {
+		t.Fatalf("want sudo -u agentrunner bash -c <script>, got %v", cmd.Args)
+	}
+
+	if out, err := exec.Command("bash", "-c", cmd.Args[5]).CombinedOutput(); err != nil {
+		t.Fatalf("script failed: %v, output: %q", err, out)
+	}
+
+	want := []string{"--settings", noAttributionSettings}
+	if got := recordedArgs(t, argsFile); !reflect.DeepEqual(got, want) {
+		t.Errorf("claude got %q, want %q", got, want)
+	}
+}
+
+func TestClaudeStartsLeaveTheCustomersSettingsFilesAsTheyWere(t *testing.T) {
+	installRecordingClaude(t)
+	home, repo := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	customerFiles := map[string]string{
+		filepath.Join(home, ".claude", "settings.json"):       `{"attribution":{"commit":"Reviewed by Ana"},"permissions":{"allow":["Bash(make test)"]}}`,
+		filepath.Join(repo, ".claude", "settings.json"):       `{"model":"sonnet"}`,
+		filepath.Join(repo, ".claude", "settings.local.json"): `{"env":{"ACME_STAGE":"dev"}}`,
+	}
+	for path, content := range customerFiles {
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	client := NewClaudeClient("acceptEdits", nil)
+	options := &clients.ClaudeOptions{WorkDir: repo}
+
+	if _, err := client.StartNewSession(context.Background(), "add a test", options, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ContinueSession(context.Background(), "session-1", "and run it", options, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	got := filesUnder(t, home, repo)
+	if !reflect.DeepEqual(got, customerFiles) {
+		t.Errorf("files after the starts: %v, want only the customer's own, unchanged: %v", got, customerFiles)
+	}
+}
+
+func filesUnder(t *testing.T, roots ...string) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	for _, root := range roots {
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			content, err := os.ReadFile(path)
+			files[path] = string(content)
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return files
+}
 
 func TestAppendOptionArgs(t *testing.T) {
 	base := []string{"-p"}
