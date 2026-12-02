@@ -35,7 +35,7 @@ func (a *timingOutAgent) killed(turn, workDir string) error {
 }
 
 func (a *timingOutAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	if len(a.turns) == 0 {
 		for name, content := range map[string]string{"README.md": "edited", "half-done.txt": "partial"} {
@@ -48,7 +48,7 @@ func (a *timingOutAgent) StartNewConversationWithProgress(
 }
 
 func (a *timingOutAgent) ContinueConversationWithProgress(
-	_ context.Context, sessionID, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, sessionID, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return nil, a.killed("continue "+sessionID, workDir)
 }

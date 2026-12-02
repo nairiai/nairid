@@ -53,13 +53,13 @@ func TestClaudeService_ASessionTimeoutIsNotTheLastProgressNote(t *testing.T) {
 	}
 	service := NewClaudeService(mock, t.TempDir(), "", nil, nil)
 
-	result, err := service.StartNewConversationWithProgress(context.Background(), "ship it", "", "", "", 2*time.Hour, nil)
+	result, err := service.StartNewConversationWithProgress(context.Background(), "ship it", "", "", "", 2*time.Hour, "", nil)
 	if result != nil {
 		t.Errorf("the run cut off at its deadline was reported as done: %+v", result)
 	}
 	assertSessionTimeout(t, err)
 
-	result, err = service.ContinueConversationWithProgress(context.Background(), "sess_1", "go on", "", "", "", 3*time.Hour, nil)
+	result, err = service.ContinueConversationWithProgress(context.Background(), "sess_1", "go on", "", "", "", 3*time.Hour, "", nil)
 	if result != nil {
 		t.Errorf("the run cut off at its deadline was reported as done: %+v", result)
 	}

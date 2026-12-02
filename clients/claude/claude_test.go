@@ -48,7 +48,36 @@ func TestBuildPermissionArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs()
+			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(nil)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestBuildPermissionArgs_OutboundDirIsWritableOnlyOutsideBypass(t *testing.T) {
+	const dir = "/home/u/.config/eksecd/attachments/job_1"
+	allow := func() []string { return []string{"mcp__github", "mcp__nairi"} }
+	tests := []struct {
+		name         string
+		mode         string
+		allowedTools func() []string
+		options      *clients.ClaudeOptions
+		want         []string
+	}{
+		{"acceptEdits adds the folder before the allow rules", "acceptEdits", allow, &clients.ClaudeOptions{OutboundDir: dir},
+			[]string{"--permission-mode", "acceptEdits", "--add-dir", dir, "--allowedTools", "mcp__github mcp__nairi"}},
+		{"acceptEdits without allow rules", "acceptEdits", nil, &clients.ClaudeOptions{OutboundDir: dir},
+			[]string{"--permission-mode", "acceptEdits", "--add-dir", dir}},
+		{"an empty folder adds nothing", "acceptEdits", allow, &clients.ClaudeOptions{},
+			[]string{"--permission-mode", "acceptEdits", "--allowedTools", "mcp__github mcp__nairi"}},
+		{"bypass adds nothing", "bypassPermissions", allow, &clients.ClaudeOptions{OutboundDir: dir},
+			[]string{"--dangerously-skip-permissions"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(tt.options)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}

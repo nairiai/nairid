@@ -28,7 +28,7 @@ func NewClaudeClient(permissionMode string, allowedTools func() []string) *Claud
 
 func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to create new Claude session")
-	args := c.buildPermissionArgs()
+	args := c.buildPermissionArgs(options)
 	args = append(args,
 		"--verbose",
 		"--output-format", "stream-json",
@@ -83,7 +83,7 @@ func appendOptionArgs(args []string, options *clients.ClaudeOptions) []string {
 
 func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to continue Claude session: %s", sessionID)
-	args := c.buildPermissionArgs()
+	args := c.buildPermissionArgs(options)
 	args = append(args,
 		"--verbose",
 		"--output-format", "stream-json",
@@ -121,11 +121,14 @@ func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt st
 // When bypassPermissions is set, we use --dangerously-skip-permissions instead of
 // --permission-mode bypassPermissions because the latter causes Claude Code to
 // revert file edits on session exit.
-func (c *ClaudeClient) buildPermissionArgs() []string {
+func (c *ClaudeClient) buildPermissionArgs(options *clients.ClaudeOptions) []string {
 	if c.permissionMode == "bypassPermissions" {
 		return []string{"--dangerously-skip-permissions"}
 	}
 	args := []string{"--permission-mode", c.permissionMode}
+	if options != nil && options.OutboundDir != "" {
+		args = append(args, "--add-dir", options.OutboundDir)
+	}
 	if c.allowedTools == nil {
 		return args
 	}

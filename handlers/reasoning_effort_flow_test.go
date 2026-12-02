@@ -24,16 +24,18 @@ type effortRecordingAgent struct {
 	model          string
 	turns          []string
 	timeouts       []time.Duration
+	outboundDirs   []string
 	failsNextStart bool
 	nextTurnErr    error
 	duringTurn     func()
 }
 
 func (a *effortRecordingAgent) StartNewConversationWithProgress(
-	_ context.Context, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, emitter services.ProgressEmitter,
+	_ context.Context, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, outboundDir string, emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.turns = append(a.turns, "start:"+effort)
 	a.timeouts = append(a.timeouts, sessionTimeout)
+	a.outboundDirs = append(a.outboundDirs, outboundDir)
 	if a.duringTurn != nil {
 		a.duringTurn()
 	}
@@ -48,10 +50,11 @@ func (a *effortRecordingAgent) StartNewConversationWithProgress(
 }
 
 func (a *effortRecordingAgent) ContinueConversationWithProgress(
-	_ context.Context, sessionID, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, emitter services.ProgressEmitter,
+	_ context.Context, sessionID, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, outboundDir string, emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.turns = append(a.turns, "continue:"+effort)
 	a.timeouts = append(a.timeouts, sessionTimeout)
+	a.outboundDirs = append(a.outboundDirs, outboundDir)
 	if a.duringTurn != nil {
 		a.duringTurn()
 	}

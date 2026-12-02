@@ -67,12 +67,13 @@ type CLIAgent interface {
 
 	// StartNewConversationWithProgress runs a turn. Pass effort on every call; a zero sessionTimeout uses the
 	// machine default. Cancellation returns ErrTurnStopped and a session deadline ErrSessionTimeout, each with
-	// the session ID the CLI had printed.
-	StartNewConversationWithProgress(ctx context.Context, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, emitter ProgressEmitter) (*CLIAgentResult, error)
+	// the session ID the CLI had printed. The agent may write to outboundDir, the job's folder for files
+	// sent to the user.
+	StartNewConversationWithProgress(ctx context.Context, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, outboundDir string, emitter ProgressEmitter) (*CLIAgentResult, error)
 
 	// ContinueConversationWithProgress continues a conversation with progress streaming.
-	// Empty systemPrompt, workDir or effort, and a zero sessionTimeout, are ignored.
-	ContinueConversationWithProgress(ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, emitter ProgressEmitter) (*CLIAgentResult, error)
+	// Empty systemPrompt, workDir, effort or outboundDir, and a zero sessionTimeout, are ignored.
+	ContinueConversationWithProgress(ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, sessionTimeout time.Duration, outboundDir string, emitter ProgressEmitter) (*CLIAgentResult, error)
 
 	// Model returns the model this agent was started with, after agent defaults
 	// are applied. Empty when the CLI picks its own default.

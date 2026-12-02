@@ -151,6 +151,9 @@ func (c *CodexClient) buildBaseArgs(options *clients.CodexOptions) []string {
 			// Default sandbox mode
 			args = append(args, "--sandbox", "workspace-write")
 		}
+		if options != nil && options.OutboundDir != "" {
+			args = append(args, "--add-dir", options.OutboundDir)
+		}
 	}
 
 	args = append(args, "--json", "--skip-git-repo-check")
