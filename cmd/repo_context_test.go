@@ -11,12 +11,42 @@ import (
 	"nairid/clients"
 )
 
-func isolateRepoContextTest(t *testing.T) {
+func isolateRepoContextTest(t *testing.T, agentExecUser string) {
 	t.Helper()
-	t.Setenv("AGENT_EXEC_USER", "")
+	t.Setenv("AGENT_EXEC_USER", agentExecUser)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Cleanup(func() { clients.SetRepoMode(false) })
+	if agentExecUser != "" {
+		installFakeSudo(t)
+	}
+}
+
+// installFakeSudo lets a hosted start run its repo git here: it drops "-n -u <user>" and runs the rest.
+func installFakeSudo(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] || exit 97\nshift 2\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// startFolder makes the folder nairid starts in, as a git repository when gitInit is set.
+func startFolder(t *testing.T, gitInit bool) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitInit {
+		if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v: %s", err, out)
+		}
+	}
+	t.Chdir(dir)
+	return dir
 }
 
 // hostedToolGetsGitSettings only builds the hosted tool's command; nothing runs as another user.
@@ -27,8 +57,46 @@ func hostedToolGetsGitSettings(t *testing.T) bool {
 	return strings.Contains(cmd.Args[len(cmd.Args)-1], "=safe.directory'")
 }
 
+func TestResolveRepositoryContext_RepoModeMeansTheAgentWorksOnARepository(t *testing.T) {
+	cases := []struct {
+		name          string
+		agentExecUser string
+		repoFlag      bool
+		folderIsRepo  bool
+		want          bool
+	}{
+		{"self-hosted in a repo folder without --repo", "", false, true, true},
+		{"self-hosted with no repository", "", false, false, false},
+		{"hosted with --repo", "agentrunner", true, false, true},
+		{"hosted without --repo in a folder its tool ran git init in", "agentrunner", false, true, false},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			isolateRepoContextTest(t, tt.agentExecUser)
+			dir := startFolder(t, tt.folderIsRepo)
+			repoPath := ""
+			if tt.repoFlag {
+				repoPath = dir
+			}
+			clients.SetRepoMode(!tt.want)
+
+			repoContext, err := resolveRepositoryContext(repoPath, clients.NewGitClient())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repoContext.IsRepoMode != (tt.repoFlag || tt.folderIsRepo) {
+				t.Fatalf("nairid found a repository: %v, want %v", repoContext.IsRepoMode, tt.repoFlag || tt.folderIsRepo)
+			}
+
+			if got := clients.IsRepoMode(); got != tt.want {
+				t.Errorf("repo mode %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestResolveRepositoryContext_RepoFlagGivesTheHostedToolGitSettings(t *testing.T) {
-	isolateRepoContextTest(t)
+	isolateRepoContextTest(t, "agentrunner")
 
 	repoContext, err := resolveRepositoryContext(t.TempDir(), clients.NewGitClient())
 	if err != nil {
@@ -41,15 +109,8 @@ func TestResolveRepositoryContext_RepoFlagGivesTheHostedToolGitSettings(t *testi
 
 // A hosted agent with no repo whose tool ran git init in its working folder before this start.
 func TestResolveRepositoryContext_AutoDetectedRepoGivesTheHostedToolNoGitSettings(t *testing.T) {
-	isolateRepoContextTest(t)
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("git", "-C", dir, "init", "-q").CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
-	t.Chdir(dir)
+	isolateRepoContextTest(t, "agentrunner")
+	startFolder(t, true)
 	clients.SetRepoMode(true)
 
 	repoContext, err := resolveRepositoryContext("", clients.NewGitClient())
