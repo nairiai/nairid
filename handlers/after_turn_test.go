@@ -448,23 +448,27 @@ func TestALookOnlyJobCommitsAndPushesNothing(t *testing.T) {
 	}
 }
 
-// With one job at a time, every job shares the clone. A file a person put there, while it sits on the
-// branch of a job whose last turn ended clean, is no job's work.
-func TestAFilePutIntoTheCloneByHandIsNeverPushed(t *testing.T) {
-	agent := &turnScriptAgent{}
-	r := newSafetyNetRepo(t, "1", agent)
-	agent.turns = []func(string){writeIn(t, "fix.txt"), func(string) {}}
-	r.start("j1", "cmsg_1", models.AgentModeExecute)
-	writeIn(t, "by-hand.txt")(r.repo)
+// A file a person put into a job's folder, while the folder sits on the branch of a job whose last turn
+// ended clean, is no job's work. With one job at a time the folder is the clone every job shares.
+func TestAFilePutIntoTheFolderByHandIsNeverPushed(t *testing.T) {
+	for _, setup := range safetyNetSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
+			agent.turns = []func(string){writeIn(t, "fix.txt"), func(string) {}}
+			r.start("j1", "cmsg_1", models.AgentModeExecute)
+			writeIn(t, "by-hand.txt")(cmp.Or(r.job("j1").WorktreePath, r.repo))
 
-	r.reply("j1", "cmsg_2")
+			r.reply("j1", "cmsg_2")
 
-	job := r.job("j1")
-	if r.remoteHas(job.BranchName, "by-hand.txt") {
-		t.Errorf("a file put in by hand was pushed")
-	}
-	if stash := r.git(r.repo, "stash", "list", "--format=%gs"); !strings.Contains(stash, usecases.SetAsideStashName("j1")) {
-		t.Errorf("the file was not set aside: %q", stash)
+			job := r.job("j1")
+			if r.remoteHas(job.BranchName, "by-hand.txt") {
+				t.Errorf("a file put in by hand was pushed")
+			}
+			if stash := r.git(r.repo, "stash", "list", "--format=%gs"); !strings.Contains(stash, usecases.SetAsideStashName("j1")) {
+				t.Errorf("the file was not set aside: %q", stash)
+			}
+		})
 	}
 }
 
