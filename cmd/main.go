@@ -649,10 +649,19 @@ func processPermissions(agentType, workDir, targetHomeDir string) error {
 // - Repo mode with auto-detected path (cwd is a git root)
 // - No-repo mode (cwd is not a git repository)
 func resolveRepositoryContext(repoPath string, gitClient *clients.GitClient) (*models.RepositoryContext, error) {
+	var repoContext *models.RepositoryContext
+	var err error
 	if repoPath != "" {
-		return resolveExplicitRepoPath(repoPath)
+		repoContext, err = resolveExplicitRepoPath(repoPath)
+	} else {
+		repoContext, err = resolveAutoDetectedRepoContext(gitClient)
 	}
-	return resolveAutoDetectedRepoContext(gitClient)
+	if err != nil {
+		return nil, err
+	}
+	// A hosted agent with no repo starts in a folder its tool can git init, so there only --repo counts.
+	clients.SetRepoMode(repoContext.IsRepoMode && (repoPath != "" || clients.AgentExecUser() == ""))
+	return repoContext, nil
 }
 
 func resolveExplicitRepoPath(repoPath string) (*models.RepositoryContext, error) {
