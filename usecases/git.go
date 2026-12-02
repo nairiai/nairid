@@ -1432,11 +1432,7 @@ func (g *GitUseCase) PrepareWorktreeForJob(worktreePath, branchName string) erro
 		return fmt.Errorf("worktree not found at %s", worktreePath)
 	}
 
-	defaultBranch, err := g.gitClient.GetDefaultBranchInWorktree(worktreePath)
-	if err != nil {
-		return fmt.Errorf("failed to get default branch: %w", err)
-	}
-	if err := g.unlinkFromDefaultBranch(worktreePath, branchName, defaultBranch); err != nil {
+	if err := g.unlinkFromDefaultBranch(worktreePath, branchName); err != nil {
 		return err
 	}
 
@@ -1452,20 +1448,32 @@ func (g *GitUseCase) PrepareWorktreeForJob(worktreePath, branchName string) erro
 		return fmt.Errorf("failed to pull latest in worktree: %w", err)
 	}
 
-	g.moveUntouchedJobToDefaultBranch(worktreePath, branchName, defaultBranch)
+	g.moveUntouchedJobToDefaultBranch(worktreePath, branchName)
 
 	log.Info("✅ Successfully prepared worktree for job")
 	return nil
 }
 
 // unlinkFromDefaultBranch clears the link to origin/<default> that job branches made before
-// --no-track carry. Any other link stays.
-func (g *GitUseCase) unlinkFromDefaultBranch(worktreePath, branchName, defaultBranch string) error {
+// --no-track carry. Any other link stays. Origin is asked for its default branch only when the
+// branch has a link.
+func (g *GitUseCase) unlinkFromDefaultBranch(worktreePath, branchName string) error {
+	upstream, err := g.gitClient.UpstreamOfBranchInWorktree(worktreePath, branchName)
+	if err != nil {
+		return fmt.Errorf("failed to read the link of branch %s: %w", branchName, err)
+	}
+	if upstream == "" {
+		return nil
+	}
+	defaultBranch, err := g.gitClient.GetDefaultBranchInWorktree(worktreePath)
+	if err != nil {
+		return fmt.Errorf("failed to get default branch: %w", err)
+	}
 	if g.worktreePool != nil {
 		g.worktreePool.LockBranches()
 		defer g.worktreePool.UnlockBranches()
 	}
-	if _, err := g.gitClient.UnsetUpstreamIfInWorktree(worktreePath, branchName, "origin/"+defaultBranch); err != nil {
+	if _, err := g.gitClient.UnsetUpstreamIfInWorktree(worktreePath, branchName, "refs/remotes/origin/"+defaultBranch); err != nil {
 		return fmt.Errorf("failed to unlink branch %s from %s: %w", branchName, defaultBranch, err)
 	}
 	return nil
@@ -1474,7 +1482,7 @@ func (g *GitUseCase) unlinkFromDefaultBranch(worktreePath, branchName, defaultBr
 // moveUntouchedJobToDefaultBranch does what the pull did while job branches followed the default
 // branch: a job that is on its branch, clean, never pushed and without commits of its own starts the
 // turn on the newest default branch. If git refuses, the folder stays as it is.
-func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName, defaultBranch string) {
+func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName string) {
 	current, upstream, err := g.gitClient.CurrentBranchAndUpstreamInWorktree(worktreePath)
 	if err != nil {
 		log.Warn("⚠️ Job folder %s stays where it is: %v", worktreePath, err)
@@ -1489,6 +1497,11 @@ func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName, d
 		return
 	}
 	if dirty {
+		return
+	}
+	defaultBranch, err := g.gitClient.GetDefaultBranchInWorktree(worktreePath)
+	if err != nil {
+		log.Warn("⚠️ Job folder %s stays where it is: %v", worktreePath, err)
 		return
 	}
 	if _, err := g.gitClient.FastForwardToOriginInWorktree(worktreePath, defaultBranch); err != nil {

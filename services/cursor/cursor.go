@@ -197,15 +197,19 @@ func (c *CursorService) ContinueConversationWithSystemPrompt(sessionID, prompt, 
 }
 
 // StartNewConversationInDir starts a new conversation in a specific working directory
+// Note: Cursor does not support custom working directories yet, falls back to default behavior
 func (c *CursorService) StartNewConversationInDir(prompt, workDir string) (*services.CLIAgentResult, error) {
-	return c.StartNewConversationWithOptions(context.Background(), prompt, &clients.CursorOptions{WorkDir: workDir})
+	log.Warn("⚠️ Cursor does not support custom working directories, ignoring workDir: %s", workDir)
+	return c.StartNewConversation(prompt)
 }
 
 // StartNewConversationWithSystemPromptInDir starts a new conversation with system prompt in a specific directory
+// Note: Cursor does not support custom working directories yet, falls back to default behavior
 func (c *CursorService) StartNewConversationWithSystemPromptInDir(
 	prompt, systemPrompt, workDir string,
 ) (*services.CLIAgentResult, error) {
-	return c.StartNewConversationWithOptions(context.Background(), prompt, &clients.CursorOptions{SystemPrompt: systemPrompt, WorkDir: workDir})
+	log.Warn("⚠️ Cursor does not support custom working directories, ignoring workDir: %s", workDir)
+	return c.StartNewConversationWithOptions(context.Background(), prompt, &clients.CursorOptions{SystemPrompt: systemPrompt})
 }
 
 // ContinueConversationInDir continues an existing conversation in a specific directory

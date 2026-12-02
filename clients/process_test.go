@@ -290,6 +290,15 @@ func TestBuildAgentCommandWithContext_Managed(t *testing.T) {
 	}
 }
 
+// unsetPushGuardVariable keeps a variable in the test runner's own environment out of these tests.
+func unsetPushGuardVariable(t *testing.T) {
+	t.Helper()
+	t.Setenv(PushGuardVariable, "")
+	if err := os.Unsetenv(PushGuardVariable); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setRepoMode(t *testing.T, isRepoMode bool) {
 	t.Helper()
 	original := repoMode.Load()
@@ -395,6 +404,7 @@ func TestBuildAgentCommandWithContext_EveryToolOfAnAgentWithARepoGetsThePushGuar
 }
 
 func TestNewRepoCommand_NairidsOwnGitGetsNoPushGuardVariable(t *testing.T) {
+	unsetPushGuardVariable(t)
 	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
@@ -411,6 +421,7 @@ func TestNewRepoCommand_NairidsOwnGitGetsNoPushGuardVariable(t *testing.T) {
 }
 
 func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t *testing.T) {
+	unsetPushGuardVariable(t)
 	setRepoMode(t, false)
 	t.Setenv("AGENT_EXEC_USER", "")
 

@@ -226,15 +226,19 @@ func (c *CodexService) ContinueConversationWithSystemPrompt(sessionID, prompt, s
 }
 
 // StartNewConversationInDir starts a new conversation in a specific working directory
+// Note: Codex does not support custom working directories yet, falls back to default behavior
 func (c *CodexService) StartNewConversationInDir(prompt, workDir string) (*services.CLIAgentResult, error) {
-	return c.StartNewConversationWithProgress(context.Background(), prompt, "", workDir, "", 0, nil)
+	log.Warn("⚠️ Codex does not support custom working directories, ignoring workDir: %s", workDir)
+	return c.StartNewConversation(prompt)
 }
 
 // StartNewConversationWithSystemPromptInDir starts a new conversation with system prompt in a specific directory
+// Note: Codex does not support custom working directories yet, falls back to default behavior
 func (c *CodexService) StartNewConversationWithSystemPromptInDir(
 	prompt, systemPrompt, workDir string,
 ) (*services.CLIAgentResult, error) {
-	return c.StartNewConversationWithProgress(context.Background(), prompt, systemPrompt, workDir, "", 0, nil)
+	log.Warn("⚠️ Codex does not support custom working directories, ignoring workDir: %s", workDir)
+	return c.StartNewConversationWithSystemPrompt(prompt, systemPrompt)
 }
 
 func (c *CodexService) ContinueConversationWithSystemPromptInDir(sessionID, prompt, systemPrompt, workDir string) (*services.CLIAgentResult, error) {
