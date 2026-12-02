@@ -181,6 +181,7 @@ func sessionIDAfterStop(known string, result *services.CLIAgentResult, runErr er
 func (mh *MessageHandler) keepJobWithoutSession(jobData models.JobData) error {
 	jobData.BranchName = ""
 	jobData.WorktreePath = ""
+	jobData.Repos = nil
 	jobData.ClaudeSessionID = ""
 	jobData.PullRequestID = "none"
 	jobData.LastMessage = ""

@@ -33,6 +33,10 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		StartedAt:          time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC),
 		PullRequests:       []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
 		SessionInJobFolder: true,
+		Repos: []JobRepo{{
+			Repo: "acme/api", ClonePath: "/tmp/repos/acme/api", WorktreePath: "/tmp/worktrees/j1/acme/api",
+			BranchName: "nairi/fix-login", PullRequests: []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
+		}},
 	}
 	fields := reflect.ValueOf(want)
 	for i := 0; i < fields.NumField(); i++ {
