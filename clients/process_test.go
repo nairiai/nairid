@@ -290,8 +290,16 @@ func TestBuildAgentCommandWithContext_Managed(t *testing.T) {
 	}
 }
 
+func setRepoMode(t *testing.T, isRepoMode bool) {
+	t.Helper()
+	original := repoMode.Load()
+	SetRepoMode(isRepoMode)
+	t.Cleanup(func() { SetRepoMode(original) })
+}
+
 func TestBuildAgentCommandWithContext_ManagedToolGetsDaemonGitConfig(t *testing.T) {
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, true)
 	t.Setenv("NAIRI_API_KEY", "fake-key")
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
@@ -321,6 +329,7 @@ func TestBuildAgentCommandWithContext_ManagedToolGetsDaemonGitConfig(t *testing.
 
 func TestBuildAgentCommandWithContext_EveryManagedToolGetsGitConfig(t *testing.T) {
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
 	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
@@ -335,6 +344,7 @@ func TestBuildAgentCommandWithContext_EveryManagedToolGetsGitConfig(t *testing.T
 
 func TestBuildAgentCommandWithContext_ManagedWithoutDaemonIdentityPassesSafeDirectoryOnly(t *testing.T) {
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, true)
 	stubGitIdentity(t, "", "")
 
 	env := runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))
@@ -348,12 +358,35 @@ func TestBuildAgentCommandWithContext_ManagedWithoutDaemonIdentityPassesSafeDire
 
 func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 	t.Setenv("AGENT_EXEC_USER", "")
+	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
 	for _, name := range []string{"codex", "cursor-agent", "opencode"} {
 		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
 		if !slices.Equal(cmd.Env, InjectProxyEnv(FilterEnvForAgent(os.Environ()))) {
 			t.Errorf("%s: a self-hosted tool's env should be the daemon's filtered env, unchanged", name)
+		}
+	}
+}
+
+func TestBuildAgentCommandWithContext_ManagedWithoutRepoGetsTheEnvItHadBefore(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, false)
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+		env := InjectProxyEnv(FilterEnvForAgent(os.Environ()))
+		if name == "claude" {
+			env = append(env, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+		}
+		quoted := []string{"env", "-i"}
+		for _, entry := range UpdateHomeForUser(env, "agentrunner") {
+			quoted = append(quoted, shellQuote(entry))
+		}
+		before := "umask 002 && exec " + strings.Join(quoted, " ") + " " + buildShellCommand(name, []string{"-p", "hi"})
+
+		if BuildAgentCommandWithContext(context.Background(), name, "-p", "hi").Args[5] != before {
+			t.Errorf("%s: a hosted agent with no repo should get exactly the env it had before", name)
 		}
 	}
 }
@@ -379,6 +412,7 @@ func TestBuildAgentCommandWithContext_ManagedToolCommitsAsDaemonOverRepoConfig(t
 	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, true)
 
 	if out, err := exec.Command("git", "-C", repo, "status").CombinedOutput(); err == nil || !strings.Contains(string(out), "dubious ownership") {
 		t.Fatalf("without the settings git should refuse the repo, got err %v: %s", err, out)

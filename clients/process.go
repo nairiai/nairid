@@ -9,8 +9,17 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var repoMode atomic.Bool
+
+// SetRepoMode tells agent commands whether nairid runs with a repository. Without one, the tool
+// gets nothing new about git.
+func SetRepoMode(isRepoMode bool) {
+	repoMode.Store(isRepoMode)
+}
 
 // Must outlast the whole stop signal ladder in process_unix.go; then Go kills the leader itself.
 const WaitDelayAfterCancel = 40 * time.Second
@@ -139,7 +148,9 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 
 	// Managed mode: run as specified user via sudo
 	filteredEnv = UpdateHomeForUser(filteredEnv, execUser)
-	filteredEnv = append(filteredEnv, managedGitConfigEnv()...)
+	if repoMode.Load() {
+		filteredEnv = append(filteredEnv, managedGitConfigEnv()...)
+	}
 
 	shellCmd := buildShellCommand(name, args)
 	envArgs := make([]string, 0, len(filteredEnv)+2)

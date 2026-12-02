@@ -832,6 +832,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	if err != nil {
 		return nil, err
 	}
+	clients.SetRepoMode(repoContext.IsRepoMode)
 
 	// If in repo mode, configure gitClient so we can fetch the repo identifier for namespacing
 	if repoContext.IsRepoMode {
