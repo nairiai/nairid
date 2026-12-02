@@ -305,7 +305,7 @@ func openOutboundFolder(jobID string) (*os.Root, string, error) {
 		if checked, err = os.Lstat(path); err != nil {
 			return nil, "", fmt.Errorf("failed to read outbound attachments dir: %w", err)
 		}
-		if !checked.IsDir() {
+		if checked.Mode().Type() != fs.ModeDir {
 			return nil, "", errOutboundFolderIsLink
 		}
 	}

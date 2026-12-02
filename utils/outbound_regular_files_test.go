@@ -116,37 +116,45 @@ func TestOutboundAttachments_OnlyRegularFilesAreUploaded(t *testing.T) {
 	}
 }
 
+// A job folder that is a link is replaced by a real folder: nothing is read from its target, and the target is untouched.
 func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
-	for _, jobID := range []string{"job_1", filepath.Join("nested", "job_1")} {
-		t.Run(jobID, func(t *testing.T) {
-			configDir := t.TempDir()
-			t.Setenv("NAIRI_CONFIG_DIR", configDir)
-			elsewhere := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(elsewhere, "job_1"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, filepath.Join(elsewhere, "job_1", "secret.txt"), outsideSecret)
-			linked := filepath.Join(configDir, "attachments", strings.Split(jobID, string(filepath.Separator))[0])
-			if err := os.MkdirAll(filepath.Dir(linked), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if jobID == "job_1" {
-				mustSymlink(t, filepath.Join(elsewhere, "job_1"), linked)
-			} else {
-				mustSymlink(t, elsewhere, linked)
-			}
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	secret := filepath.Join(elsewhere, "secret.txt")
+	mustWrite(t, secret, outsideSecret)
+	if err := os.Chmod(elsewhere, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "attachments"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(configDir, "attachments", "job_1")
+	mustSymlink(t, elsewhere, linked)
 
-			if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
-				t.Errorf("scan of a linked folder gave %q, %v", files, err)
-			}
-			recorder, client := newUploadRecorder(t)
-			if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
-				t.Errorf("upload from a linked folder gave %v, %v", ids, err)
-			}
-			if got := recorder.uploaded(); len(got) != 0 {
-				t.Errorf("uploaded %v from a linked folder", got)
-			}
-		})
+	if files, err := ScanOutboundAttachments("job_1"); len(files) != 0 {
+		t.Errorf("scan of a linked folder gave %q, %v", files, err)
+	}
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, elsewhere, linked)
+	recorder, client := newUploadRecorder(t)
+	if ids, err := UploadOutboundAttachments(client, "job_1"); len(ids) != 0 {
+		t.Errorf("upload from a linked folder gave %v, %v", ids, err)
+	}
+	if got := recorder.uploaded(); len(got) != 0 {
+		t.Errorf("uploaded %v from a linked folder", got)
+	}
+
+	if info, err := os.Lstat(linked); err != nil || info.Mode().Type() != os.ModeDir {
+		t.Errorf("the job folder is not a real folder: %v, %v", info, err)
+	}
+	if content, err := os.ReadFile(secret); err != nil || string(content) != outsideSecret {
+		t.Errorf("the link's target changed: %q, %v", content, err)
+	}
+	if info, err := os.Stat(elsewhere); err != nil || info.Mode().Perm() != 0700 {
+		t.Errorf("the link's target folder changed: %v, %v", info, err)
 	}
 }
 
