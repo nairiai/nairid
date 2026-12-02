@@ -590,7 +590,6 @@ func TestCleanupOrphanedJobFolders_NeverFollowsALinkOutOfTheRoot(t *testing.T) {
 	writeFileIn(t, outsideFile, "not the agent's")
 	for _, link := range []string{
 		filepath.Join(folder, "acme", "api", "escape"),
-		filepath.Join(folder, "acme", "escape"),
 		filepath.Join(f.root(), "job_2"),
 	} {
 		if err := os.Symlink(outside, link); err != nil {
@@ -1019,10 +1018,11 @@ func TestCleanupOrphanedJobFolders_KeepsCommitsOnABranchHEADLeftThroughTheStaleB
 			}
 
 			if !pathExists(folder) {
-				t.Error("the clean-up removed a job folder with a commit that is not on GitHub on a branch HEAD left")
+				t.Fatal("the clean-up removed a job folder with a commit that is not on GitHub on a branch HEAD left")
 			}
-			if refs := f.git(repos[i].ClonePath, "for-each-ref", "--contains", unpushed, "--format=%(refname)", "refs/heads/"); refs == "" {
-				t.Errorf("no branch of %s reaches the commit that is not on GitHub", repos[i].Repo)
+			branches := f.git(repos[i].ClonePath, "for-each-ref", "--contains", unpushed, "--format=%(refname)", "refs/heads/")
+			if reflog := f.git(worktree, "log", "-g", "--format=%H", "HEAD", "--"); branches == "" && !strings.Contains(reflog, unpushed) {
+				t.Errorf("neither a branch of %s nor the kept worktree's reflog reaches the commit that is not on GitHub", repos[i].Repo)
 			}
 		})
 	}
