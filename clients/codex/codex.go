@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"nairid/clients"
@@ -12,6 +13,30 @@ import (
 
 // -c rather than --disable: Codex ignores an unknown features.<x> key but errors on --disable <x>.
 var personalToolSourceOverrides = []string{"-c", "features.apps=false", "-c", "features.plugins=false"}
+
+// minCodexForOutboundDir is the first Codex that may be given the job's outbound folder. exec knows --add-dir
+// from 0.59.0, and from 0.149.0 the macOS sandbox keeps an added folder in place and refuses one that is a link.
+var minCodexForOutboundDir = [3]int{0, 149, 0}
+
+var (
+	outboundDirOnce   sync.Once
+	outboundDirCached bool
+
+	// runCodexVersion is a package var so tests can stub the version probe.
+	runCodexVersion = clients.CLIVersionProbe("codex")
+)
+
+// codexTakesOutboundDir reports, once per process, whether the installed Codex may be given the job's outbound
+// folder. If its version can't be read, the folder is left out and the command stays as it was before.
+func codexTakesOutboundDir() bool {
+	outboundDirOnce.Do(func() {
+		outboundDirCached = clients.CLIVersionAtLeast("Codex", runCodexVersion, minCodexForOutboundDir)
+		if !outboundDirCached {
+			log.Info("Codex is older than 0.149.0 or its version is unknown; the job's outbound folder is not passed to it")
+		}
+	})
+	return outboundDirCached
+}
 
 type CodexClient struct {
 	permissionMode string
@@ -151,7 +176,7 @@ func (c *CodexClient) buildBaseArgs(options *clients.CodexOptions) []string {
 			// Default sandbox mode
 			args = append(args, "--sandbox", "workspace-write")
 		}
-		if options != nil && options.OutboundDir != "" {
+		if options != nil && options.OutboundDir != "" && codexTakesOutboundDir() {
 			args = append(args, "--add-dir", options.OutboundDir)
 		}
 	}

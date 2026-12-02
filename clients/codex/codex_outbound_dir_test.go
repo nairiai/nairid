@@ -52,6 +52,7 @@ func todaysCodexArgv(workDir string, permissionFlags []string, resume bool) []st
 }
 
 func TestCodexSecureModeOpensOnlyTheJobsOutboundDir(t *testing.T) {
+	stubCodexVersion(t, "codex-cli 0.159.3\n", nil)
 	dir := filepath.Join(t.TempDir(), "attachments", "job_1")
 	workDir := t.TempDir()
 	for _, resume := range []bool{false, true} {
@@ -89,6 +90,12 @@ func TestCodexSecureModeOpensOnlyTheJobsOutboundDir(t *testing.T) {
 }
 
 func TestCodexBypassCommandIgnoresTheOutboundDir(t *testing.T) {
+	probes := stubCodexVersion(t, "codex-cli 0.159.3\n", nil)
+	defer func() {
+		if *probes != 0 {
+			t.Errorf("bypass mode read the Codex version %d time(s)", *probes)
+		}
+	}()
 	dir := filepath.Join(t.TempDir(), "attachments", "job_1")
 	workDir := t.TempDir()
 	for _, resume := range []bool{false, true} {
