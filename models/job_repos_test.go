@@ -169,6 +169,16 @@ func TestAJobFolderJobIsSavedOnlyWithItsBranchAndItsJobFolder(t *testing.T) {
 		"the folder of one of its repos":     func(job *JobData) { job.WorktreePath = job.Repos[0].WorktreePath },
 		"a folder that does not hold a repo": func(job *JobData) { job.Repos[1].WorktreePath = filepath.Join(jobFolder+"-other", "acme", "web") },
 		"a repo with no folder":              func(job *JobData) { job.Repos[1].WorktreePath = "" },
+		"one repo, whose folder is the job's own": func(job *JobData) {
+			job.Repos = job.Repos[:1]
+			job.WorktreePath = job.Repos[0].WorktreePath
+		},
+		"no folder, with its repos at relative paths": func(job *JobData) {
+			job.WorktreePath = ""
+			for i := range job.Repos {
+				job.Repos[i].WorktreePath = filepath.FromSlash(job.Repos[i].Repo)
+			}
+		},
 	}
 	for writeName, write := range writes {
 		for brokenName, breakJob := range broken {
