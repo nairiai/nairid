@@ -21,6 +21,10 @@ func SetRepoMode(isRepoMode bool) {
 	repoMode.Store(isRepoMode)
 }
 
+func IsRepoMode() bool {
+	return repoMode.Load()
+}
+
 // Must outlast the whole stop signal ladder in process_unix.go; then Go kills the leader itself.
 const WaitDelayAfterCancel = 40 * time.Second
 
