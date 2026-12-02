@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -273,6 +274,11 @@ func UploadOutboundAttachments(client *clients.AgentsApiClient, jobID string) ([
 	var attachmentIDs []string
 	for _, name := range names {
 		resp, err := uploadRegularFile(client, folder, name)
+		var tooLarge *fileTooLargeError
+		if errors.As(err, &tooLarge) {
+			log.Warn("Skipping outbound attachment %s: %v", name, tooLarge)
+			continue
+		}
 		if err != nil {
 			log.Warn("\u26a0\ufe0f Failed to upload outbound attachment %s: %v", name, err)
 			continue
@@ -365,7 +371,46 @@ func uploadRegularFile(client *clients.AgentsApiClient, folder *os.Root, name st
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	return client.UploadAttachment(name, file)
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	return uploadUpToLimit(client, name, file, opened.Size())
+}
+
+const maxOutboundFileBytes = 50 * 1024 * 1024
+
+type fileTooLargeError struct {
+	size int64
+}
+
+func (e *fileTooLargeError) Error() string {
+	return fmt.Sprintf("it has %d bytes or more, and only files up to %d bytes are uploaded", e.size, maxOutboundFileBytes)
+}
+
+// uploadUpToLimit sends nothing for a file over the limit, also when it grows past the limit while it is read.
+func uploadUpToLimit(client *clients.AgentsApiClient, name string, file io.Reader, size int64) (*clients.UploadAttachmentResponse, error) {
+	if size > maxOutboundFileBytes {
+		return nil, &fileTooLargeError{size: size}
+	}
+	return client.UploadAttachment(name, &readUpToLimit{file: file, left: maxOutboundFileBytes})
+}
+
+type readUpToLimit struct {
+	file io.Reader
+	left int64
+}
+
+func (r *readUpToLimit) Read(p []byte) (int, error) {
+	if int64(len(p)) > r.left+1 {
+		p = p[:r.left+1]
+	}
+	n, err := r.file.Read(p)
+	r.left -= int64(n)
+	if r.left < 0 {
+		return 0, &fileTooLargeError{size: maxOutboundFileBytes + 1}
+	}
+	return n, err
 }
 
 // openSameRegularFile opens name only if it is still the regular file that was checked, so a link or a special
