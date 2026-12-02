@@ -158,6 +158,75 @@ func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
 	}
 }
 
+// A file with more than one link is skipped and logged by name; clearing removes only its name in the folder.
+func TestOutboundAttachments_AHardLinkedFileIsNotUploaded(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	logs := testsupport.CaptureLog(t)
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	if err := os.Link(outsideFile, filepath.Join(jobDir, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ScanOutboundAttachments("job_1")
+	if want := []string{filepath.Join(jobDir, "report.txt")}; err != nil || !slices.Equal(files, want) {
+		t.Errorf("scan found %q, %v; want %q", files, err, want)
+	}
+	recorder, client := newUploadRecorder(t)
+	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+		t.Errorf("upload gave %v, %v", ids, err)
+	}
+	if got := recorder.uploaded(); len(got) != 1 || got["report.txt"] != "the report" {
+		t.Errorf("uploaded %v, want only report.txt", got)
+	}
+	logged := logs.String()
+	if strings.Count(logged, "Skipping outbound attachment notes.txt: only regular files") != 1 {
+		t.Errorf("the skip of notes.txt is not logged once:\n%s", logged)
+	}
+	if strings.Contains(logged, outsideFile) || strings.Contains(logged, outsideSecret) {
+		t.Errorf("the log names the other name or the content:\n%s", logged)
+	}
+
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear changed the file's other name: %q, %v", content, err)
+	}
+}
+
+// A file that gains a second name after it was checked is not read.
+func TestOpenSameRegularFile_RefusesAFileThatGotASecondNameAfterTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "a.txt"), "checked")
+	folder, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = folder.Close() }()
+	checked, err := folder.Lstat("a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "a.txt"), filepath.Join(t.TempDir(), "second-name.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := openSameRegularFile(folder, "a.txt", checked)
+	if file != nil {
+		_ = file.Close()
+	}
+	if err == nil {
+		t.Error("opened a file with a second name")
+	}
+}
+
 // Clearing removes links themselves and never what they point to; sub-folders stay, as before.
 func TestClearOutboundAttachments_RemovesLinksButNotTheirTargets(t *testing.T) {
 	configDir := t.TempDir()

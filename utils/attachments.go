@@ -227,11 +227,12 @@ func FormatAttachmentsText(filePaths []string) string {
 
 var (
 	errNotRegularFile       = errors.New("not a regular file")
+	errHardLinked           = errors.New("the file has more than one link")
 	errOutboundFolderIsLink = errors.New("the outbound attachments folder is a link or not a folder")
 )
 
 // ScanOutboundAttachments lists the regular files in the outbound attachments directory for a given job.
-// Links and other special files are skipped.
+// Links, hard-linked files and other special files are skipped.
 func ScanOutboundAttachments(jobID string) ([]string, error) {
 	folder, dir, err := openOutboundFolder(jobID)
 	if err != nil {
@@ -244,7 +245,7 @@ func ScanOutboundAttachments(jobID string) ([]string, error) {
 		return nil, err
 	}
 	for _, name := range skipped {
-		log.Warn("Skipping outbound attachment %s: only regular files are uploaded", name)
+		log.Warn("Skipping outbound attachment %s: only regular files that are not links are uploaded", name)
 	}
 
 	var paths []string
@@ -321,7 +322,7 @@ func openOutboundFolder(jobID string) (*os.Root, string, error) {
 	return folder, dir, nil
 }
 
-// regularFileNames lists the folder's regular files by name, and skips links and other special files.
+// regularFileNames lists the folder's regular files by name, and skips links, hard-linked files and other special files.
 func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
 	entries, err := fs.ReadDir(folder.FS(), ".")
 	if err != nil {
@@ -332,7 +333,7 @@ func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
 		if entry.IsDir() {
 			continue
 		}
-		if info, err := folder.Lstat(entry.Name()); err != nil || !info.Mode().IsRegular() {
+		if info, err := folder.Lstat(entry.Name()); err != nil || !info.Mode().IsRegular() || isHardLinked(info) {
 			skipped = append(skipped, entry.Name())
 			continue
 		}
@@ -358,7 +359,8 @@ func uploadRegularFile(client *clients.AgentsApiClient, folder *os.Root, name st
 }
 
 // openSameRegularFile opens name only if it is still the regular file that was checked, so a link or a special
-// file put in its place since then is not read. The root never follows a link out of the folder.
+// file put in its place since then is not read, nor a file with more than one name. The root never follows a link
+// out of the folder.
 func openSameRegularFile(folder *os.Root, name string, checked os.FileInfo) (*os.File, error) {
 	file, err := folder.OpenFile(name, os.O_RDONLY|openWithoutBlocking, 0)
 	if err != nil {
@@ -368,6 +370,10 @@ func openSameRegularFile(folder *os.Root, name string, checked os.FileInfo) (*os
 	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(checked, opened) {
 		_ = file.Close()
 		return nil, errNotRegularFile
+	}
+	if openedIsHardLinked(file, opened) {
+		_ = file.Close()
+		return nil, errHardLinked
 	}
 	return file, nil
 }
