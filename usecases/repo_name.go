@@ -30,18 +30,46 @@ func (n RepoName) Repo() string { return n.repo }
 func (n RepoName) String() string { return n.owner + "/" + n.repo }
 
 // ParseRepoName is the one name check for both sources of a repo: the remote of a --repo folder and the
-// backend's list. Both name it github.com/acme/api, the remote maybe with .git at the end.
+// backend's list. Both name it github.com/acme/api, the remote maybe with .git at the end. An error says which
+// rule failed, never the name: a token pasted in its place must not reach a log.
 func ParseRepoName(identifier string) (RepoName, error) {
+	name, err := parseRepoName(identifier)
+	if err != nil {
+		return RepoName{}, fmt.Errorf("the repo %w", err)
+	}
+	return name, nil
+}
+
+// ParseAgentRepos is ParseRepoName for all the repos of an agent, home first, then CheckAgentRepos. An error
+// gives the place of the repo in the list.
+func ParseAgentRepos(identifiers []string) ([]RepoName, error) {
+	if err := checkRepoCount(len(identifiers)); err != nil {
+		return nil, err
+	}
+	names := make([]RepoName, 0, len(identifiers))
+	for i, identifier := range identifiers {
+		name, err := parseRepoName(identifier)
+		if err != nil {
+			return nil, fmt.Errorf("the %s repo %w", ordinals[i], err)
+		}
+		names = append(names, name)
+	}
+	return names, CheckAgentRepos(names)
+}
+
+var ordinals = [MaxAgentRepos]string{"first", "second", "third", "fourth", "fifth"}
+
+func parseRepoName(identifier string) (RepoName, error) {
 	host, path, _ := strings.Cut(strings.TrimSuffix(identifier, ".git"), "/")
 	owner, repo, found := strings.Cut(path, "/")
 	if !strings.EqualFold(host, "github.com") || !found {
-		return RepoName{}, fmt.Errorf("%s is not a GitHub repo named as github.com/owner/repo", shownName(identifier))
+		return RepoName{}, errors.New("is not named as github.com/owner/repo")
 	}
 	if err := checkRepoNamePart(owner, maxRepoOwnerLength); err != nil {
-		return RepoName{}, fmt.Errorf("the owner in %s %w", shownName(identifier), err)
+		return RepoName{}, fmt.Errorf("has an owner that %w", err)
 	}
 	if err := checkRepoNamePart(repo, maxRepoNameLength); err != nil {
-		return RepoName{}, fmt.Errorf("the repo name in %s %w", shownName(identifier), err)
+		return RepoName{}, fmt.Errorf("has a name that %w", err)
 	}
 	return RepoName{owner: owner, repo: repo}, nil
 }
@@ -87,36 +115,37 @@ func isWindowsDeviceName(name string) bool {
 		base[3] >= '0' && base[3] <= '9'
 }
 
-// shownName shows a name from outside only when it holds nothing that could be a login or a mention.
-func shownName(name string) string {
-	if name == "" || strings.IndexFunc(name, func(r rune) bool { return notAllowedInRepoName(r) && r != '/' }) >= 0 {
-		return "a name with characters that are not allowed"
-	}
-	return fmt.Sprintf("%q", name)
-}
-
 // CheckAgentRepos refuses a list of repos that would share a folder: on a Mac or on Windows, names that
 // differ only in upper and lower case are one folder.
 func CheckAgentRepos(names []RepoName) error {
-	if len(names) == 0 || len(names) > MaxAgentRepos {
-		return fmt.Errorf("an agent has 1 to %d repos, not %d", MaxAgentRepos, len(names))
+	if err := checkRepoCount(len(names)); err != nil {
+		return err
 	}
-	ownerSpelling := make(map[string]string, len(names))
-	folders := make(map[string]bool, len(names))
-	for _, name := range names {
+	ownerPlace := make(map[string]int, len(names))
+	folderPlace := make(map[string]int, len(names))
+	for i, name := range names {
 		if name.owner == "" || name.repo == "" {
-			return errors.New("a repo name did not go through the name check")
+			return fmt.Errorf("the %s repo did not go through the name check", ordinals[i])
 		}
 		owner := strings.ToLower(name.owner)
-		if spelling, seen := ownerSpelling[owner]; seen && spelling != name.owner {
-			return fmt.Errorf("the owner %q is also spelled %q: on a Mac both are one folder", spelling, name.owner)
+		if first, seen := ownerPlace[owner]; !seen {
+			ownerPlace[owner] = i
+		} else if names[first].owner != name.owner {
+			return fmt.Errorf("the %s and the %s repo spell one owner in two ways: on a Mac both are one folder",
+				ordinals[first], ordinals[i])
 		}
-		ownerSpelling[owner] = name.owner
 		folder := strings.ToLower(name.String())
-		if folders[folder] {
-			return fmt.Errorf("%s is in the list twice, maybe in other upper and lower case", name)
+		if first, seen := folderPlace[folder]; seen {
+			return fmt.Errorf("the %s and the %s repo are one repo, maybe in other upper and lower case", ordinals[first], ordinals[i])
 		}
-		folders[folder] = true
+		folderPlace[folder] = i
+	}
+	return nil
+}
+
+func checkRepoCount(count int) error {
+	if count == 0 || count > MaxAgentRepos {
+		return fmt.Errorf("an agent has 1 to %d repos, not %d", MaxAgentRepos, count)
 	}
 	return nil
 }
@@ -125,8 +154,8 @@ func CheckAgentRepos(names []RepoName) error {
 func checkJobFolderName(jobID string) error {
 	if jobID == "" || len(jobID) > maxJobIDLength || jobID[0] == '-' || isWindowsDeviceName(jobID) ||
 		strings.IndexFunc(jobID, func(r rune) bool { return !isASCIILetterOrDigit(r) && r != '_' && r != '-' }) >= 0 {
-		return fmt.Errorf("a job id may hold only letters, digits, '_' and '-', up to %d, so %s cannot name a folder",
-			maxJobIDLength, shownName(jobID))
+		return fmt.Errorf("a job id may hold only letters, digits, '_' and '-', up to %d, so this one cannot name a folder",
+			maxJobIDLength)
 	}
 	return nil
 }

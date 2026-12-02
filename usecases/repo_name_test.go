@@ -79,10 +79,42 @@ func TestParseRepoName_RefusesWhatCannotSafelyNameAFolder(t *testing.T) {
 	}
 }
 
-func TestParseRepoName_NeverShowsALoginInItsError(t *testing.T) {
-	_, err := ParseRepoName("x-access-token:ghs_secret@github.com/acme/api")
-	if err == nil || strings.Contains(err.Error(), "ghs_secret") {
-		t.Errorf("error = %v, want a refusal that does not show the login", err)
+func TestParseRepoName_NeverShowsTheNameInItsError(t *testing.T) {
+	token := "zqghp_" + strings.Repeat("A1b2", 9)
+	for _, identifier := range []string{
+		token,
+		"https://x-access-token:" + token + "@github.com/acme/api",
+		"github.com/" + token + "/api",
+		"github.com/zq-acme/zq-api.",
+		"github.com/zqacme/zq api",
+		"gitlab.com/zqacme/api",
+	} {
+		_, err := ParseRepoName(identifier)
+		if err == nil || strings.Contains(err.Error(), "zq") {
+			t.Errorf("ParseRepoName(%q) = %v, want a refusal that does not show the name", identifier, err)
+		}
+	}
+}
+
+func TestParseAgentRepos_SaysWhichRepoAndWhichRuleNeverTheName(t *testing.T) {
+	names, err := ParseAgentRepos([]string{"github.com/zqacme/api", "github.com/zqacme/web.git"})
+	if err != nil || len(names) != 2 || names[1].String() != "zqacme/web" {
+		t.Fatalf("ParseAgentRepos = %v, %v; want zqacme/api and zqacme/web", names, err)
+	}
+	for _, tc := range []struct {
+		identifiers []string
+		want        string
+	}{
+		{[]string{"github.com/zqacme/api", "github.com/zqacme/-zqweb"}, "the second repo has a name that may not start with '-'"},
+		{[]string{"zqtoken"}, "the first repo is not named as github.com/owner/repo"},
+		{[]string{"github.com/zqacme/api", "github.com/zqacme/web", "github.com/ZQacme/zq"}, "the first and the third repo spell one owner in two ways"},
+		{[]string{"github.com/zqacme/api", "github.com/zqacme/API"}, "the first and the second repo are one repo"},
+		{[]string{"a", "b", "c", "d", "e", "f"}, "an agent has 1 to 5 repos, not 6"},
+	} {
+		_, err := ParseAgentRepos(tc.identifiers)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "zq") {
+			t.Errorf("ParseAgentRepos(%q) = %v, want %q and no name", tc.identifiers, err, tc.want)
+		}
 	}
 }
 

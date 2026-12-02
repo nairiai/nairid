@@ -100,6 +100,14 @@ func (f *jobFoldersFixture) saveJob(t *testing.T, jobID, folder string, repos []
 	}
 }
 
+// pushJobBranches puts every repo's branch on GitHub, so the job folder holds no work that is not on GitHub.
+func (f *jobFoldersFixture) pushJobBranches(t *testing.T, repos []models.JobRepo) {
+	t.Helper()
+	for _, repo := range repos {
+		f.git(repo.WorktreePath, "push", "-q", "origin", repo.BranchName)
+	}
+}
+
 func branchExistsIn(clone, branch string) bool {
 	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
 	cmd.Dir = clone
@@ -442,11 +450,15 @@ func TestNewJobFolders_RefusesAListItCannotLayOut(t *testing.T) {
 	}
 }
 
-func TestCleanupOrphanedJobFolders_RemovesAFolderNoJobOwnsAndKeepsItsBranches(t *testing.T) {
+func TestCleanupOrphanedJobFolders_RemovesAFolderNoJobOwnsOnceAllItsWorkIsOnGitHub(t *testing.T) {
 	f := newJobFoldersFixture(t)
 	folders := f.jobFolders(t)
 	folder, repos, done := f.makeJobFolder(t, folders, "job_1")
 	writeFileIn(t, filepath.Join(folder, "acme", "api", "work.txt"), "work")
+	f.git(repos[0].WorktreePath, "add", "work.txt")
+	f.git(repos[0].WorktreePath, "commit", "-q", "-m", "work")
+	f.pushJobBranches(t, repos)
+	writeFileIn(t, filepath.Join(folder, "AGENTS.md"), "a file above the repo folders")
 	done()
 
 	if err := folders.CleanupOrphanedJobFolders(); err != nil {
@@ -487,7 +499,8 @@ func TestCleanupOrphanedJobFolders_KeepsTheFolderOfASavedJob(t *testing.T) {
 func TestCleanupOrphanedJobFolders_KeepsAFolderBeingMade(t *testing.T) {
 	f := newJobFoldersFixture(t)
 	folders := f.jobFolders(t)
-	folder, _, done := f.makeJobFolder(t, folders, "job_1")
+	folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+	f.pushJobBranches(t, repos)
 
 	if err := folders.CleanupOrphanedJobFolders(); err != nil {
 		t.Fatalf("CleanupOrphanedJobFolders: %v", err)
@@ -529,7 +542,7 @@ func TestCleanupOrphanedJobFolders_DeletesNothingWhileHeld(t *testing.T) {
 func TestCleanupOrphanedJobFolders_NeverFollowsALinkOutOfTheRoot(t *testing.T) {
 	f := newJobFoldersFixture(t)
 	folders := f.jobFolders(t)
-	folder, _, done := f.makeJobFolder(t, folders, "job_1")
+	folder, repos, done := f.makeJobFolder(t, folders, "job_1")
 	done()
 	outside := t.TempDir()
 	outsideFile := filepath.Join(outside, "keep.txt")
@@ -543,13 +556,19 @@ func TestCleanupOrphanedJobFolders_NeverFollowsALinkOutOfTheRoot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := os.Link(outsideFile, filepath.Join(folder, "acme", "api", "hard.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.git(repos[0].WorktreePath, "add", "escape", "hard.txt")
+	f.git(repos[0].WorktreePath, "commit", "-q", "-m", "a link out and a hard link, both on GitHub")
+	f.pushJobBranches(t, repos)
 
 	if err := folders.CleanupOrphanedJobFolders(); err != nil {
 		t.Fatalf("CleanupOrphanedJobFolders: %v", err)
 	}
 
-	if !pathExists(outsideFile) {
-		t.Fatal("the clean-up deleted a file outside the root through a planted link")
+	if data, err := os.ReadFile(outsideFile); err != nil || string(data) != "not the agent's" {
+		t.Fatal("the clean-up deleted or changed a file outside the root through a planted link")
 	}
 	if pathExists(folder) {
 		t.Error("the folder that no job owns is still there")
@@ -778,5 +797,201 @@ func TestJobFolders_JobsThePoolAndTheCleanupNeverWaitOnEachOther(t *testing.T) {
 		if !pathExists(filepath.Join(f.root(), fmt.Sprintf("job_%d", i), "acme", "web")) {
 			t.Errorf("job_%d lost its folder", i)
 		}
+	}
+}
+
+func TestCleanupOrphanedJobFolders_KeepsAFolderWithWorkThatIsNotOnGitHub(t *testing.T) {
+	moveAndLink := func(t *testing.T, path string) {
+		moved := filepath.Join(t.TempDir(), filepath.Base(path))
+		if err := os.Rename(path, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		why    string
+		change func(t *testing.T, f *jobFoldersFixture, folder string, repos []models.JobRepo)
+	}{
+		{"a file git does not know", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			writeFileIn(t, filepath.Join(repos[1].WorktreePath, "notes.txt"), "work")
+		}},
+		{"a file added but not committed", func(t *testing.T, f *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			writeFileIn(t, filepath.Join(repos[1].WorktreePath, "notes.txt"), "work")
+			f.git(repos[1].WorktreePath, "add", "notes.txt")
+		}},
+		{"a commit not pushed", func(t *testing.T, f *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			f.git(repos[0].WorktreePath, "commit", "-q", "--allow-empty", "-m", "not pushed")
+		}},
+		{"a branch never pushed", func(t *testing.T, f *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			f.git(repos[1].WorktreePath, "checkout", "-q", "-b", "nairid/other")
+		}},
+		{"no branch", func(t *testing.T, f *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			f.git(repos[1].WorktreePath, "checkout", "-q", "--detach")
+		}},
+		{"a repo folder that is gone", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			if err := os.RemoveAll(repos[1].WorktreePath); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a link in place of a repo folder", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			moveAndLink(t, repos[1].WorktreePath)
+		}},
+		{"a link in place of an owner folder", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
+			moveAndLink(t, filepath.Join(folder, "acme"))
+		}},
+		{"a repo git cannot look at", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			writeFileIn(t, filepath.Join(repos[1].WorktreePath, ".git"), "gitdir: "+filepath.Join(t.TempDir(), "gone"))
+		}},
+		{"a repo above the job folder that git finds instead", func(t *testing.T, f *jobFoldersFixture, _ string, repos []models.JobRepo) {
+			homeRemote := t.TempDir()
+			f.git(homeRemote, "init", "-q", "--bare", "-b", "main")
+			f.git(f.home, "init", "-q", "-b", "main")
+			writeFileIn(t, filepath.Join(f.home, ".git", "info", "exclude"), "*\n")
+			f.git(f.home, "commit", "-q", "--allow-empty", "-m", "all on GitHub")
+			f.git(f.home, "remote", "add", "origin", homeRemote)
+			f.git(f.home, "push", "-q", "-u", "origin", "main")
+			if err := os.Remove(filepath.Join(repos[1].WorktreePath, ".git")); err != nil {
+				t.Fatal(err)
+			}
+			writeFileIn(t, filepath.Join(repos[1].WorktreePath, "notes.txt"), "work")
+		}},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			f := newJobFoldersFixture(t)
+			folders := f.jobFolders(t)
+			folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+			f.pushJobBranches(t, repos)
+			done()
+			tc.change(t, f, folder, repos)
+			var before []string
+			for _, repo := range repos {
+				before = append(before, f.git(repo.ClonePath, "worktree", "list", "--porcelain"))
+			}
+
+			if err := folders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+			}
+
+			if !pathExists(folder) {
+				t.Fatal("the clean-up removed a job folder with work that is not on GitHub")
+			}
+			for i, repo := range repos {
+				if got := f.git(repo.ClonePath, "worktree", "list", "--porcelain"); got != before[i] {
+					t.Errorf("%s: the worktrees changed from\n%s\nto\n%s", repo.Repo, before[i], got)
+				}
+				if !branchExistsIn(repo.ClonePath, repo.BranchName) {
+					t.Errorf("%s lost the branch %s", repo.Repo, repo.BranchName)
+				}
+			}
+		})
+	}
+}
+
+func TestCleanupOrphanedJobFolders_AKeptFolderKeepsTheHomeBranchFromTheStaleBranchCleanup(t *testing.T) {
+	f := newJobFoldersFixture(t)
+	folders := f.jobFolders(t)
+	folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+	f.git(repos[0].WorktreePath, "commit", "-q", "--allow-empty", "-m", "never pushed")
+	unpushed := f.git(repos[0].WorktreePath, "rev-parse", "HEAD")
+	done()
+
+	if err := folders.CleanupOrphanedJobFolders(); err != nil {
+		t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+	}
+	if err := f.useCase.CleanupStaleBranches(); err != nil {
+		t.Fatalf("CleanupStaleBranches: %v", err)
+	}
+
+	if !pathExists(folder) {
+		t.Error("the clean-up removed a job folder with a commit that is not on GitHub")
+	}
+	if !branchExistsIn(f.api, repos[0].BranchName) || f.git(f.api, "rev-parse", repos[0].BranchName) != unpushed {
+		t.Errorf("the home clone lost the commit that is not on GitHub to the stale-branch clean-up")
+	}
+}
+
+func TestCleanupOrphanedJobFolders_KeepsAFolderASavedJobOwnsByIDOrByARepo(t *testing.T) {
+	for why, saved := range map[string]func(f *jobFoldersFixture, repos []models.JobRepo) models.JobData{
+		"a job of that id with no folder saved yet": func(*jobFoldersFixture, []models.JobRepo) models.JobData {
+			return models.JobData{JobID: "job_1", ProcessedMessageID: "cmsg_1"}
+		},
+		"a job that names one of its repo folders": func(f *jobFoldersFixture, repos []models.JobRepo) models.JobData {
+			return models.JobData{
+				JobID: "job_other", BranchName: "nairid/job_other", WorktreePath: f.root(), ProcessedMessageID: "cmsg_2",
+				Repos: []models.JobRepo{repos[1]},
+			}
+		},
+	} {
+		t.Run(why, func(t *testing.T) {
+			f := newJobFoldersFixture(t)
+			folders := f.jobFolders(t)
+			folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+			f.pushJobBranches(t, repos)
+			done()
+			job := saved(f, repos)
+			if err := f.appState.UpdateJobData(job.JobID, job); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := folders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+			}
+
+			if !pathExists(folder) {
+				t.Error("the clean-up removed a job folder that a saved job owns")
+			}
+		})
+	}
+}
+
+func TestNewJobFolders_RefusesACloneWhereNairidDeletesFolders(t *testing.T) {
+	f := newJobFoldersFixture(t)
+	worktreeBase, err := f.useCase.GetWorktreeBasePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := f.git(f.web, "remote", "get-url", "origin")
+	clone := func(parent string) string {
+		if err := os.MkdirAll(parent, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f.git(parent, "clone", "-q", remote, "web")
+		return filepath.Join(parent, "web")
+	}
+	linked := filepath.Join(t.TempDir(), "web")
+	if err := os.Symlink(clone(filepath.Join(f.root(), "linked")), linked); err != nil {
+		t.Fatal(err)
+	}
+	for why, clonePath := range map[string]string{
+		"in the root of its job folders":       clone(filepath.Join(f.root(), "clones", "acme")),
+		"in the job folders of another agent":  clone(filepath.Join(f.home, ".eksec_jobs", "other-agent")),
+		"in the worktree base":                 clone(worktreeBase),
+		"reached through a link into the root": linked,
+	} {
+		_, err := f.useCase.NewJobFolders([]AgentRepo{
+			{Name: mustParseRepoName(t, "github.com/acme/api"), ClonePath: f.api},
+			{Name: mustParseRepoName(t, "github.com/acme/web"), ClonePath: clonePath},
+		})
+		if err == nil {
+			t.Errorf("%s: NewJobFolders took the clone %s, want it refused: the clean-up there would delete it", why, clonePath)
+		}
+	}
+}
+
+func TestNewJobFolders_TakesAClonePathWithASlashAtTheEnd(t *testing.T) {
+	f := newJobFoldersFixture(t)
+
+	folders, err := f.useCase.NewJobFolders([]AgentRepo{
+		{Name: mustParseRepoName(t, "github.com/acme/api"), ClonePath: f.api + string(filepath.Separator)},
+		{Name: mustParseRepoName(t, "github.com/acme/web"), ClonePath: f.web + string(filepath.Separator)},
+	})
+
+	if err != nil {
+		t.Fatalf("NewJobFolders with a slash at the end of the clone paths: %v", err)
+	}
+	if folders.clones[0].path != f.api || folders.clones[1].path != f.web {
+		t.Errorf("clone paths = %s, %s; want %s, %s", folders.clones[0].path, folders.clones[1].path, f.api, f.web)
 	}
 }

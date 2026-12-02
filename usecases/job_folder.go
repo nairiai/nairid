@@ -22,6 +22,9 @@ var ErrDiskAlmostFull = errors.New("the disk is almost full, so the job's folder
 // has no .git, and a job folder has none. No earlier version of nairid writes to it.
 const jobFoldersDirName = ".eksec_jobs"
 
+// worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
+const worktreesDirName = ".eksec_worktrees"
+
 // AgentRepo is one repo of an agent and the clone nairid works in.
 type AgentRepo struct {
 	Name      RepoName
@@ -34,7 +37,8 @@ type AgentRepo struct {
 //
 // Locks, so that two jobs cannot wait on each other: a clone lock is always taken alone, never while mu or
 // another clone lock is held. mu is held only to claim a job id, and in the clean-up to decide on and remove
-// one folder; reading the saved jobs then takes the state's own lock, which never waits on mu.
+// one folder; reading the saved jobs then takes the state's own lock, which never waits on mu. The clean-up
+// looks at a folder's work before that, with no lock held.
 // Each clone has its own lock, one mutex for fetching and for branches. With a pool, the home clone uses the
 // pool's two instead, its repo lock to fetch or prune and its branch lock to add a worktree or delete a branch,
 // because the pool resets that clone and makes branches in it.
@@ -106,13 +110,23 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 	if err := folders.checkRootPath(); err != nil {
 		return nil, err
 	}
-	seen := make(map[string]bool, len(repos))
+	deletedIn, err := foldersNairidDeletesIn(home)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, 2*len(repos))
 	for _, repo := range repos {
-		clonePath := repo.ClonePath
-		if !filepath.IsAbs(clonePath) || filepath.Clean(clonePath) != clonePath || seen[strings.ToLower(clonePath)] {
-			return nil, fmt.Errorf("the clone of %s must be a clean absolute folder of its own, not %q", repo.Name, clonePath)
+		clonePath := filepath.Clean(repo.ClonePath)
+		resolved, err := filepath.EvalSymlinks(clonePath)
+		if !filepath.IsAbs(clonePath) || err != nil || seen[strings.ToLower(clonePath)] || seen[strings.ToLower(resolved)] {
+			return nil, fmt.Errorf("the clone of %s must be an existing absolute folder of its own, not %q", repo.Name, repo.ClonePath)
 		}
-		seen[strings.ToLower(clonePath)] = true
+		for _, folder := range deletedIn {
+			if isSameOrInside(folder, clonePath) || isSameOrInside(folder, resolved) {
+				return nil, fmt.Errorf("the clone of %s may not be in %s, where nairid deletes folders", repo.Name, folder)
+			}
+		}
+		seen[strings.ToLower(clonePath)], seen[strings.ToLower(resolved)] = true, true
 		git := clients.NewGitClient()
 		git.SetRepoPathProvider(func() string { return clonePath })
 		clone := jobFolderClone{name: repo.Name, path: clonePath, git: git}
@@ -124,6 +138,25 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 			clone.repo, clone.branches = own, own
 		}
 		folders.clones = append(folders.clones, clone)
+	}
+	return folders, nil
+}
+
+// foldersNairidDeletesIn lists the folders in home that nairid's clean-ups delete in, also with links resolved.
+// A home that does not exist holds no clone.
+func foldersNairidDeletesIn(home string) ([]string, error) {
+	resolvedHome, err := filepath.EvalSymlinks(home)
+	if errors.Is(err, fs.ErrNotExist) {
+		resolvedHome = home
+	} else if err != nil {
+		return nil, fmt.Errorf("failed to resolve the home folder %s: %w", home, err)
+	}
+	var folders []string
+	for _, name := range []string{jobFoldersDirName, worktreesDirName} {
+		folders = append(folders, filepath.Join(home, name), filepath.Join(resolvedHome, name))
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(home, name)); err == nil {
+			folders = append(folders, resolved)
+		}
 	}
 	return folders, nil
 }
@@ -144,39 +177,64 @@ func (f *JobFolders) checkRootPath() error {
 	return nil
 }
 
-// checkRoot also refuses a root reached through a link from the home folder. It returns the root with the
-// links of the home folder's own path resolved. A root that does not exist gives fs.ErrNotExist.
-func (f *JobFolders) checkRoot() (string, error) {
+// openJobsRoot opens the root from the home folder down, each folder inside the one before, so a link or
+// anything but a plain folder at any level stops it. It returns the root and its path with the home folder's
+// own links resolved. A root that does not exist gives fs.ErrNotExist.
+func (f *JobFolders) openJobsRoot() (*os.Root, string, error) {
 	if err := f.checkRootPath(); err != nil {
-		return "", err
+		return nil, "", err
 	}
-	home, err := filepath.EvalSymlinks(f.home)
+	path, err := filepath.EvalSymlinks(f.home)
 	if err != nil {
-		return "", fmt.Errorf("failed to resolve the home folder %s: %w", f.home, err)
+		return nil, "", fmt.Errorf("failed to resolve the home folder %s: %w", f.home, err)
 	}
-	root, err := filepath.EvalSymlinks(f.root)
+	dir, err := openDir(path)
 	if err != nil {
-		return "", err
+		return nil, "", err
 	}
-	if root != filepath.Join(home, jobFoldersDirName, f.namespace) {
-		return "", fmt.Errorf("refusing %s as the root of the job folders: it is reached through a link", f.root)
+	for _, name := range []string{jobFoldersDirName, f.namespace} {
+		next, err := openDirIn(dir, name)
+		_ = dir.Close()
+		if err != nil {
+			return nil, "", err
+		}
+		dir, path = next, filepath.Join(path, name)
 	}
-	return root, nil
+	return dir, path, nil
 }
 
-// openRoot opens the root so that nothing done through it can leave the root, also not through a link.
-func openRoot(root string) (*os.Root, error) {
-	opened, err := os.OpenRoot(root)
+// openDir opens the folder at path, which has no link in it, as a root.
+func openDir(path string) (*os.Root, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	return openCheckedDir(path, info, func(dirOnly string) (*os.Root, error) { return os.OpenRoot(path + dirOnly) })
+}
+
+// openDirIn opens the folder name in parent as a root. Nothing done through it can leave it.
+func openDirIn(parent *os.Root, name string) (*os.Root, error) {
+	info, err := parent.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	return openCheckedDir(name, info, func(dirOnly string) (*os.Root, error) { return parent.OpenRoot(name + dirOnly) })
+}
+
+// openCheckedDir refuses a link or anything but a plain folder without following or opening it: opening a FIFO
+// would wait for ever. "/." makes the open itself fail on anything but a folder, and the folder opened must
+// be the one checked, not one put in its place since.
+func openCheckedDir(name string, info fs.FileInfo, open func(dirOnly string) (*os.Root, error)) (*os.Root, error) {
+	if !info.IsDir() {
+		return nil, fmt.Errorf("refusing %s: it is not a plain folder", name)
+	}
+	opened, err := open(string(filepath.Separator) + ".")
 	if err != nil {
 		return nil, err
 	}
 	openedInfo, err := opened.Stat(".")
-	if err == nil {
-		var info fs.FileInfo
-		info, err = os.Lstat(root)
-		if err == nil && (!info.IsDir() || !os.SameFile(openedInfo, info)) {
-			err = fmt.Errorf("refusing %s: it changed while it was opened", root)
-		}
+	if err == nil && !os.SameFile(openedInfo, info) {
+		err = fmt.Errorf("refusing %s: it changed while it was opened", name)
 	}
 	if err != nil {
 		_ = opened.Close()
@@ -237,9 +295,11 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 	if err := clients.EnsureWorktreeBaseDir(f.root); err != nil {
 		return "", nil, fmt.Errorf("failed to make the root of the job folders: %w", err)
 	}
-	if _, err := f.checkRoot(); err != nil {
+	root, _, err := f.openJobsRoot()
+	if err != nil {
 		return "", nil, err
 	}
+	_ = root.Close()
 	if f.diskAlmostFull() {
 		return "", nil, ErrDiskAlmostFull
 	}
@@ -288,7 +348,7 @@ func (c jobFolderClone) addWorktree(folder, branchName string) (models.JobRepo, 
 			return err
 		}
 		var err error
-		defaultBranch, err = c.git.GetDefaultBranch()
+		defaultBranch, err = c.git.GetDefaultBranchWithTimeout()
 		return err
 	})
 	if err != nil {
@@ -320,42 +380,46 @@ func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error
 	return errors.Join(errs...)
 }
 
-// removeJobFolder deletes one job folder in the root and all in it. Nothing outside the root is deleted, and
-// no link is followed: in managed mode it runs as the agent user, who owns what is in there.
+// removeJobFolder deletes one job folder in the root and all in it.
 func (f *JobFolders) removeJobFolder(name string) error {
+	root, rootPath, err := f.openJobsRoot()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return removeJobFolderIn(root, rootPath, name)
+}
+
+// removeJobFolderIn deletes the job folder name in root, whose path is rootPath, and all in it. Nothing outside
+// the root is deleted, and no link is followed: in managed mode it runs as the agent user, who owns what is in
+// there.
+func removeJobFolderIn(root *os.Root, rootPath, name string) error {
 	if err := checkJobFolderName(name); err != nil {
 		return err
 	}
-	root, err := f.checkRoot()
-	if err != nil {
-		return err
-	}
 	if clients.AgentExecUser() != "" {
-		return clients.RemoveRepoDirIn(root, name)
+		return clients.RemoveRepoDirIn(rootPath, name)
 	}
-	opened, err := openRoot(root)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = opened.Close() }()
-	return opened.RemoveAll(name)
+	return root.RemoveAll(name)
 }
 
-// CleanupOrphanedJobFolders removes the job folders no job owns: no saved job, and none being made. It looks
-// only in the root, deletes nothing while a lost state file holds clean-ups back, and keeps the branches, so
-// commits that were never pushed stay in the clones.
+// CleanupOrphanedJobFolders removes the job folders no job owns, no saved job and none being made, once all
+// their work is on GitHub. It looks only in the root, and deletes nothing while a lost state file holds
+// clean-ups back. A folder with work that is not on GitHub is kept with its worktrees and branches, and logged
+// at every run, until someone removes it.
 func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	if hold := f.appState.CleanupHold(); hold != "" {
 		log.Error("🛑 Skipping the job folder clean-up: %s", hold)
 		return nil
 	}
-	root, err := f.checkRoot()
+	root, rootPath, err := f.openJobsRoot()
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	defer func() { _ = root.Close() }()
 	names, err := jobFolderNames(root)
 	if err != nil {
 		return err
@@ -364,7 +428,7 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	var errs []error
 	removed := 0
 	for _, name := range names {
-		gone, err := f.removeIfOrphaned(root, name)
+		gone, err := f.removeIfOrphaned(root, rootPath, name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to remove the job folder %s: %w", name, err))
 			continue
@@ -383,13 +447,8 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 }
 
 // jobFolderNames lists the folders in the root that a job id can name. Links and files are left out.
-func jobFolderNames(root string) ([]string, error) {
-	opened, err := openRoot(root)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = opened.Close() }()
-	dir, err := opened.Open(".")
+func jobFolderNames(root *os.Root) ([]string, error) {
+	dir, err := root.Open(".")
 	if err != nil {
 		return nil, err
 	}
@@ -407,20 +466,77 @@ func jobFolderNames(root string) ([]string, error) {
 	return names, nil
 }
 
-// removeIfOrphaned decides and removes under mu: a job whose folder is being made claims it before the folder
-// exists and keeps the claim until the job is saved, so no folder is taken away from a starting job.
-func (f *JobFolders) removeIfOrphaned(root, name string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.making[strings.ToLower(name)] || f.ownedBySavedJob(root, name) {
+// removeIfOrphaned looks at the folder's work with no lock held, then decides again and removes under mu: a job
+// whose folder is being made claims it before the folder exists and keeps the claim until the job is saved, so
+// no folder is taken away from a starting job.
+func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (bool, error) {
+	if f.owned(rootPath, name) {
 		return false, nil
 	}
-	log.Info("🗑️ Removing the job folder %s: no job owns it", name)
-	return true, f.removeJobFolder(name)
+	if repo, why := f.workNotOnGitHub(root, rootPath, name); why != "" {
+		log.Warn("⚠️ Keeping the job folder %s that no job owns: %s %s. It stays until someone removes it", name, repo, why)
+		return false, nil
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ownedLocked(rootPath, name) {
+		return false, nil
+	}
+	log.Info("🗑️ Removing the job folder %s: no job owns it, and all its work is on GitHub", name)
+	return true, removeJobFolderIn(root, rootPath, name)
 }
 
-func (f *JobFolders) ownedBySavedJob(root, name string) bool {
-	folders := []string{filepath.Join(f.root, name), filepath.Join(root, name)}
+// workNotOnGitHub looks at each repo folder of the job folder name, without asking GitHub, and names the first
+// repo with work that is not on GitHub, and why. A repo folder that is missing, that has a link or anything but
+// a plain folder on its way, or that git cannot look at, counts as holding work.
+func (f *JobFolders) workNotOnGitHub(root *os.Root, rootPath, name string) (RepoName, string) {
+	for _, clone := range f.clones {
+		owner, repo := clone.name.Owner(), clone.name.Repo()
+		if err := checkPlainFolders(root, name, owner, repo); err != nil {
+			return clone.name, "is missing, or something that is not a plain folder is on its way"
+		}
+		why, err := clients.WorkNotOnGitHub(filepath.Join(rootPath, name, owner, repo))
+		if err != nil {
+			return clone.name, "could not be looked at by git"
+		}
+		if why != "" {
+			return clone.name, why
+		}
+	}
+	return RepoName{}, ""
+}
+
+// checkPlainFolders opens each name inside the one before, from root down.
+func checkPlainFolders(root *os.Root, names ...string) error {
+	dir := root
+	for _, name := range names {
+		next, err := openDirIn(dir, name)
+		if dir != root {
+			_ = dir.Close()
+		}
+		if err != nil {
+			return err
+		}
+		dir = next
+	}
+	if dir != root {
+		return dir.Close()
+	}
+	return nil
+}
+
+func (f *JobFolders) owned(rootPath, name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ownedLocked(rootPath, name)
+}
+
+func (f *JobFolders) ownedLocked(rootPath, name string) bool {
+	return f.making[strings.ToLower(name)] || f.ownedBySavedJob(rootPath, name)
+}
+
+func (f *JobFolders) ownedBySavedJob(rootPath, name string) bool {
+	folders := []string{filepath.Join(f.root, name), filepath.Join(rootPath, name)}
 	for _, job := range f.appState.GetAllJobs() {
 		if strings.EqualFold(job.JobID, name) {
 			return true
