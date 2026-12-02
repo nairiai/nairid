@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -241,8 +242,50 @@ func TestARecoveredLookOnlyTurnGetsTheRuleOnce(t *testing.T) {
 	if len(starts) != 1 {
 		t.Fatalf("ran %d starts, want 1", len(starts))
 	}
-	if !strings.HasPrefix(starts[0].prompt, agreedLookOnlyRule+"\n\n") || strings.Count(starts[0].prompt, agreedLookOnlyRule) != 1 {
-		t.Errorf("recovered turn did not get the rule once in front:\n%s", starts[0].prompt)
-	}
+	assertTheRuleOnceInFront(t, starts[0].prompt)
 	assertRanWithWholeFirstMessage(t, starts[0])
+}
+
+// A start for a job that has a session runs as a reply, and a reply to a job with no session runs as a
+// start. Either way the look-only rule stands once in front.
+func TestAForwardedLookOnlyTurnGetsTheRuleOnce(t *testing.T) {
+	t.Run("a second start runs as a reply", func(t *testing.T) {
+		t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
+		live := bootAgentProcess(t, filepath.Join(t.TempDir(), "state.json"), newPollBackend(t).URL)
+		t.Cleanup(live.sender.Close)
+		live.handler.HandleMessage(firstMessage())
+
+		second := firstMessagePayload()
+		second.Message, second.ProcessedMessageID = followUpText, "cmsg_2"
+		live.handler.HandleMessage(models.BaseMessage{ID: "msg_2", Type: models.MessageTypeStartConversation, Payload: second})
+
+		starts, continues := live.agent.runs()
+		if len(starts) != 1 || len(continues) != 1 {
+			t.Fatalf("got %d starts and %d continues, want the second start to run as a reply", len(starts), len(continues))
+		}
+		assertTheRuleOnceInFront(t, continues[0].prompt)
+	})
+
+	t.Run("a reply to a job with no session runs as a start", func(t *testing.T) {
+		t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
+		live := bootAgentProcess(t, filepath.Join(t.TempDir(), "state.json"), newPollBackend(t).URL)
+		t.Cleanup(live.sender.Close)
+		live.agent.failNext = errors.New("Claude command failed: signal: killed")
+		live.handler.HandleMessage(firstMessage())
+
+		live.handler.HandleMessage(followUpMessage())
+
+		starts, continues := live.agent.runs()
+		if len(starts) != 2 || len(continues) != 0 {
+			t.Fatalf("got %d starts and %d continues, want the reply to run as a start", len(starts), len(continues))
+		}
+		assertTheRuleOnceInFront(t, starts[1].prompt)
+	})
+}
+
+func assertTheRuleOnceInFront(t *testing.T, prompt string) {
+	t.Helper()
+	if !strings.HasPrefix(prompt, agreedLookOnlyRule+"\n\n") || strings.Count(prompt, agreedLookOnlyRule) != 1 {
+		t.Errorf("the turn did not get the rule once in front:\n%s", prompt)
+	}
 }
