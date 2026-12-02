@@ -170,6 +170,27 @@ func RemoveRepoFile(path string) error {
 	return nil
 }
 
+// removeDirInScript: $1 is a folder with no link in its path, $2 one name in it. cd -P and pwd -P refuse $1
+// when a link was put on its path since, and rm never follows a link.
+const removeDirInScript = `cd -P -- "$1" || exit 1
+if [ "$(pwd -P)" != "$1" ]; then echo "$1 is now reached through a link" >&2; exit 1; fi
+rm -rf -- "./$2"`
+
+// RemoveRepoDirIn removes the entry name in dir and all in it, as the agent user, the way RemoveRepoFile
+// removes a file. dir must have no link in its path. Nothing outside dir is removed.
+func RemoveRepoDirIn(dir, name string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("refusing to remove in %q: not a clean absolute folder", dir)
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("refusing to remove %q: not one name in %s", name, dir)
+	}
+	if output, err := newRepoCommand("sh", "-c", removeDirInScript, "sh", dir, name).CombinedOutput(); err != nil {
+		return fmt.Errorf("remove %s in %s: %w\nOutput: %s", name, dir, err, string(output))
+	}
+	return nil
+}
+
 // EnsureWorktreeBaseDir creates the directory job worktrees go in. In managed mode the agent user
 // adds worktrees there, so it must be group-writable, and older versions created it 0755. os.Root
 // keeps a link the agent planted from pointing the chmod outside the agent's home.
