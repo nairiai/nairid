@@ -339,3 +339,25 @@ func TestCreateAndCheckoutBranch_APlainPushFromTheJobsBranchNeverMovesMain(t *te
 		}
 	}
 }
+
+func TestPullLatestInWorktree_ABranchNameIsNeverReadAsAnOption(t *testing.T) {
+	withoutMachineGitConfig(t)
+	clone, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+	ran := filepath.Join(t.TempDir(), "ran")
+	uploadPack := filepath.Join(t.TempDir(), "upload-pack")
+	if err := os.WriteFile(uploadPack, []byte("#!/bin/sh\ntouch "+ran+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	branch := "--upload-pack=" + uploadPack
+	mustGit(t, clone, "update-ref", "refs/heads/"+branch, "HEAD")
+	mustGit(t, clone, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+
+	err := NewGitClient().PullLatestInWorktree(clone)
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("git read the branch name as --upload-pack and ran it")
+	}
+	if err != nil {
+		t.Errorf("a never-pushed branch should have nothing to pull: %v", err)
+	}
+}

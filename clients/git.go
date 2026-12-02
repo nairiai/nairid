@@ -339,7 +339,7 @@ func pullArgs(dir string) ([]string, error) {
 	if upstream != "" {
 		return []string{"pull", "--rebase"}, nil
 	}
-	return []string{"pull", "--rebase", "origin", branch}, nil
+	return []string{"pull", "--rebase", "origin", "refs/heads/" + branch}, nil
 }
 
 // currentBranchIn returns "" when HEAD is detached.
