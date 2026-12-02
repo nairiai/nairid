@@ -150,6 +150,37 @@ func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
 	}
 }
 
+func TestOutboundAttachments_AJobIDThatIsNotAPlainNameReadsAndClearsNothing(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	mustWrite(t, filepath.Join(configDir, "settings.txt"), outsideSecret)
+	if err := os.MkdirAll(filepath.Join(configDir, "attachments", "nested", "job_1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(configDir, "attachments", "nested", "job_1", "report.txt"), "the report")
+
+	recorder, client := newUploadRecorder(t)
+	for _, jobID := range []string{"..", filepath.Join("nested", "job_1"), ""} {
+		if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
+			t.Errorf("scan of job ID %q gave %q, %v", jobID, files, err)
+		}
+		if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
+			t.Errorf("upload for job ID %q gave %v, %v", jobID, ids, err)
+		}
+		if err := ClearOutboundAttachments(jobID); err == nil {
+			t.Errorf("clear for job ID %q gave no error", jobID)
+		}
+	}
+	if got := recorder.uploaded(); len(got) != 0 {
+		t.Errorf("uploaded %v", got)
+	}
+	for _, kept := range []string{filepath.Join(configDir, "settings.txt"), filepath.Join(configDir, "attachments", "nested", "job_1", "report.txt")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s is gone: %v", kept, err)
+		}
+	}
+}
+
 // A file checked as regular and then replaced before the open is not read, and a FIFO does not block the open.
 func TestOpenSameRegularFile_RefusesWhatWasPutInPlaceOfTheCheckedFile(t *testing.T) {
 	outsideDir := t.TempDir()

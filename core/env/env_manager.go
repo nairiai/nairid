@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,7 +94,11 @@ func GetConfigDir() (string, error) {
 
 // GetOutboundAttachmentsDir returns the directory path for storing outbound attachments for a given job
 // and creates the directory if it doesn't exist. Per-job subdirectories prevent file leakage between concurrent jobs.
+// The job ID must be a plain file name, so the folder is always one level below the attachments folder.
 func GetOutboundAttachmentsDir(jobID string) (string, error) {
+	if !isPlainFileName(jobID) {
+		return "", fmt.Errorf("job ID %q can't be used as a folder name", jobID)
+	}
 	configDir, err := GetConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get config directory: %w", err)
@@ -115,6 +120,10 @@ func GetOutboundAttachmentsDir(jobID string) (string, error) {
 	}
 
 	return dir, nil
+}
+
+func isPlainFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
 }
 
 func (em *EnvManager) Load() error {
