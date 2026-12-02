@@ -214,3 +214,88 @@ func TestStoredPRListCannotBeChangedThroughACopy(t *testing.T) {
 		t.Errorf("the stored PR is now #%d, want #41", stored.PullRequests[0].Number)
 	}
 }
+
+func TestAWriteKeepsNoLinkToTheCallersList(t *testing.T) {
+	writes := map[string]func(state *AppState, job JobData) error{
+		"UpdateJobData": func(state *AppState, job JobData) error { return state.UpdateJobData(job.JobID, job) },
+		"CompleteTurn":  func(state *AppState, job JobData) error { return state.CompleteTurn(job, nil, time.Now()) },
+		"Restore": func(state *AppState, job JobData) error {
+			return state.Restore(map[string]*JobData{job.JobID: &job}, nil, nil, nil)
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			state := NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
+			list := []JobPullRequest{{Number: 41, URL: "https://github.com/acme/api/pull/41"}}
+			if err := write(state, JobData{JobID: "j1", ProcessedMessageID: "cmsg_1", PullRequests: list}); err != nil {
+				t.Fatal(err)
+			}
+
+			list[0].Number = 99
+
+			if stored, _ := state.GetJobData("j1"); stored.PullRequests[0].Number != 41 {
+				t.Errorf("the stored PR is now #%d, want #41", stored.PullRequests[0].Number)
+			}
+		})
+	}
+}
+
+func TestAnEmptyListIsSavedAndStaysEmptyAfterARestart(t *testing.T) {
+	for name, list := range map[string][]JobPullRequest{"empty list": {}, "no list": nil} {
+		t.Run(name, func(t *testing.T) {
+			statePath := filepath.Join(t.TempDir(), "state.json")
+			if err := NewAppState("agent", statePath).UpdateJobData("j1", JobData{
+				JobID: "j1", PullRequestID: "41", Status: JobStatusCompleted, PullRequests: list,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			written, err := os.ReadFile(statePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var keys struct {
+				Jobs map[string]map[string]json.RawMessage `json:"jobs"`
+			}
+			if err := json.Unmarshal(written, &keys); err != nil {
+				t.Fatal(err)
+			}
+			if saved := string(keys.Jobs["j1"]["pull_requests"]); saved != "[]" {
+				t.Errorf("pull_requests is saved as %q, want []", saved)
+			}
+
+			loaded, err := LoadState(statePath)
+			if err != nil {
+				t.Fatalf("LoadState: %v", err)
+			}
+			if job := loaded.Jobs["j1"]; job.PullRequests == nil || len(job.PullRequests) != 0 {
+				t.Errorf("PullRequests = %#v, want an empty list, not one rebuilt from pull_request_id", job.PullRequests)
+			}
+
+			var old oldPersistedState
+			if err := json.Unmarshal(written, &old); err != nil || old.Jobs["j1"] == nil || old.Jobs["j1"].PullRequestID != "41" {
+				t.Errorf("0.0.142 could not read the file: %v", err)
+			}
+		})
+	}
+}
+
+func TestOnlyTheGitHubLinkToThatPRIsKeptAsItsURL(t *testing.T) {
+	for _, tc := range []struct {
+		output string
+		want   string
+	}{
+		{output: "https://github.com/acme/api/pull/57", want: "https://github.com/acme/api/pull/57"},
+		{output: "Warning: 1 uncommitted change\nhttps://github.com/acme/api/pull/57", want: ""},
+		{output: "https://github.com/acme/api/pull/56", want: ""},
+		{output: "http://github.com/acme/api/pull/57", want: ""},
+		{output: "https://github.example.com/acme/api/pull/57", want: ""},
+		{output: "https://github.com/acme/api/pull/57/files", want: ""},
+		{output: "https://github.com/acme/api/issues/57", want: ""},
+		{output: "", want: ""},
+	} {
+		got := WithPullRequest(nil, "57", tc.output)
+		if want := []JobPullRequest{{Number: 57, URL: tc.want}}; !reflect.DeepEqual(got, want) {
+			t.Errorf("output %q gave %+v, want %+v", tc.output, got, want)
+		}
+	}
+}
