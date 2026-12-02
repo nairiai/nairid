@@ -2,6 +2,7 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,6 +77,11 @@ func NewAgentsApiClient(apiKey, baseURL, agentID string) *AgentsApiClient {
 // Self-hosted installations use API keys with the "nairid_", legacy "eksecd_", or legacy "ccagent_" prefix
 func (c *AgentsApiClient) IsSelfHosted() bool {
 	return strings.HasPrefix(c.apiKey, "nairid_") || strings.HasPrefix(c.apiKey, "eksecd_") || strings.HasPrefix(c.apiKey, "ccagent_")
+}
+
+// HasHostedKey returns true if the API key is the kind the backend makes for a hosted agent: "sys_".
+func (c *AgentsApiClient) HasHostedKey() bool {
+	return strings.HasPrefix(c.apiKey, "sys_")
 }
 
 // UseAgentMCPGateway makes MCP config downloads leave out the servers the Nairi agent MCP
@@ -390,6 +396,72 @@ func (c *AgentsApiClient) FetchEnvVars() ([]EnvVarEntry, error) {
 	}
 
 	return envVarsResp.EnvVars, nil
+}
+
+// ErrAgentReposNotFound is a 404 to the repo list, whatever its body: a backend from before the list.
+var ErrAgentReposNotFound = errors.New("the backend has no repo list")
+
+// maxAgentReposResponseBytes caps what is read of the repo list. Five repos fit in it many times over.
+const maxAgentReposResponseBytes = 64 << 10
+
+type agentReposResponse struct {
+	Repos []struct {
+		RepoURL string `json:"repo_url"`
+	} `json:"repos"`
+}
+
+// FetchAgentRepos retrieves the GitHub repos of a hosted agent, as in github.com/acme/api, its home repo
+// first. It follows no redirect, so the key is sent to the backend only, and neither the body nor the key
+// is ever part of its error.
+func (c *AgentsApiClient) FetchAgentRepos(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", c.baseURL+"/api/agents/repos", nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.apiKey))
+	req.Header.Set("Accept", "application/json")
+	if c.agentID != "" {
+		req.Header.Set("X-AGENT-ID", c.agentID)
+	}
+
+	client := &http.Client{
+		Transport: c.client.Transport,
+		Timeout:   c.client.Timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, ErrAgentReposNotFound
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("API returned status %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAgentReposResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if len(body) > maxAgentReposResponseBytes {
+		return nil, fmt.Errorf("the repo list is larger than %d bytes", maxAgentReposResponseBytes)
+	}
+	var reposResp agentReposResponse
+	if err := json.Unmarshal(body, &reposResp); err != nil {
+		return nil, errors.New("the repo list is not the expected JSON")
+	}
+
+	repos := make([]string, 0, len(reposResp.Repos))
+	for _, repo := range reposResp.Repos {
+		repos = append(repos, repo.RepoURL)
+	}
+	return repos, nil
 }
 
 // FetchArtifacts retrieves the list of agent artifacts from the API

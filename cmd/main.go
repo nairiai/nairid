@@ -53,6 +53,7 @@ type CmdRunner struct {
 	agentID         string
 	agentsApiClient *clients.AgentsApiClient
 	mcpConfig       *agentMCPConfig
+	agentRepos      []usecases.RepoName // from the backend, home first; nil while it has only its start repo
 	// configRefreshMu runs one refresh at a time, so a slow env response can't overwrite a newer one.
 	configRefreshMu   sync.Mutex
 	wsURL             string
@@ -707,6 +708,103 @@ func resolveAutoDetectedRepoContext(gitClient *clients.GitClient) (*models.Repos
 	}, nil
 }
 
+// agentReposTryTimeout bounds each try at the repo list, which runs at every start of a hosted agent.
+var agentReposTryTimeout = 10 * time.Second
+
+// agentReposRetryDelays are the waits between the three tries at the repo list.
+var agentReposRetryDelays = []time.Duration{time.Second, 2 * time.Second}
+
+// agentReposRetrySleep is swapped out in tests.
+var agentReposRetrySleep = time.Sleep
+
+// resolveAgentRepos asks the backend for the repos of a hosted agent started with one --repo, whose
+// identifier is startRepo. It returns them with the start repo first, or nil while the agent keeps only the
+// repo it was started with: without a hosted agent's key, with an older backend, after three failed tries,
+// or when the list does not add to the start repo. It never fails, so the agent always starts.
+func resolveAgentRepos(agentsApiClient *clients.AgentsApiClient, repoPath, startRepo string) []usecases.RepoName {
+	if repoPath == "" || !agentsApiClient.HasHostedKey() {
+		return nil
+	}
+	start, err := usecases.ParseRepoName(startRepo)
+	if err != nil {
+		log.Info("📦 Not asking the backend for this agent's repos, it keeps the one it was started with: %v", err)
+		return nil
+	}
+
+	log.Info("📦 Asking the backend for this agent's repos")
+	listed, err := fetchAgentRepos(agentsApiClient)
+	if errors.Is(err, clients.ErrAgentReposNotFound) {
+		log.Info("📦 The backend has no repo list, an older version: this agent keeps its one repo, %s", start)
+		return nil
+	}
+	if err != nil {
+		log.Warn("📦 Failed to get this agent's repos from the backend in %d tries, it keeps its one repo, %s: %v",
+			len(agentReposRetryDelays)+1, start, err)
+		return nil
+	}
+
+	repos, err := addedAgentRepos(start, listed)
+	if err != nil {
+		log.Info("📦 This agent keeps its one repo, %s: %v", start, err)
+		return nil
+	}
+	names := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		names = append(names, repo.String())
+	}
+	log.Info("📦 The backend lists %d repos for this agent: %s", len(repos), strings.Join(names, ", "))
+	return repos
+}
+
+// fetchAgentRepos tries three times. An older backend's 404 is not tried again.
+func fetchAgentRepos(agentsApiClient *clients.AgentsApiClient) ([]string, error) {
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), agentReposTryTimeout)
+		repos, err := agentsApiClient.FetchAgentRepos(ctx)
+		cancel()
+		if err == nil || errors.Is(err, clients.ErrAgentReposNotFound) || try == len(agentReposRetryDelays) {
+			return repos, err
+		}
+		log.Info("📦 Asking the backend for this agent's repos failed, retrying in %s: %v", agentReposRetryDelays[try], err)
+		agentReposRetrySleep(agentReposRetryDelays[try])
+	}
+}
+
+// addedAgentRepos is the start repo followed by the other repos the backend lists, when the list holds the
+// start repo and adds to it. Otherwise its error says why the agent keeps only the start repo, and names a
+// refused repo only by its place in the list.
+func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoName, error) {
+	if len(listed) == 0 {
+		return nil, errors.New("the backend lists no repos")
+	}
+	names, err := usecases.ParseAgentRepos(listed)
+	if err != nil {
+		return nil, fmt.Errorf("the backend's list is refused: %w", err)
+	}
+	repos := []usecases.RepoName{start}
+	startListed := false
+	for i, name := range names {
+		if !strings.EqualFold(name.Owner(), start.Owner()) {
+			return nil, fmt.Errorf("the backend's list is refused: its repo number %d has another owner", i+1)
+		}
+		if !startListed && strings.EqualFold(name.String(), start.String()) {
+			startListed = true
+			continue
+		}
+		repos = append(repos, name)
+	}
+	switch {
+	case !startListed:
+		return nil, errors.New("the backend's list does not hold it")
+	case len(repos) == 1:
+		return nil, errors.New("the backend lists only this one")
+	}
+	if err := usecases.CheckAgentRepos(repos); err != nil {
+		return nil, fmt.Errorf("the backend's list with this repo first is refused: %w", err)
+	}
+	return repos, nil
+}
+
 func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
 
@@ -856,6 +954,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	if repoContext.IsRepoMode {
 		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
 	}
+	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
 	instanceNamespace, err := env.ResolveInstanceNamespace(envManager, repoIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve instance namespace: %w", err)
@@ -906,6 +1005,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		agentID:           agentID,
 		agentsApiClient:   agentsApiClient,
 		mcpConfig:         mcpConfig,
+		agentRepos:        agentRepos,
 		wsURL:             wsURL,
 		nairiAPIKey:       nairiAPIKey,
 		instanceNamespace: instanceNamespace,
