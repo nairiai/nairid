@@ -7,14 +7,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"nairid/clients"
 	"nairid/models"
 )
 
-// newPoolOnDisk gives a pool whose disk is as full as usedPercent says.
-func newPoolOnDisk(t *testing.T, targetSize int, usedPercent func() (int, error)) (*WorktreePool, string) {
+// newPoolOnDisk gives a pool whose disk is as full as usedPercent says, its folder for spare folders and its main repo.
+func newPoolOnDisk(t *testing.T, targetSize int, usedPercent func() (int, error)) (*WorktreePool, string, string) {
 	t.Helper()
 	mainRepo, worktreeBase, cleanup := setupTestGitRepoWithRemote(t)
 	t.Cleanup(cleanup)
@@ -27,7 +29,7 @@ func newPoolOnDisk(t *testing.T, targetSize int, usedPercent func() (int, error)
 		}
 		return usedPercent()
 	}
-	return pool, worktreeBase
+	return pool, worktreeBase, mainRepo
 }
 
 func diskAt(percent int) func() (int, error) {
@@ -59,7 +61,7 @@ func TestFillToTarget_MakesNoSpareFolderFrom95PercentFull(t *testing.T) {
 		{usedPercent: 100, want: 0},
 	} {
 		t.Run(fmt.Sprintf("%d percent full", tc.usedPercent), func(t *testing.T) {
-			pool, worktreeBase := newPoolOnDisk(t, 2, diskAt(tc.usedPercent))
+			pool, worktreeBase, _ := newPoolOnDisk(t, 2, diskAt(tc.usedPercent))
 
 			pool.fillToTarget(context.Background())
 
@@ -75,9 +77,10 @@ func TestFillToTarget_MakesNoSpareFolderFrom95PercentFull(t *testing.T) {
 
 func TestFillToTarget_StopsWhenTheDiskFillsUpDuringTheFill(t *testing.T) {
 	checks := 0
-	pool, worktreeBase := newPoolOnDisk(t, 3, func() (int, error) {
+	pool, worktreeBase, _ := newPoolOnDisk(t, 3, func() (int, error) {
 		checks++
-		if checks == 1 {
+		// The first check comes before the main repo is reset, the second before the first spare folder.
+		if checks <= 2 {
 			return 90, nil
 		}
 		return 96, nil
@@ -94,7 +97,7 @@ func TestFillToTarget_StopsWhenTheDiskFillsUpDuringTheFill(t *testing.T) {
 }
 
 func TestFillToTarget_ADiskCheckThatFailsHoldsNothingBack(t *testing.T) {
-	pool, _ := newPoolOnDisk(t, 2, func() (int, error) { return 0, errors.New("statfs: not supported") })
+	pool, _, _ := newPoolOnDisk(t, 2, func() (int, error) { return 0, errors.New("statfs: not supported") })
 
 	pool.fillToTarget(context.Background())
 
@@ -105,7 +108,7 @@ func TestFillToTarget_ADiskCheckThatFailsHoldsNothingBack(t *testing.T) {
 
 func TestFillToTarget_AnAlmostFullDiskDeletesNothing(t *testing.T) {
 	usedPercent := 50
-	pool, worktreeBase := newPoolOnDisk(t, 2, func() (int, error) { return usedPercent, nil })
+	pool, worktreeBase, _ := newPoolOnDisk(t, 2, func() (int, error) { return usedPercent, nil })
 	pool.fillToTarget(context.Background())
 	jobPath, err := pool.Acquire("job_a", "nairid/job-a")
 	if err != nil {
@@ -130,7 +133,7 @@ func TestFillToTarget_AnAlmostFullDiskDeletesNothing(t *testing.T) {
 }
 
 func TestWaitForInitialFill_ReleasedOnAnAlmostFullDisk(t *testing.T) {
-	pool, _ := newPoolOnDisk(t, 3, diskAt(97))
+	pool, _, _ := newPoolOnDisk(t, 3, diskAt(97))
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pool.Start(ctx)
@@ -174,5 +177,109 @@ func TestAJobStillStartsOnAnAlmostFullDisk(t *testing.T) {
 	}
 	if branch := gitOutput(t, worktreePath, "branch", "--show-current"); branch != branchName {
 		t.Errorf("the job's folder is on %q, want %q", branch, branchName)
+	}
+}
+
+func leaveAnUntrackedFileIn(t *testing.T, mainRepo string) string {
+	t.Helper()
+	untracked := filepath.Join(mainRepo, "notes.txt")
+	if err := os.WriteFile(untracked, []byte("left by a job\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return untracked
+}
+
+// The main repo is cleaned before it is reset and fetched, so a file that stays proves neither ran.
+func checkTheMainRepoWasLeftAlone(t *testing.T, mainRepo, untracked string) {
+	t.Helper()
+	if _, err := os.Stat(untracked); err != nil {
+		t.Errorf("the main repo was cleaned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(mainRepo, ".git", "FETCH_HEAD")); !os.IsNotExist(err) {
+		t.Errorf("the main repo fetched origin: %v", err)
+	}
+}
+
+func TestFillToTarget_AnAlmostFullDiskLeavesTheMainRepoAlone(t *testing.T) {
+	pool, _, mainRepo := newPoolOnDisk(t, 2, diskAt(97))
+	untracked := leaveAnUntrackedFileIn(t, mainRepo)
+
+	pool.fillToTarget(context.Background())
+
+	checkTheMainRepoWasLeftAlone(t, mainRepo, untracked)
+}
+
+func TestAnEmptyPoolFillsAgainOnceTheDiskHasRoom(t *testing.T) {
+	var usedPercent atomic.Int32
+	usedPercent.Store(97)
+	pool, _, _ := newPoolOnDisk(t, 2, func() (int, error) { return int(usedPercent.Load()), nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool.Start(ctx)
+	defer pool.Stop()
+	waitForInitialFill(t, pool)
+	if size := pool.GetPoolSize(); size != 0 {
+		t.Fatalf("the pool has %d spare folders on a 97%% full disk, want 0", size)
+	}
+
+	usedPercent.Store(50)
+	if _, err := pool.Acquire("job_a", "nairid/job-a"); !errors.Is(err, ErrPoolEmpty) {
+		t.Fatalf("Acquire = %v, want ErrPoolEmpty", err)
+	}
+
+	waitForPoolSize(t, pool, 2)
+}
+
+// While the disk stays full, each job start costs one look at the disk and nothing more: no reset, no
+// fetch, and no loop that keeps asking.
+func TestAnAlmostFullDiskCostsEachJobStartOneDiskCheck(t *testing.T) {
+	var checks atomic.Int32
+	pool, _, mainRepo := newPoolOnDisk(t, 2, func() (int, error) {
+		checks.Add(1)
+		return 97, nil
+	})
+	pool.staleRefreshInterval = 10 * time.Millisecond
+	untracked := leaveAnUntrackedFileIn(t, mainRepo)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool.Start(ctx)
+	defer pool.Stop()
+	waitForInitialFill(t, pool)
+
+	const jobStarts = 5
+	for i := 1; i <= jobStarts; i++ {
+		_, err := pool.Acquire(fmt.Sprintf("job_%d", i), fmt.Sprintf("nairid/job-%d", i))
+		if !errors.Is(err, ErrPoolEmpty) {
+			t.Fatalf("Acquire = %v, want ErrPoolEmpty", err)
+		}
+		want := int32(1 + i)
+		for deadline := time.Now().Add(5 * time.Second); checks.Load() < want; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("after %d job starts the pool checked the disk %d times, want %d", i, checks.Load(), want)
+			}
+		}
+	}
+	time.Sleep(20 * pool.staleRefreshInterval)
+
+	if got := checks.Load(); got != 1+jobStarts {
+		t.Errorf("the pool checked the disk %d times for its start and %d job starts, want %d",
+			got, jobStarts, 1+jobStarts)
+	}
+	if size := pool.GetPoolSize(); size != 0 {
+		t.Errorf("the pool has %d spare folders on a 97%% full disk, want 0", size)
+	}
+	checkTheMainRepoWasLeftAlone(t, mainRepo, untracked)
+}
+
+// Only a disk that held the fill back makes a job start signal an empty pool; any other empty pool stays as before.
+func TestAcquire_AnEmptyPoolTheDiskDidNotHoldBackSendsNoSignal(t *testing.T) {
+	pool, _, _ := newPoolOnDisk(t, 2, diskAt(50))
+
+	if _, err := pool.Acquire("job_a", "nairid/job-a"); !errors.Is(err, ErrPoolEmpty) {
+		t.Fatalf("Acquire = %v, want ErrPoolEmpty", err)
+	}
+
+	if signals := len(pool.replenishChan); signals != 0 {
+		t.Errorf("an empty pool the disk did not hold back sent %d fill signals, want 0", signals)
 	}
 }

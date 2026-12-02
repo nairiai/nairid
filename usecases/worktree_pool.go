@@ -59,6 +59,7 @@ type WorktreePool struct {
 	staleRefreshInterval time.Duration // overridable in tests; see defaultStaleRefreshInterval
 	lastStaleRefresh     time.Time     // guarded by mutex; see refreshDue
 	diskUsedPercent      func(path string) (int, error)
+	diskHeldBackFill     bool // guarded by mutex; the last disk check held the fill back
 }
 
 // NewWorktreePool creates a new worktree pool.
@@ -159,7 +160,12 @@ func (p *WorktreePool) isStopping() bool {
 func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 	p.mutex.Lock()
 	if len(p.ready) == 0 {
+		diskHeldBackFill := p.diskHeldBackFill
 		p.mutex.Unlock()
+		// Nothing else signals an empty pool, so without this it would stay empty after the disk has room again.
+		if diskHeldBackFill {
+			p.signalReplenish()
+		}
 		return "", ErrPoolEmpty
 	}
 
@@ -173,10 +179,7 @@ func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 
 	// Signal replenisher to top the pool back up (non-blocking); staleness itself is
 	// handled separately, on staleRefreshInterval, not by this signal.
-	select {
-	case p.replenishChan <- struct{}{}:
-	default:
-	}
+	p.signalReplenish()
 
 	// Validate the worktree is still registered with git before attempting to move.
 	// After container restarts, the pool directory may persist on the volume but the
@@ -210,6 +213,14 @@ func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 
 	log.Info("✅ Pool worktree ready: %s (branch: %s)", newPath, branchName)
 	return newPath, nil
+}
+
+// signalReplenish wakes the replenisher without blocking; signals sent while one is pending merge into it.
+func (p *WorktreePool) signalReplenish() {
+	select {
+	case p.replenishChan <- struct{}{}:
+	default:
+	}
 }
 
 // GetPoolSize returns the current number of ready worktrees (thread-safe).
@@ -268,7 +279,7 @@ func (p *WorktreePool) replenisherLoop(ctx context.Context) {
 // The main repo reset, fetch and default branch lookup run once per cycle; every
 // missing worktree is then created from the same origin/<default-branch> ref.
 func (p *WorktreePool) fillToTarget(ctx context.Context) {
-	if p.GetPoolSize() >= p.targetSize || p.fillInterrupted(ctx) {
+	if p.GetPoolSize() >= p.targetSize || p.fillInterrupted(ctx) || p.diskAlmostFull() {
 		return
 	}
 
@@ -306,15 +317,16 @@ func (p *WorktreePool) fillToTarget(ctx context.Context) {
 // A disk that cannot be read holds nothing back.
 func (p *WorktreePool) diskAlmostFull() bool {
 	usedPercent, err := p.diskUsedPercent(p.basePath)
+	almostFull := err == nil && usedPercent >= utils.DiskAlmostFullPercent
+	p.mutex.Lock()
+	p.diskHeldBackFill = almostFull
+	p.mutex.Unlock()
 	if err != nil {
 		log.Warn("⚠️ Worktree pool: filling as usual, the disk check failed: %v", err)
-		return false
+	} else if almostFull {
+		log.Warn("⚠️ Worktree pool: the disk is %d%% full, so no spare folder is made", usedPercent)
 	}
-	if usedPercent < utils.DiskAlmostFullPercent {
-		return false
-	}
-	log.Warn("⚠️ Worktree pool: the disk is %d%% full, so no spare folder is made", usedPercent)
-	return true
+	return almostFull
 }
 
 // fillInterrupted reports whether the fill should stop due to cancellation or shutdown.
