@@ -238,6 +238,14 @@ func TestDeleteLocalBranch_ExistingBranch(t *testing.T) {
 	repoPath, cleanup := setupTestGitRepo(t)
 	defer cleanup()
 
+	// The branch is on the remote, so nothing of it is lost
+	remote := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "--bare", remote}, {"-C", repoPath, "remote", "add", "origin", remote}, {"-C", repoPath, "push", "-q", "-u", "origin", "HEAD"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
 	// Create and then delete a branch
 	branchName := "branch-to-delete"
 	cmd := exec.Command("git", "branch", branchName)
