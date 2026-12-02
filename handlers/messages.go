@@ -280,6 +280,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		return fmt.Errorf("failed to prepare Git environment: %w", err)
 	}
 
+	repoContext := mh.appState.GetRepositoryContext()
+	toolFolder := jobFolder(worktreePath, repoContext)
+
 	// Refresh environment variables before starting conversation
 	if err := mh.envManager.Reload(); err != nil {
 		log.Error("❌ Failed to refresh environment variables: %v", err)
@@ -312,6 +315,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		BranchName:         branchName,
 		WorktreePath:       worktreePath, // Will be empty if not using worktrees
 		ClaudeSessionID:    "",           // No session yet
+		SessionInJobFolder: toolFolder != "",
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -336,9 +340,6 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		log.Warn("⚠️ Failed to remove queued message %s: %v", payload.ProcessedMessageID, err)
 		// Don't fail - message will be deduplicated during recovery
 	}
-
-	// Get repository context
-	repoContext := mh.appState.GetRepositoryContext()
 
 	// Create outbound attachments directory for this job
 	outboundAttachmentsDir, outboundDirErr := env.GetOutboundAttachmentsDir(payload.JobID)
@@ -404,11 +405,12 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if worktreePath != "" {
 		log.Info("🌳 Starting Claude session in worktree: %s", worktreePath)
 	}
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, worktreePath, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
 		stoppedJob.WorktreePath = worktreePath
+		stoppedJob.SessionInJobFolder = toolFolder != ""
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
@@ -428,6 +430,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			JobID:              payload.JobID,
 			BranchName:         branchName,
 			WorktreePath:       worktreePath,
+			SessionInJobFolder: toolFolder != "",
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -463,7 +466,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			// Use worktree-aware auto-commit
 			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, worktreePath, released)
 		} else {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, released)
+			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, toolFolder, released)
 		}
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)
@@ -528,6 +531,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		JobID:              payload.JobID,
 		BranchName:         finalBranchName,
 		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
+		SessionInJobFolder: toolFolder != "",
 		ClaudeSessionID:    claudeResult.SessionID,
 		PullRequestID:      prID,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -746,6 +750,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		JobID:              payload.JobID,
 		BranchName:         jobData.BranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
+		SessionInJobFolder: jobData.SessionInJobFolder,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
 		LastMessage:        payload.Message,
@@ -817,7 +822,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	}
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, outboundSystemPrompt, jobData.WorktreePath, reasoningEffort, sessionTimeout, progressEmitter)
+	toolFolder := mh.folderForFollowUp(jobData, repoContext)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, outboundSystemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
@@ -835,6 +841,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			JobID:              payload.JobID,
 			BranchName:         jobData.BranchName,
 			WorktreePath:       jobData.WorktreePath,
+			SessionInJobFolder: jobData.SessionInJobFolder,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -867,7 +874,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			// Use worktree-aware auto-commit
 			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, jobData.WorktreePath, released)
 		} else {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, released)
+			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, toolFolder, released)
 		}
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)
@@ -933,6 +940,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		JobID:              payload.JobID,
 		BranchName:         finalBranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
+		SessionInJobFolder: jobData.SessionInJobFolder,
 		Mode:               jobData.Mode,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,

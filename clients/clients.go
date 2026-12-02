@@ -23,6 +23,7 @@ type ClaudeOptions struct {
 type CursorOptions struct {
 	SystemPrompt   string
 	Model          string
+	WorkDir        string        // The job's folder; empty runs Cursor where nairid was started
 	SessionTimeout time.Duration // Kill the run after this long; 0 uses SessionTimeout()
 }
 
@@ -32,6 +33,7 @@ type CodexOptions struct {
 	Sandbox        string        // "workspace-write", "danger-full-access", "read-only"
 	WebSearch      bool          // Enable --search flag
 	Effort         string        // model_reasoning_effort (low/medium/high/xhigh/max/ultra); empty omits the override
+	WorkDir        string        // The job's folder; empty uses the folder the client was made with
 	SessionTimeout time.Duration // Kill the run after this long; 0 uses SessionTimeout()
 }
 

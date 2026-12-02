@@ -49,7 +49,7 @@ func (c *CursorClient) StartNewSession(ctx context.Context, prompt string, optio
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := clients.BuildAgentCommandWithContext(ctx, "cursor-agent", args...)
+	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, folder(options), "cursor-agent", args...)
 
 	log.Info("Running Cursor command (timeout: %s)", timeout)
 	output, err := cmd.CombinedOutput()
@@ -96,7 +96,7 @@ func (c *CursorClient) ContinueSession(ctx context.Context, sessionID, prompt st
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := clients.BuildAgentCommandWithContext(ctx, "cursor-agent", args...)
+	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, folder(options), "cursor-agent", args...)
 
 	log.Info("Running Cursor command (timeout: %s)", timeout)
 	output, err := cmd.CombinedOutput()
@@ -120,6 +120,14 @@ func (c *CursorClient) ContinueSession(ctx context.Context, sessionID, prompt st
 	log.Info("Cursor command completed successfully, outputLength: %d", len(result))
 	log.Info("📋 Completed successfully - continued Cursor session")
 	return result, nil
+}
+
+// folder is the job's folder; empty runs Cursor where nairid was started.
+func folder(options *clients.CursorOptions) string {
+	if options == nil {
+		return ""
+	}
+	return options.WorkDir
 }
 
 // withoutPromptEcho drops the stream-json events cursor-agent prints for the user's own message,

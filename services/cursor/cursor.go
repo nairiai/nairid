@@ -110,6 +110,7 @@ func (c *CursorService) deriveCursorOptions(options *clients.CursorOptions) *cli
 			finalOptions = &clients.CursorOptions{
 				SystemPrompt:   finalOptions.SystemPrompt,
 				Model:          c.model, // Service model takes precedence
+				WorkDir:        finalOptions.WorkDir,
 				SessionTimeout: finalOptions.SessionTimeout,
 			}
 		}
@@ -212,10 +213,8 @@ func (c *CursorService) StartNewConversationWithSystemPromptInDir(
 }
 
 // ContinueConversationInDir continues an existing conversation in a specific directory
-// Note: Cursor does not support custom working directories yet, falls back to default behavior
 func (c *CursorService) ContinueConversationInDir(sessionID, prompt, workDir string) (*services.CLIAgentResult, error) {
-	log.Warn("Cursor does not support custom working directories, ignoring workDir: %s", workDir)
-	return c.ContinueConversationWithOptions(context.Background(), sessionID, prompt, nil)
+	return c.ContinueConversationWithOptions(context.Background(), sessionID, prompt, &clients.CursorOptions{WorkDir: workDir})
 }
 
 func (c *CursorService) ContinueConversationWithSystemPromptInDir(sessionID, prompt, systemPrompt, workDir string) (*services.CLIAgentResult, error) {
@@ -327,6 +326,7 @@ func (c *CursorService) StartNewConversationWithProgress(
 ) (*services.CLIAgentResult, error) {
 	return c.StartNewConversationWithOptions(ctx, prompt, &clients.CursorOptions{
 		SystemPrompt:   systemPrompt,
+		WorkDir:        workDir,
 		SessionTimeout: sessionTimeout,
 	})
 }
@@ -339,7 +339,7 @@ func (c *CursorService) ContinueConversationWithProgress(
 	sessionTimeout time.Duration,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
-	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, &clients.CursorOptions{SessionTimeout: sessionTimeout})
+	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, &clients.CursorOptions{WorkDir: workDir, SessionTimeout: sessionTimeout})
 }
 
 func (c *CursorService) Model() string {

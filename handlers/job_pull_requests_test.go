@@ -313,10 +313,6 @@ func (a *editingAgent) ContinueConversationWithProgress(
 	return a.edit(workDir)
 }
 
-func (a *editingAgent) ContinueConversation(_, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Fix the login test"}, nil
-}
-
 func (a *editingAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
 	return &services.CLIAgentResult{Output: "Fix the login test"}, nil
 }
