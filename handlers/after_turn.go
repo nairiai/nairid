@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -51,7 +52,7 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 	}
 	isNew := pullRequest != nil && !slices.ContainsFunc(job.PullRequests, func(known models.JobPullRequest) bool {
 		return known.Number == pullRequest.Number
-	}) && pullRequest.CreatedAt.After(job.StartedAt)
+	}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second))
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch

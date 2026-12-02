@@ -1,0 +1,263 @@
+package usecases
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+var bothSetups = []string{"one job at a time", "job folder"}
+
+// save runs the safety net the way the handler does for the job's folder.
+func (r *pushRuleRepo) save(dir string, released bool) (SavedWork, error) {
+	r.t.Helper()
+	worktree := ""
+	if dir != r.repo {
+		worktree = dir
+	}
+	return r.uc.SaveJobWork(worktree, r.job, SavedWorkCommitMessage, func() bool { return released })
+}
+
+func (r *pushRuleRepo) remoteBranches() string {
+	return r.git(r.remote, "for-each-ref", "--format=%(refname)", "refs/heads/")
+}
+
+func TestSaveJobWork_NothingUnsavedPushesNothing(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			before := r.remoteBranches()
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || saved.Pushed || saved.Branch != branch {
+				t.Fatalf("saved %+v, %v; want nothing pushed on %s", saved, err, branch)
+			}
+			if after := r.remoteBranches(); after != before {
+				t.Errorf("remote branches changed from %q to %q", before, after)
+			}
+		})
+	}
+}
+
+func TestSaveJobWork_FilesNotCommittedArePushedToTheJobsBranch(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.write(dir, "fix.txt", "fix\n")
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || !saved.Pushed || saved.Branch != branch {
+				t.Fatalf("saved %+v, %v; want %s pushed", saved, err, branch)
+			}
+			if got := r.git(dir, "log", "-1", "--format=%s"); got != SavedWorkCommitMessage {
+				t.Errorf("commit message %q, want %q", got, SavedWorkCommitMessage)
+			}
+			if head := r.git(dir, "rev-parse", "HEAD"); r.remoteRef(branch) != head || saved.CommitHash != head {
+				t.Errorf("remote %s = %.7s, saved %.7s, want %.7s", branch, r.remoteRef(branch), saved.CommitHash, head)
+			}
+			if upstream := r.git(dir, "rev-parse", "--abbrev-ref", branch+"@{upstream}"); upstream != "origin/"+branch {
+				t.Errorf("branch follows %q, want origin/%s", upstream, branch)
+			}
+			r.requireDefaultUntouched(r.base)
+		})
+	}
+}
+
+func TestSaveJobWork_CommitsTheAgentDidNotPushArePushed(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.write(dir, "fix.txt", "fix\n")
+			r.git(dir, "add", "fix.txt")
+			r.git(dir, "commit", "-q", "-m", "fix: the login test")
+			head := r.git(dir, "rev-parse", "HEAD")
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || !saved.Pushed || r.remoteRef(branch) != head {
+				t.Fatalf("saved %+v, %v; remote %s = %.7s, want the agent's commit %.7s", saved, err, branch, r.remoteRef(branch), head)
+			}
+			if got := r.git(dir, "rev-parse", "HEAD"); got != head {
+				t.Errorf("nairid added a commit on top of the agent's: %.7s", got)
+			}
+		})
+	}
+}
+
+func TestSaveJobWork_WorkOnTheDefaultBranchGoesToANewJobBranch(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			if setup == "job folder" {
+				r.git(dir, "checkout", "-q", "--detach")
+				r.git(r.repo, "checkout", "-q", "--detach")
+			}
+			r.git(dir, "checkout", "-q", "main")
+			r.write(dir, "fix.txt", "fix\n")
+			r.git(dir, "add", "fix.txt")
+			r.git(dir, "commit", "-q", "-m", "fix on main")
+			r.write(dir, "more.txt", "more\n")
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || !saved.Pushed {
+				t.Fatalf("saved %+v, %v", saved, err)
+			}
+			r.requireWorkOnNewBranch(dir, saved.Branch, branch, "more.txt")
+			r.requireDefaultUntouched(r.base)
+		})
+	}
+}
+
+func TestSaveJobWork_WorkOnNoBranchGoesToANewJobBranch(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.git(dir, "checkout", "-q", "--detach")
+			r.write(dir, "fix.txt", "fix\n")
+			r.git(dir, "add", "fix.txt")
+			r.git(dir, "commit", "-q", "-m", "fix on no branch")
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || !saved.Pushed {
+				t.Fatalf("saved %+v, %v", saved, err)
+			}
+			r.requireWorkOnNewBranch(dir, saved.Branch, branch, "fix.txt")
+			r.requireDefaultUntouched(r.base)
+		})
+	}
+}
+
+func TestSaveJobWork_TheAgentsOwnBranchIsSavedUnderItsName(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			_, dir := r.jobDir(setup)
+			r.git(dir, "checkout", "-q", "-b", "fix/x")
+			r.write(dir, "fix.txt", "fix\n")
+			before := r.remoteBranches()
+
+			saved, err := r.save(dir, false)
+
+			if err != nil || !saved.Pushed || saved.Branch != "fix/x" {
+				t.Fatalf("saved %+v, %v; want fix/x pushed", saved, err)
+			}
+			if head := r.git(dir, "rev-parse", "HEAD"); r.remoteRef("fix/x") != head {
+				t.Errorf("remote fix/x = %.7s, want %.7s", r.remoteRef("fix/x"), head)
+			}
+			if after := r.remoteBranches(); after != before+"\nrefs/heads/fix/x" && after != "refs/heads/fix/x\n"+before {
+				t.Errorf("remote branches are %q, want only fix/x added to %q", after, before)
+			}
+			r.requireDefaultUntouched(r.base)
+		})
+	}
+}
+
+func TestSaveJobWork_ARefusedPushKeepsTheCommitAndIsNeverForced(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.git(r.seed, "checkout", "-q", "-b", branch)
+			r.write(r.seed, "theirs.txt", "theirs\n")
+			r.git(r.seed, "add", "theirs.txt")
+			r.git(r.seed, "commit", "-q", "-m", "someone else")
+			r.git(r.seed, "push", "-q", r.remote, branch)
+			theirs := r.remoteRef(branch)
+			r.write(dir, "fix.txt", "fix\n")
+
+			saved, err := r.save(dir, false)
+
+			if err == nil || saved.Pushed {
+				t.Fatalf("saved %+v, %v; want the push refused", saved, err)
+			}
+			if r.remoteRef(branch) != theirs {
+				t.Errorf("remote %s moved; a refused push must never be forced", branch)
+			}
+			if got := r.git(dir, "log", "-1", "--format=%s"); got != SavedWorkCommitMessage {
+				t.Errorf("the commit is gone: last commit %q", got)
+			}
+			r.git(dir, "cat-file", "-e", "HEAD:fix.txt")
+		})
+	}
+}
+
+func TestSaveJobWork_AJobGivenToAnotherAgentIsNotPushed(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.write(dir, "fix.txt", "fix\n")
+
+			_, err := r.save(dir, true)
+
+			if !errors.Is(err, ErrJobReleased) {
+				t.Fatalf("err = %v, want ErrJobReleased", err)
+			}
+			if r.remoteRef(branch) != "" {
+				t.Errorf("the work of a job given to another agent was pushed")
+			}
+		})
+	}
+}
+
+func TestSaveJobWork_NoRepositoryDoesNothing(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	r.uc.appState.SetRepositoryContext(nil)
+	r.write(r.repo, "fix.txt", "fix\n")
+	before := r.remoteBranches()
+
+	saved, err := r.uc.SaveJobWork("", "", SavedWorkCommitMessage, nil)
+
+	if err != nil || saved.Pushed {
+		t.Fatalf("saved %+v, %v", saved, err)
+	}
+	if after := r.remoteBranches(); after != before {
+		t.Errorf("remote changed with no repository")
+	}
+	if status := r.git(r.repo, "status", "--porcelain"); !strings.Contains(status, "fix.txt") {
+		t.Errorf("the file was touched: %q", status)
+	}
+}
+
+func TestCleanupKeepsABranchWithCommitsThatAreNotOnGitHub(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	branch, dir := r.jobDir("job folder")
+	r.write(dir, "fix.txt", "fix\n")
+	r.git(dir, "add", "fix.txt")
+	r.git(dir, "commit", "-q", "-m", "not pushed")
+
+	if err := r.uc.CleanupJobWorktree(dir, branch); err != nil {
+		t.Fatalf("CleanupJobWorktree: %v", err)
+	}
+	if err := r.uc.CleanupStaleBranches(); err != nil {
+		t.Fatalf("CleanupStaleBranches: %v", err)
+	}
+
+	r.git(r.repo, "cat-file", "-e", "refs/heads/"+branch+":fix.txt")
+}
+
+func TestCleanupStillDeletesABranchThatIsOnGitHub(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	branch, dir := r.jobDir("job folder")
+	r.write(dir, "fix.txt", "fix\n")
+	if _, err := r.save(dir, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.uc.CleanupJobWorktree(dir, branch); err != nil {
+		t.Fatalf("CleanupJobWorktree: %v", err)
+	}
+
+	if out := r.git(r.repo, "branch", "--list", branch); out != "" {
+		t.Errorf("branch %s is on GitHub and should be gone locally, have %q", branch, out)
+	}
+}
