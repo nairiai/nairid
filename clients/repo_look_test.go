@@ -114,7 +114,9 @@ func TestWorkNotOnGitHub_RunsNoCommandFromTheFoldersConfig(t *testing.T) {
 	marks := resolvedTempDir(t)
 	hooks := filepath.Join(marks, "hooks")
 	script := func(path, mark string) {
-		writeTestFile(t, path)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(path, []byte("#!/bin/sh\ntouch "+filepath.Join(marks, mark)+"\nexit 1\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
