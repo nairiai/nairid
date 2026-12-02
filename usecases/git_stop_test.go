@@ -125,19 +125,23 @@ func TestCommitStoppedWork_InTheRepositoryItself(t *testing.T) {
 	}
 }
 
-func TestCommitStoppedWork_LeavesAnotherCheckedOutBranchAlone(t *testing.T) {
+// Work found on the default branch, whichever branch the job has stored, moves to a new branch.
+func TestCommitStoppedWork_MovesWorkOnTheDefaultBranchToANewBranch(t *testing.T) {
 	r := newStoppedJobRepo(t)
 	mainBefore := r.remoteHead("main")
 	writeHalfDoneFile(t, r.repo)
 
-	_, err := r.useCase.CommitStoppedWork("", "repo-branch")
-	if err == nil || !strings.Contains(err.Error(), `"main" checked out instead of the job's branch "repo-branch"`) {
-		t.Fatalf("got %v, want an error naming both branches", err)
+	branch, err := r.useCase.CommitStoppedWork("", "repo-branch")
+	if err != nil || !strings.HasPrefix(branch, "nairid/") {
+		t.Fatalf("got %q, %v; want the work on a new nairid/ branch", branch, err)
+	}
+	if subject := r.git(r.remote, "log", "-1", "--format=%s", branch); subject != "WIP: turn stopped" {
+		t.Errorf("remote %s head = %q, want the WIP commit", branch, subject)
 	}
 	if mainAfter := r.remoteHead("main"); mainAfter != mainBefore {
 		t.Errorf("origin/main moved from %q to %q", mainBefore, mainAfter)
 	}
-	if subject := r.git(r.repo, "log", "-1", "--format=%s"); subject != "base" {
+	if subject := r.git(r.repo, "log", "-1", "--format=%s", "main"); subject != "base" {
 		t.Errorf("main got a commit %q", subject)
 	}
 }

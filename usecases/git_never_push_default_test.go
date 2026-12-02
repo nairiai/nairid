@@ -225,28 +225,30 @@ func TestNeverPushDefault_StoredBranchNeverBecomesDefault(t *testing.T) {
 }
 
 func TestNeverPushDefault_StopSaveOnDefaultMovesTheWork(t *testing.T) {
-	r := newPushRuleRepo(t, "main")
-	jobBranch, dir := r.jobDir("shared clone")
-	r.git(dir, "checkout", "-q", "main")
-	localMain := r.git(dir, "rev-parse", "main")
-	r.write(dir, "stopped.txt", "s\n")
+	for _, stored := range []string{"its own branch", "main"} {
+		t.Run("job stored on "+stored, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			jobBranch, dir := r.jobDir("shared clone")
+			if stored == "main" {
+				jobBranch = "main"
+			}
+			r.git(dir, "checkout", "-q", "main")
+			localMain := r.git(dir, "rev-parse", "main")
+			r.write(dir, "stopped.txt", "s\n")
 
-	if _, err := r.stopSave("", jobBranch); err == nil {
-		t.Error("stop save with the clone on main and the job on its own branch: want today's refusal")
-	}
-	r.requireDefaultUntouched(r.base)
-
-	branch, err := r.stopSave("", "main")
-	if err != nil {
-		t.Fatalf("stop save of a job stored as main: %v", err)
-	}
-	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, branch, "main", "stopped.txt")
-	if subject := r.git(r.remote, "log", "-1", "--format=%s", branch); subject != stoppedWorkCommitMessage {
-		t.Errorf("remote %s head = %q, want the WIP commit", branch, subject)
-	}
-	if got := r.git(dir, "rev-parse", "main"); got != localMain {
-		t.Errorf("local main moved from %.7s to %.7s", localMain, got)
+			branch, err := r.stopSave("", jobBranch)
+			if err != nil {
+				t.Fatalf("stop save: %v", err)
+			}
+			r.requireDefaultUntouched(r.base)
+			r.requireWorkOnNewBranch(dir, branch, jobBranch, "stopped.txt")
+			if subject := r.git(r.remote, "log", "-1", "--format=%s", branch); subject != stoppedWorkCommitMessage {
+				t.Errorf("remote %s head = %q, want the WIP commit", branch, subject)
+			}
+			if got := r.git(dir, "rev-parse", "main"); got != localMain {
+				t.Errorf("local main moved from %.7s to %.7s", localMain, got)
+			}
+		})
 	}
 }
 
