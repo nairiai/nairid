@@ -158,6 +158,110 @@ func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
 	}
 }
 
+// Clearing removes links themselves and never what they point to; sub-folders stay, as before.
+func TestClearOutboundAttachments_RemovesLinksButNotTheirTargets(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(filepath.Join(jobDir, "subdir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	mustSymlink(t, outsideFile, filepath.Join(jobDir, "link-to-file"))
+	mustSymlink(t, elsewhere, filepath.Join(jobDir, "link-to-folder"))
+	if err := syscall.Mkfifo(filepath.Join(jobDir, "pipe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(jobDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "subdir" {
+		t.Errorf("after the clear the job folder holds %v (err %v), want only subdir", entries, err)
+	}
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("a link's target changed: %q, %v", content, err)
+	}
+}
+
+// The clear stays in the folder it opened: a link put in the folder's place after the open makes nothing elsewhere go.
+func TestRemoveAllButFolders_StaysInTheOpenedFolderWhenALinkTakesItsPlace(t *testing.T) {
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "report.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(t.TempDir(), "job_1")
+	if err := os.Mkdir(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	folder, err := os.OpenRoot(jobDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = folder.Close() }()
+	if err := os.Rename(jobDir, jobDir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, elsewhere, jobDir)
+
+	if err := removeAllButFolders(folder); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear reached the link's target: %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(jobDir+".moved", "report.txt")); !os.IsNotExist(err) {
+		t.Errorf("the opened folder was not cleared: %v", err)
+	}
+}
+
+// A job folder swapped for a link while its files are uploaded makes the clear remove nothing the link points to.
+func TestClearOutboundAttachments_AFolderSwappedForALinkDuringTheUploadRemovesNothingElsewhere(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := os.Rename(jobDir, jobDir+".moved"); err != nil {
+			t.Errorf("move the folder: %v", err)
+		}
+		if err := os.Symlink(elsewhere, jobDir); err != nil {
+			t.Errorf("link the folder: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": "att_1"})
+	}))
+	t.Cleanup(server.Close)
+	client := clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
+
+	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+		t.Fatalf("upload gave %v, %v", ids, err)
+	}
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear reached the link's target: %q, %v", content, err)
+	}
+	if info, err := os.Lstat(jobDir); err != nil || info.Mode().Type() != os.ModeDir {
+		t.Errorf("the job folder is not a real folder after the clear: %v, %v", info, err)
+	}
+}
+
 func TestOutboundAttachments_AJobIDThatIsNotAPlainNameReadsAndClearsNothing(t *testing.T) {
 	configDir := t.TempDir()
 	t.Setenv("NAIRI_CONFIG_DIR", configDir)

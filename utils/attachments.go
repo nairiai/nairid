@@ -372,14 +372,21 @@ func openSameRegularFile(folder *os.Root, name string, checked os.FileInfo) (*os
 	return file, nil
 }
 
-// ClearOutboundAttachments removes all files from the outbound attachments directory for a job.
+// ClearOutboundAttachments removes all files, links and other entries but sub-folders from the outbound
+// attachments directory for a job.
 func ClearOutboundAttachments(jobID string) error {
-	dir, err := env.GetOutboundAttachmentsDir(jobID)
+	folder, _, err := openOutboundFolder(jobID)
 	if err != nil {
-		return fmt.Errorf("failed to get outbound attachments dir: %w", err)
+		return err
 	}
+	defer func() { _ = folder.Close() }()
+	return removeAllButFolders(folder)
+}
 
-	entries, err := os.ReadDir(dir)
+// removeAllButFolders removes each entry but sub-folders relative to the opened folder, so it stays in that folder
+// whatever is put in its place. Removing a link never touches what it points to.
+func removeAllButFolders(folder *os.Root) error {
+	entries, err := fs.ReadDir(folder.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("failed to read outbound attachments dir: %w", err)
 	}
@@ -388,7 +395,7 @@ func ClearOutboundAttachments(jobID string) error {
 		if entry.IsDir() {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, entry.Name())); err != nil {
+		if err := folder.Remove(entry.Name()); err != nil {
 			log.Warn("\u26a0\ufe0f Failed to remove outbound attachment %s: %v", entry.Name(), err)
 		}
 	}
