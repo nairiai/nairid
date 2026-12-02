@@ -596,7 +596,7 @@ func (g *GitClient) GetDefaultBranch() (string, error) {
 func (g *GitClient) CreateAndCheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to create and checkout branch: %s", branchName)
 
-	cmd := newRepoCommand("git", "checkout", "-b", branchName)
+	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branchName)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 

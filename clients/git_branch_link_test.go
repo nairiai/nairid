@@ -296,3 +296,46 @@ func TestFastForwardToOriginInWorktree(t *testing.T) {
 		t.Errorf("refused worktree moved to %s", head)
 	}
 }
+
+// withCustomerGitConfig stands in for a customer's own global git config.
+func withCustomerGitConfig(t *testing.T, config string) {
+	t.Helper()
+	withoutMachineGitConfig(t)
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", path)
+}
+
+func TestCreateAndCheckoutBranch_APlainPushFromTheJobsBranchNeverMovesMain(t *testing.T) {
+	for _, autoSetupMerge := range []string{"inherit", "always"} {
+		for _, pushDefault := range []string{"upstream", "simple"} {
+			t.Run(autoSetupMerge+"/"+pushDefault, func(t *testing.T) {
+				withCustomerGitConfig(t, "[branch]\n\tautoSetupMerge = "+autoSetupMerge+"\n[push]\n\tdefault = "+pushDefault+"\n")
+				clone, originGit, cleanup := setupTestGitRepoWithBareOrigin(t)
+				defer cleanup()
+				client := NewGitClient()
+				client.SetRepoPathProvider(func() string { return clone })
+				mainBefore, err := originGit("rev-parse", "main")
+				if err != nil {
+					t.Fatalf("rev-parse main on origin: %v\n%s", err, mainBefore)
+				}
+
+				if err := client.CreateAndCheckoutBranch("nairid/job"); err != nil {
+					t.Fatalf("CreateAndCheckoutBranch: %v", err)
+				}
+				if upstream := upstreamOf(t, clone, "nairid/job"); upstream != "" {
+					t.Errorf("new job branch follows %q, want no branch", upstream)
+				}
+				commitFile(t, clone, "agent.txt")
+				push := exec.Command("git", "push")
+				push.Dir = clone
+				out, _ := push.CombinedOutput()
+				if mainAfter, _ := originGit("rev-parse", "main"); mainAfter != mainBefore {
+					t.Errorf("a plain git push from the job's branch moved main on origin:\n%s", out)
+				}
+			})
+		}
+	}
+}
