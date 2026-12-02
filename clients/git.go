@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -164,7 +165,11 @@ func (g *GitClient) CheckoutBranch(branchName string) error {
 func (g *GitClient) PullLatest() error {
 	log.Info("📋 Starting to pull latest changes")
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	args, err := pullArgs(g.getRepoPath())
+	if err != nil {
+		return err
+	}
+	cmd := newRepoCommand("git", args...)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 
@@ -315,6 +320,82 @@ func (g *GitClient) HasUpstreamTrackingInWorktree(worktreePath string) (bool, er
 
 	// If we got output without error, upstream exists
 	return strings.TrimSpace(string(output)) != "", nil
+}
+
+// pullArgs pulls a branch that follows another one as before. A branch that follows none is pulled
+// from its namesake on origin, which a plain pull would skip.
+func pullArgs(dir string) ([]string, error) {
+	branch, err := currentBranchIn(dir)
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" {
+		return []string{"pull", "--rebase"}, nil
+	}
+	upstream, err := branchUpstreamIn(dir, branch)
+	if err != nil {
+		return nil, err
+	}
+	if upstream != "" {
+		return []string{"pull", "--rebase"}, nil
+	}
+	return []string{"pull", "--rebase", "origin", branch}, nil
+}
+
+// currentBranchIn returns "" when HEAD is detached.
+func currentBranchIn(dir string) (string, error) {
+	cmd := newRepoCommand("git", "branch", "--show-current")
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current branch: %w\nOutput: %s", err, string(output))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// branchUpstreamIn reads the link from config, so it still answers after a fetch --prune removed
+// the remote-tracking ref the link names.
+func branchUpstreamIn(dir, branchName string) (string, error) {
+	cmd := newRepoCommand("git", "for-each-ref", "--format=%(upstream:short)", "refs/heads/"+branchName)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to read the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// CurrentBranchAndUpstreamInWorktree returns the checked-out branch and the branch it follows,
+// like "origin/main". Each is "" when there is none.
+func (g *GitClient) CurrentBranchAndUpstreamInWorktree(worktreePath string) (string, string, error) {
+	branch, err := currentBranchIn(worktreePath)
+	if err != nil || branch == "" {
+		return "", "", err
+	}
+	upstream, err := branchUpstreamIn(worktreePath, branch)
+	if err != nil {
+		return "", "", err
+	}
+	return branch, upstream, nil
+}
+
+// UnsetUpstreamIfInWorktree clears branchName's link when it follows upstream, like "origin/main",
+// and leaves any other link alone. It reports whether it cleared the link.
+func (g *GitClient) UnsetUpstreamIfInWorktree(worktreePath, branchName, upstream string) (bool, error) {
+	current, err := branchUpstreamIn(worktreePath, branchName)
+	if err != nil {
+		return false, err
+	}
+	if current != upstream {
+		return false, nil
+	}
+	cmd := newRepoCommand("git", "branch", "--unset-upstream", branchName)
+	cmd.Dir = worktreePath
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("failed to unset the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	log.Info("✂️ Branch %s no longer follows %s", branchName, upstream)
+	return true, nil
 }
 
 // StashAllChanges saves tracked edits and untracked files on the stash, the same files
@@ -1370,15 +1451,16 @@ func (g *GitClient) FindPRTemplate() (string, error) {
 // CreateWorktree creates a new worktree at the specified path for the given branch.
 // If baseRef is provided (e.g., "origin/main"), the branch is created from that ref.
 // If baseRef is empty, the branch is created from the current HEAD.
+// The branch follows no other branch, so a plain git push in it never suggests baseRef.
 func (g *GitClient) CreateWorktree(worktreePath, branchName, baseRef string) error {
 	log.Info("📋 Starting to create worktree at %s for branch %s (baseRef: %s)", worktreePath, branchName, baseRef)
 
 	// git worktree add <path> -b <branch> [<baseRef>] creates worktree with a new branch
 	var cmd *exec.Cmd
 	if baseRef != "" {
-		cmd = newRepoCommand("git", "worktree", "add", worktreePath, "-b", branchName, baseRef)
+		cmd = newRepoCommand("git", "worktree", "add", "--no-track", worktreePath, "-b", branchName, baseRef)
 	} else {
-		cmd = newRepoCommand("git", "worktree", "add", worktreePath, "-b", branchName)
+		cmd = newRepoCommand("git", "worktree", "add", "--no-track", worktreePath, "-b", branchName)
 	}
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
@@ -1393,11 +1475,11 @@ func (g *GitClient) CreateWorktree(worktreePath, branchName, baseRef string) err
 }
 
 // CreateBranch creates a local branch at baseRef without checking it out.
-// Like git worktree add -b, this may write tracking config to .git/config.
+// Like CreateWorktree, the branch follows no other branch.
 func (g *GitClient) CreateBranch(branchName, baseRef string) error {
 	log.Info("📋 Starting to create branch %s at %s", branchName, baseRef)
 
-	cmd := newRepoCommand("git", "branch", branchName, baseRef)
+	cmd := newRepoCommand("git", "branch", "--no-track", branchName, baseRef)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 
@@ -1602,7 +1684,11 @@ func (g *GitClient) CleanUntrackedInWorktree(worktreePath string) error {
 func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	log.Info("📋 Starting to pull latest changes in worktree: %s", worktreePath)
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	args, err := pullArgs(worktreePath)
+	if err != nil {
+		return err
+	}
+	cmd := newRepoCommand("git", args...)
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
 
@@ -2068,6 +2154,36 @@ func (g *GitClient) ResetHardInWorktreeToRef(worktreePath, ref string) error {
 
 	log.Info("✅ Successfully reset worktree to ref %s", ref)
 	return nil
+}
+
+// FastForwardToOriginInWorktree fetches origin/<branchName> and fast-forwards the worktree to it.
+// A HEAD with commits that origin/<branchName> lacks stays where it is, and false is returned.
+func (g *GitClient) FastForwardToOriginInWorktree(worktreePath, branchName string) (bool, error) {
+	originRef := "origin/" + branchName
+
+	fetch := newRepoCommand("git", "fetch", "origin", branchName)
+	fetch.Dir = worktreePath
+	if output, err := fetch.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("git fetch origin %s failed: %w\nOutput: %s", branchName, err, string(output))
+	}
+
+	isAncestor := newRepoCommand("git", "merge-base", "--is-ancestor", "HEAD", originRef)
+	isAncestor.Dir = worktreePath
+	if output, err := isAncestor.CombinedOutput(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("git merge-base --is-ancestor HEAD %s failed: %w\nOutput: %s", originRef, err, string(output))
+	}
+
+	merge := newRepoCommand("git", "merge", "--ff-only", originRef)
+	merge.Dir = worktreePath
+	if output, err := merge.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("git merge --ff-only %s failed: %w\nOutput: %s", originRef, err, string(output))
+	}
+	log.Info("✅ Fast-forwarded worktree %s to %s", worktreePath, originRef)
+	return true, nil
 }
 
 // RenameBranchInWorktree renames a branch within a worktree context

@@ -1427,6 +1427,14 @@ func (g *GitUseCase) PrepareWorktreeForJob(worktreePath, branchName string) erro
 		return fmt.Errorf("worktree not found at %s", worktreePath)
 	}
 
+	defaultBranch, err := g.gitClient.GetDefaultBranchInWorktree(worktreePath)
+	if err != nil {
+		return fmt.Errorf("failed to get default branch: %w", err)
+	}
+	if err := g.unlinkFromDefaultBranch(worktreePath, branchName, defaultBranch); err != nil {
+		return err
+	}
+
 	// Pull latest changes in the worktree
 	if err := g.gitClient.PullLatestInWorktree(worktreePath); err != nil {
 		// Check if error is due to remote branch being deleted
@@ -1439,8 +1447,48 @@ func (g *GitUseCase) PrepareWorktreeForJob(worktreePath, branchName string) erro
 		return fmt.Errorf("failed to pull latest in worktree: %w", err)
 	}
 
+	g.moveUntouchedJobToDefaultBranch(worktreePath, branchName, defaultBranch)
+
 	log.Info("✅ Successfully prepared worktree for job")
 	return nil
+}
+
+// unlinkFromDefaultBranch clears the link to origin/<default> that job branches made before
+// --no-track carry. Any other link stays.
+func (g *GitUseCase) unlinkFromDefaultBranch(worktreePath, branchName, defaultBranch string) error {
+	if g.worktreePool != nil {
+		g.worktreePool.LockBranches()
+		defer g.worktreePool.UnlockBranches()
+	}
+	if _, err := g.gitClient.UnsetUpstreamIfInWorktree(worktreePath, branchName, "origin/"+defaultBranch); err != nil {
+		return fmt.Errorf("failed to unlink branch %s from %s: %w", branchName, defaultBranch, err)
+	}
+	return nil
+}
+
+// moveUntouchedJobToDefaultBranch does what the pull did while job branches followed the default
+// branch: a job that is on its branch, clean, never pushed and without commits of its own starts the
+// turn on the newest default branch. If git refuses, the folder stays as it is.
+func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName, defaultBranch string) {
+	current, upstream, err := g.gitClient.CurrentBranchAndUpstreamInWorktree(worktreePath)
+	if err != nil {
+		log.Warn("⚠️ Job folder %s stays where it is: %v", worktreePath, err)
+		return
+	}
+	if current != branchName || upstream != "" {
+		return
+	}
+	dirty, err := g.gitClient.HasUncommittedChangesInWorktree(worktreePath)
+	if err != nil {
+		log.Warn("⚠️ Job folder %s stays where it is: %v", worktreePath, err)
+		return
+	}
+	if dirty {
+		return
+	}
+	if _, err := g.gitClient.FastForwardToOriginInWorktree(worktreePath, defaultBranch); err != nil {
+		log.Warn("⚠️ Job folder %s stays where it is: %v", worktreePath, err)
+	}
 }
 
 const stoppedWorkCommitMessage = "WIP: turn stopped"

@@ -354,7 +354,7 @@ func (p *WorktreePool) createPooledWorktree(defaultBranch string) error {
 	}
 
 	// Create the branch from origin/<default-branch> (what git worktree add -b does first) under
-	// branchMu, since it writes .git/config like Acquire's renames. The slow checkout runs unlocked.
+	// branchMu, like every branch write. The slow checkout runs unlocked.
 	baseRef := fmt.Sprintf("origin/%s", defaultBranch)
 	p.branchMu.Lock()
 	err = p.gitClient.CreateBranch(branchName, baseRef)
@@ -482,6 +482,23 @@ func (p *WorktreePool) deleteBranch(branchName string) {
 	if err := p.gitClient.DeleteLocalBranch(branchName); err != nil {
 		log.Warn("⚠️ Failed to delete branch %s: %v", branchName, err)
 	}
+}
+
+// unlinkFromDefaultBranch clears the link to origin/<default> that pool branches made before
+// --no-track carry. The default branch is looked up only for a branch that has a link.
+func (p *WorktreePool) unlinkFromDefaultBranch(wtPath, branchName string) error {
+	_, upstream, err := p.gitClient.CurrentBranchAndUpstreamInWorktree(wtPath)
+	if err != nil || upstream == "" {
+		return err
+	}
+	defaultBranch, err := p.gitClient.GetDefaultBranch()
+	if err != nil {
+		return err
+	}
+	p.branchMu.Lock()
+	defer p.branchMu.Unlock()
+	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, "origin/"+defaultBranch)
+	return err
 }
 
 // getCurrentOriginCommit returns the default branch and the commit hash of origin/<default-branch>.
@@ -730,6 +747,11 @@ func (p *WorktreePool) ReclaimOrphanedPoolWorktrees() error {
 			} else {
 				removedCount++
 			}
+			continue
+		}
+
+		if err := p.unlinkFromDefaultBranch(wtPath, branchName); err != nil {
+			log.Warn("⚠️ Failed to unlink reclaimed worktree %s from the default branch: %v", wtPath, err)
 			continue
 		}
 
