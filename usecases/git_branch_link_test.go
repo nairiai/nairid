@@ -311,3 +311,22 @@ func TestPrepareWorktreeForJob_AJobWithNoLinkAndUncommittedFilesDoesNotAskOrigin
 		t.Error("the turn asked origin for its default branch although nothing needed it")
 	}
 }
+
+func TestWorktreePool_AnOldPoolFolderIsReclaimedWhenOriginCannotBeReached(t *testing.T) {
+	r := newJobFolderRepo(t)
+	base := t.TempDir()
+	oldPool := filepath.Join(base, "pool-old1")
+	r.git(r.repo, "worktree", "add", "-q", oldPool, "-b", "nairid/pool-ready-old1", "origin/main")
+	r.git(r.repo, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone"))
+
+	pool := NewWorktreePool(r.gitClient, base, 1)
+	if err := pool.ReclaimOrphanedPoolWorktrees(); err != nil {
+		t.Fatalf("ReclaimOrphanedPoolWorktrees: %v", err)
+	}
+	if pool.GetPoolSize() != 1 {
+		t.Fatalf("pool size = %d, want the old folder reclaimed", pool.GetPoolSize())
+	}
+	if upstream := r.upstreamOf("nairid/pool-ready-old1"); upstream != "" {
+		t.Errorf("the reclaimed pool branch still follows %q", upstream)
+	}
+}
