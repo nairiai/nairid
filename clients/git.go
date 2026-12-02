@@ -1180,8 +1180,13 @@ func (g *GitClient) CheckoutRemoteBranch(branchName string) error {
 	return nil
 }
 
+// DeleteLocalBranch deletes a branch, but never one with commits that are not on GitHub.
 func (g *GitClient) DeleteLocalBranch(branchName string) error {
 	log.Info("📋 Starting to delete local branch: %s", branchName)
+	if g.BranchHasCommitsNotOnOrigin(branchName) {
+		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+		return fmt.Errorf("kept branch %s: %w", branchName, ErrBranchNotOnGitHub)
+	}
 
 	cmd := newRepoCommand("git", "branch", "-D", branchName)
 	g.setWorkDir(cmd)

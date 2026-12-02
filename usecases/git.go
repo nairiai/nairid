@@ -968,11 +968,6 @@ func (g *GitUseCase) CleanupStaleBranches() error {
 			continue
 		}
 
-		if g.gitClient.BranchHasCommitsNotOnOrigin(branch) {
-			log.Info("⚠️ Keeping branch %s: it has commits that are not on GitHub", branch)
-			continue
-		}
-
 		// This branch is stale - mark for deletion
 		branchesToDelete = append(branchesToDelete, branch)
 	}
@@ -1206,14 +1201,15 @@ func (g *GitUseCase) AbandonJobAndCleanup(jobID, branchName string) error {
 		return fmt.Errorf("failed to check if branch exists: %w", err)
 	}
 
-	if branchExists && g.gitClient.BranchHasCommitsNotOnOrigin(branchName) {
-		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
-	} else if branchExists {
-		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
+	if branchExists {
+		err := g.gitClient.DeleteLocalBranch(branchName)
+		if err != nil && !errors.Is(err, clients.ErrBranchNotOnGitHub) {
 			log.Error("❌ Failed to delete local branch %s: %v", branchName, err)
 			return fmt.Errorf("failed to delete local branch: %w", err)
 		}
-		log.Info("🗑️ Deleted local branch: %s", branchName)
+		if err == nil {
+			log.Info("🗑️ Deleted local branch: %s", branchName)
+		}
 	}
 
 	log.Info("✅ Successfully abandoned job and cleaned up")
@@ -1607,9 +1603,7 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 		// Continue anyway - branch cleanup is best effort
 	}
 
-	if branchExists && g.gitClient.BranchHasCommitsNotOnOrigin(branchName) {
-		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
-	} else if branchExists {
+	if branchExists {
 		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
 			log.Warn("⚠️ Failed to delete local branch %s: %v", branchName, err)
 			// Continue anyway - branch cleanup is best effort

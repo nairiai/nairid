@@ -46,7 +46,11 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
 	}
 	branch := cmp.Or(saved.Branch, job.BranchName)
-	pullRequest, lookupErr := mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, branch)
+	var pullRequest *clients.OpenPullRequest
+	lookupErr := errors.New("the job has no branch")
+	if branch != "" {
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, branch)
+	}
 	if lookupErr != nil {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
 	}
@@ -214,7 +218,7 @@ func (mh *MessageHandler) ownerOfSharedCloneWork(branch string) *models.JobData 
 // bringBackJobWork puts the job's files that an earlier turn set aside back into the shared repository.
 // When they do not go back cleanly, they stay on the stash and the repository stays as it was.
 func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageID string) {
-	if job.Mode == models.AgentModeAsk {
+	if job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
 	found, err := mh.gitUseCase.BringWorkBack("", usecases.JobWorkStashName(job.JobID))

@@ -3,6 +3,7 @@ package clients
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ func (g *GitClient) FolderWorkIn(dir string) (FolderWork, error) {
 	work.Unpushed = count != "0"
 	return work, nil
 }
+
+// ErrBranchNotOnGitHub: the branch was not deleted because it has commits that are not on GitHub.
+var ErrBranchNotOnGitHub = errors.New("the branch has commits that are not on GitHub")
 
 // BranchHasCommitsNotOnOrigin reports whether branch has commits that no remote-tracking branch of
 // origin has. When git cannot tell, it says yes, so the branch is kept.
