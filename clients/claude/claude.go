@@ -26,9 +26,9 @@ var (
 
 // claudeTakesOutboundDir reports, once per process, whether the installed Claude Code may be given the job's
 // outbound folder. If its version can't be read, the folder is left out and the command stays as it was before.
-func claudeTakesOutboundDir() bool {
+func claudeTakesOutboundDir(ctx context.Context) bool {
 	outboundDirOnce.Do(func() {
-		outboundDirCached = clients.CLIVersionAtLeast("Claude Code", runClaudeVersion, clients.ClaudeCodeVersionLine, minClaudeForOutboundDir)
+		outboundDirCached = clients.CLIVersionAtLeast(ctx, "Claude Code", runClaudeVersion, clients.ClaudeCodeVersionLine, minClaudeForOutboundDir)
 		if !outboundDirCached {
 			log.Info("Claude Code is older than 1.0.18 or its version is unknown; the job's outbound folder is not passed to it")
 		}
@@ -52,7 +52,7 @@ func NewClaudeClient(permissionMode string, allowedTools func() []string) *Claud
 
 func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to create new Claude session")
-	args := c.buildPermissionArgs(options)
+	args := c.buildPermissionArgs(ctx, options)
 	args = append(args,
 		"--verbose",
 		"--output-format", "stream-json",
@@ -107,7 +107,7 @@ func appendOptionArgs(args []string, options *clients.ClaudeOptions) []string {
 
 func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to continue Claude session: %s", sessionID)
-	args := c.buildPermissionArgs(options)
+	args := c.buildPermissionArgs(ctx, options)
 	args = append(args,
 		"--verbose",
 		"--output-format", "stream-json",
@@ -145,12 +145,12 @@ func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt st
 // When bypassPermissions is set, we use --dangerously-skip-permissions instead of
 // --permission-mode bypassPermissions because the latter causes Claude Code to
 // revert file edits on session exit.
-func (c *ClaudeClient) buildPermissionArgs(options *clients.ClaudeOptions) []string {
+func (c *ClaudeClient) buildPermissionArgs(ctx context.Context, options *clients.ClaudeOptions) []string {
 	if c.permissionMode == "bypassPermissions" {
 		return []string{"--dangerously-skip-permissions"}
 	}
 	args := []string{"--permission-mode", c.permissionMode}
-	if options != nil && options.OutboundDir != "" && claudeTakesOutboundDir() {
+	if options != nil && options.OutboundDir != "" && claudeTakesOutboundDir(ctx) {
 		args = append(args, "--add-dir", options.OutboundDir)
 	}
 	if c.allowedTools == nil {

@@ -18,9 +18,9 @@ var (
 )
 
 // CLIVersionProbe runs "<name> --version" the way agent turns run that CLI, and returns what it prints on stdout.
-func CLIVersionProbe(name string) func() (string, error) {
-	return func() (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func CLIVersionProbe(name string) func(ctx context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
 		out, err := BuildAgentCommandWithContext(ctx, name, "--version").Output()
 		return string(out), err
@@ -29,8 +29,8 @@ func CLIVersionProbe(name string) func() (string, error) {
 
 // CLIVersionAtLeast reports whether the probe prints versionLine with a version of at least least (major, minor,
 // patch). A pre-release of least counts as older. If the probe fails or prints no such line, the answer is no.
-func CLIVersionAtLeast(name string, probe func() (string, error), versionLine *regexp.Regexp, least [3]int) bool {
-	out, err := probe()
+func CLIVersionAtLeast(ctx context.Context, name string, probe func(context.Context) (string, error), versionLine *regexp.Regexp, least [3]int) bool {
+	out, err := probe(ctx)
 	if err != nil {
 		log.Warn("Could not read the %s version: %v", name, err)
 		return false

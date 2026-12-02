@@ -1,12 +1,14 @@
 package clients
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"testing"
+	"time"
 )
 
 func TestCLIVersionAtLeast(t *testing.T) {
@@ -41,8 +43,8 @@ func TestCLIVersionAtLeast(t *testing.T) {
 		{"codex-cli 0.159.3\n", nil, ClaudeCodeVersionLine, claude, false},
 	}
 	for _, tt := range tests {
-		probe := func() (string, error) { return tt.output, tt.err }
-		if got := CLIVersionAtLeast("tool", probe, tt.line, tt.least); got != tt.want {
+		probe := func(context.Context) (string, error) { return tt.output, tt.err }
+		if got := CLIVersionAtLeast(t.Context(), "tool", probe, tt.line, tt.least); got != tt.want {
 			t.Errorf("%q (err %v) at least %v = %t, want %t", tt.output, tt.err, tt.least, got, tt.want)
 		}
 	}
@@ -78,9 +80,24 @@ func TestCLIVersionProbe_ReadsTheVersionFromStdoutOnly(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.stderr, func(t *testing.T) {
 			installFakeCLI(t, tt.name, "echo '"+tt.stderr+"' >&2\necho '"+tt.stdout+"'")
-			if got := CLIVersionAtLeast(tt.name, CLIVersionProbe(tt.name), tt.line, tt.least); got != tt.want {
+			if got := CLIVersionAtLeast(t.Context(), tt.name, CLIVersionProbe(tt.name), tt.line, tt.least); got != tt.want {
 				t.Errorf("stdout %q, stderr %q at least %v = %t, want %t", tt.stdout, tt.stderr, tt.least, got, tt.want)
 			}
 		})
+	}
+}
+
+// A tool that does not answer is stopped with the turn, not only after the probe's own 30 seconds.
+func TestCLIVersionProbe_StopsWithTheTurn(t *testing.T) {
+	installFakeCLI(t, "codex", "exec sleep 60")
+	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+	defer cancel()
+
+	start := time.Now()
+	if CLIVersionAtLeast(ctx, "Codex", CLIVersionProbe("codex"), CodexVersionLine, [3]int{0, 149, 0}) {
+		t.Error("a tool that never answered counts as new enough")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the probe took %s after the turn stopped", took)
 	}
 }

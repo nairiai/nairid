@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -14,7 +15,7 @@ func stubClaudeVersion(t *testing.T, output string, err error) *int {
 	t.Helper()
 	probes := 0
 	saved := runClaudeVersion
-	runClaudeVersion = func() (string, error) {
+	runClaudeVersion = func(context.Context) (string, error) {
 		probes++
 		return output, err
 	}
@@ -48,8 +49,8 @@ func TestClaudeGetsTheOutboundDirOnlyFromVersion1018(t *testing.T) {
 		t.Run(tt.output, func(t *testing.T) {
 			stubClaudeVersion(t, tt.output, tt.err)
 			client := NewClaudeClient("acceptEdits", allow)
-			without := client.buildPermissionArgs(&clients.ClaudeOptions{})
-			with := client.buildPermissionArgs(&clients.ClaudeOptions{OutboundDir: dir})
+			without := client.buildPermissionArgs(t.Context(), &clients.ClaudeOptions{})
+			with := client.buildPermissionArgs(t.Context(), &clients.ClaudeOptions{OutboundDir: dir})
 
 			if got := slices.Contains(with, "--add-dir"); got != tt.want {
 				t.Errorf("--add-dir passed = %t, want %t: %q", got, tt.want, with)
@@ -66,14 +67,14 @@ func TestClaudeVersionIsReadOnceAndOnlyWhenAFolderIsPassedOutsideBypass(t *testi
 	bypass := NewClaudeClient("bypassPermissions", nil)
 	secure := NewClaudeClient("acceptEdits", nil)
 
-	bypass.buildPermissionArgs(&clients.ClaudeOptions{OutboundDir: "/config/attachments/job_1"})
-	secure.buildPermissionArgs(&clients.ClaudeOptions{})
-	secure.buildPermissionArgs(nil)
+	bypass.buildPermissionArgs(t.Context(), &clients.ClaudeOptions{OutboundDir: "/config/attachments/job_1"})
+	secure.buildPermissionArgs(t.Context(), &clients.ClaudeOptions{})
+	secure.buildPermissionArgs(t.Context(), nil)
 	if *probes != 0 {
 		t.Fatalf("the version was read %d time(s) without a folder to pass", *probes)
 	}
 	for range 3 {
-		secure.buildPermissionArgs(&clients.ClaudeOptions{OutboundDir: "/config/attachments/job_1"})
+		secure.buildPermissionArgs(t.Context(), &clients.ClaudeOptions{OutboundDir: "/config/attachments/job_1"})
 	}
 	if *probes != 1 {
 		t.Errorf("the version was read %d times, want once", *probes)

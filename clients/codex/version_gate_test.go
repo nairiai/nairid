@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -14,7 +15,7 @@ func stubCodexVersion(t *testing.T, output string, err error) *int {
 	t.Helper()
 	probes := 0
 	saved := runCodexVersion
-	runCodexVersion = func() (string, error) {
+	runCodexVersion = func(context.Context) (string, error) {
 		probes++
 		return output, err
 	}
@@ -50,8 +51,8 @@ func TestCodexGetsTheOutboundDirOnlyFromVersion0149(t *testing.T) {
 		t.Run(tt.output, func(t *testing.T) {
 			stubCodexVersion(t, tt.output, tt.err)
 			client := NewCodexClient("acceptEdits", "/work")
-			without := client.buildBaseArgs(&clients.CodexOptions{Model: "gpt-5.5"})
-			with := client.buildBaseArgs(&clients.CodexOptions{Model: "gpt-5.5", OutboundDir: dir})
+			without := client.buildBaseArgs(t.Context(), &clients.CodexOptions{Model: "gpt-5.5"})
+			with := client.buildBaseArgs(t.Context(), &clients.CodexOptions{Model: "gpt-5.5", OutboundDir: dir})
 
 			if got := slices.Contains(with, "--add-dir"); got != tt.want {
 				t.Errorf("--add-dir passed = %t, want %t: %q", got, tt.want, with)
@@ -68,14 +69,14 @@ func TestCodexVersionIsReadOnceAndOnlyWhenAFolderIsPassedOutsideBypass(t *testin
 	bypass := NewCodexClient("bypassPermissions", "/work")
 	secure := NewCodexClient("acceptEdits", "/work")
 
-	bypass.buildBaseArgs(&clients.CodexOptions{OutboundDir: "/config/attachments/job_1"})
-	secure.buildBaseArgs(&clients.CodexOptions{})
-	secure.buildBaseArgs(nil)
+	bypass.buildBaseArgs(t.Context(), &clients.CodexOptions{OutboundDir: "/config/attachments/job_1"})
+	secure.buildBaseArgs(t.Context(), &clients.CodexOptions{})
+	secure.buildBaseArgs(t.Context(), nil)
 	if *probes != 0 {
 		t.Fatalf("the version was read %d time(s) without a folder to pass", *probes)
 	}
 	for range 3 {
-		secure.buildBaseArgs(&clients.CodexOptions{OutboundDir: "/config/attachments/job_1"})
+		secure.buildBaseArgs(t.Context(), &clients.CodexOptions{OutboundDir: "/config/attachments/job_1"})
 	}
 	if *probes != 1 {
 		t.Errorf("the version was read %d times, want once", *probes)

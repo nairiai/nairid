@@ -48,7 +48,7 @@ func TestBuildPermissionArgs(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(nil)
+			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(t.Context(), nil)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
@@ -78,7 +78,7 @@ func TestBuildPermissionArgs_OutboundDirIsWritableOnlyOutsideBypass(t *testing.T
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(tt.options)
+			got := NewClaudeClient(tt.mode, tt.allowedTools).buildPermissionArgs(t.Context(), tt.options)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
