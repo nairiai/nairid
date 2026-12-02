@@ -437,3 +437,152 @@ func TestOpenSameRegularFile_RefusesWhatWasPutInPlaceOfTheCheckedFile(t *testing
 		}
 	})
 }
+
+// A folder checked as a real folder and then replaced before the open is not opened, and a FIFO does not block the open.
+func TestOpenSameFolder_RefusesWhatWasPutInPlaceOfTheCheckedFolder(t *testing.T) {
+	elsewhere := t.TempDir()
+	mustWrite(t, filepath.Join(elsewhere, "outside.txt"), outsideSecret)
+	fifoElsewhere := filepath.Join(t.TempDir(), "pipe")
+	if err := syscall.Mkfifo(fifoElsewhere, 0644); err != nil {
+		t.Fatal(err)
+	}
+	replacements := map[string]func(path string) error{
+		"fifo":              func(path string) error { return syscall.Mkfifo(path, 0644) },
+		"link to a fifo":    func(path string) error { return os.Symlink(fifoElsewhere, path) },
+		"link to a folder":  func(path string) error { return os.Symlink(elsewhere, path) },
+		"other real folder": func(path string) error { return os.Mkdir(path, 0755) },
+	}
+	for name, replace := range replacements {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "job_1")
+			if err := os.Mkdir(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			checked, err := os.Lstat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Moved aside, not removed: a removed folder's inode number could be given to the replacement.
+			if err := os.Rename(dir, filepath.Join(t.TempDir(), "checked")); err != nil {
+				t.Fatal(err)
+			}
+			if err := replace(dir); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				folder, err := openSameFolder(dir, checked)
+				if folder != nil {
+					_ = folder.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Error("opened what was put in place of the checked folder")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the open blocked")
+			}
+		})
+	}
+
+	t.Run("the checked folder itself", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "job_1")
+		if err := os.Mkdir(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		mustWrite(t, filepath.Join(dir, "report.txt"), "the report")
+		checked, err := os.Lstat(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		folder, err := openSameFolder(dir, checked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = folder.Close() }()
+		if names, _, err := regularFileNames(folder); err != nil || !slices.Equal(names, []string{"report.txt"}) {
+			t.Errorf("listed %q, %v", names, err)
+		}
+	})
+}
+
+// A FIFO in the folder, and a FIFO put in place of a listed file before its upload, are skipped and logged by name
+// without blocking the turn's upload, and the other files are still uploaded.
+func TestOutboundAttachments_AFifoIsSkippedWithoutBlockingTheUpload(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	logs := testsupport.CaptureLog(t)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		mustWrite(t, filepath.Join(jobDir, name), "file "+name)
+	}
+	if err := syscall.Mkfifo(filepath.Join(jobDir, "pipe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	aside := t.TempDir()
+
+	var mu sync.Mutex
+	uploaded := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("read upload: %v", err)
+			return
+		}
+		content, _ := io.ReadAll(file)
+		mu.Lock()
+		uploaded[header.Filename] = string(content)
+		mu.Unlock()
+		if header.Filename == "a.txt" {
+			listed := filepath.Join(jobDir, "b.txt")
+			if err := os.Rename(listed, filepath.Join(aside, "b.txt")); err != nil {
+				t.Errorf("move b.txt aside: %v", err)
+			}
+			if err := syscall.Mkfifo(listed, 0644); err != nil {
+				t.Errorf("put a FIFO in place of b.txt: %v", err)
+			}
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": "att_" + header.Filename})
+	}))
+	t.Cleanup(server.Close)
+	client := clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
+
+	done := make(chan []string, 1)
+	go func() {
+		if _, err := ScanOutboundAttachments("job_1"); err != nil {
+			t.Errorf("scan: %v", err)
+		}
+		ids, err := UploadOutboundAttachments(client, "job_1")
+		if err != nil {
+			t.Errorf("upload: %v", err)
+		}
+		done <- ids
+	}()
+	var ids []string
+	select {
+	case ids = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the upload blocked")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if want := map[string]string{"a.txt": "file a.txt", "c.txt": "file c.txt"}; len(ids) != 2 || !maps.Equal(uploaded, want) {
+		t.Errorf("uploaded %v with ids %v, want %v", uploaded, ids, want)
+	}
+	logged := logs.String()
+	if strings.Count(logged, "Skipping outbound attachment pipe: only regular files") != 1 {
+		t.Errorf("the skip of pipe is not logged once:\n%s", logged)
+	}
+	if !strings.Contains(logged, "Failed to upload outbound attachment b.txt: not a regular file") {
+		t.Errorf("the skip of b.txt is not logged:\n%s", logged)
+	}
+}

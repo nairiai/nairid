@@ -7,8 +7,11 @@ import (
 	"syscall"
 )
 
-// Windows has no FIFOs inside ordinary folders, so opening a file there never waits for a writer.
-const openWithoutBlocking = 0
+// Windows has no FIFOs inside ordinary folders, so opening a file or a folder there never waits for a writer.
+const (
+	openWithoutBlocking = 0
+	openOnlyAFolder     = ""
+)
 
 // A listing on Windows does not carry the number of names a file has; openedIsHardLinked checks it on open.
 func isHardLinked(os.FileInfo) bool {

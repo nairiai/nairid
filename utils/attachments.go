@@ -311,15 +311,25 @@ func openOutboundFolder(jobID string) (*os.Root, string, error) {
 		}
 	}
 
-	folder, err := os.OpenRoot(dir)
+	folder, err := openSameFolder(dir, checked)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to read outbound attachments dir: %w", err)
+		return nil, "", err
+	}
+	return folder, dir, nil
+}
+
+// openSameFolder opens dir only if it is still the folder that was checked. Anything put in its place that is not
+// a folder, such as a FIFO, fails the open instead of blocking it.
+func openSameFolder(dir string, checked os.FileInfo) (*os.Root, error) {
+	folder, err := os.OpenRoot(dir + openOnlyAFolder)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read outbound attachments dir: %w", err)
 	}
 	if opened, err := folder.Stat("."); err != nil || !os.SameFile(checked, opened) {
 		_ = folder.Close()
-		return nil, "", errOutboundFolderIsLink
+		return nil, errOutboundFolderIsLink
 	}
-	return folder, dir, nil
+	return folder, nil
 }
 
 // regularFileNames lists the folder's regular files by name, and skips links, hard-linked files and other special files.
