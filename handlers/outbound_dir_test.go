@@ -49,13 +49,21 @@ func TestEveryTurnGetsTheJobsOwnOutboundDir(t *testing.T) {
 		t.Fatalf("reply: %v", err)
 	}
 
-	if want := []string{jobDir, jobDir}; !slices.Equal(agent.outboundDirs, want) {
+	realConfigDir, err := filepath.EvalSymlinks(configDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realJobDir := filepath.Join(realConfigDir, "attachments", "j1")
+	if want := []string{realJobDir, realJobDir}; !slices.Equal(agent.outboundDirs, want) {
 		t.Errorf("turns got folders %q, want %q", agent.outboundDirs, want)
 	}
 }
 
 func TestJobOwnOutboundDirOpensOnlyTheJobsOwnFolder(t *testing.T) {
-	attachments := filepath.Join(t.TempDir(), "attachments")
+	attachments := filepath.Join(realTempDir(t), "attachments")
+	if err := os.Mkdir(attachments, 0775); err != nil {
+		t.Fatal(err)
+	}
 	for _, jobID := range []string{"", ".", "..", "../j2", "j1/../j2", "j1/sub"} {
 		if got := jobOwnOutboundDir(filepath.Join(attachments, jobID), jobID); got != "" {
 			t.Errorf("job ID %q opens %q", jobID, got)
@@ -67,5 +75,45 @@ func TestJobOwnOutboundDirOpensOnlyTheJobsOwnFolder(t *testing.T) {
 	}
 	if got := jobOwnOutboundDir("", "j1"); got != "" {
 		t.Errorf("a folder that could not be made opens %q", got)
+	}
+}
+
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// A relative config folder setting still gives the tool an absolute path to the job's folder.
+func TestJobOwnOutboundDirIsAbsoluteForARelativeConfigFolder(t *testing.T) {
+	cwd := realTempDir(t)
+	t.Chdir(cwd)
+	if err := os.MkdirAll(filepath.Join("rel-cfg", "attachments", "j1"), 0775); err != nil {
+		t.Fatal(err)
+	}
+
+	got := jobOwnOutboundDir(filepath.Join("rel-cfg", "attachments", "j1"), "j1")
+	if want := filepath.Join(cwd, "rel-cfg", "attachments", "j1"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A config folder kept elsewhere behind a link gives the tool the real job folder.
+func TestJobOwnOutboundDirResolvesALinkedConfigFolder(t *testing.T) {
+	realConfig := realTempDir(t)
+	if err := os.MkdirAll(filepath.Join(realConfig, "attachments", "j1"), 0775); err != nil {
+		t.Fatal(err)
+	}
+	linkedConfig := filepath.Join(realTempDir(t), "config")
+	if err := os.Symlink(realConfig, linkedConfig); err != nil {
+		t.Skipf("no symlinks here: %v", err)
+	}
+
+	got := jobOwnOutboundDir(filepath.Join(linkedConfig, "attachments", "j1"), "j1")
+	if want := filepath.Join(realConfig, "attachments", "j1"); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
