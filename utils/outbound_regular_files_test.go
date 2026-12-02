@@ -1,0 +1,226 @@
+//go:build !windows
+
+package utils
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"nairid/clients"
+	"nairid/internal/testsupport"
+)
+
+const outsideSecret = "outside the folder"
+
+// uploadRecorder stands in for the backend and keeps the name and content of each uploaded file.
+type uploadRecorder struct {
+	mu    sync.Mutex
+	files map[string]string
+}
+
+func newUploadRecorder(t *testing.T) (*uploadRecorder, *clients.AgentsApiClient) {
+	t.Helper()
+	recorder := &uploadRecorder{files: map[string]string{}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			t.Errorf("read upload: %v", err)
+			return
+		}
+		content, _ := io.ReadAll(file)
+		recorder.mu.Lock()
+		recorder.files[header.Filename] = string(content)
+		count := len(recorder.files)
+		recorder.mu.Unlock()
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": fmt.Sprintf("att_%d", count)})
+	}))
+	t.Cleanup(server.Close)
+	return recorder, clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
+}
+
+func (r *uploadRecorder) uploaded() map[string]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.files)
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOutboundAttachments_OnlyRegularFilesAreUploaded(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	logs := testsupport.CaptureLog(t)
+	outside := filepath.Join(configDir, "outside.txt")
+	mustWrite(t, outside, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(filepath.Join(jobDir, "subdir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	mustSymlink(t, outside, filepath.Join(jobDir, "link-outside.txt"))
+	mustSymlink(t, "report.txt", filepath.Join(jobDir, "link-inside.txt"))
+	mustSymlink(t, filepath.Join(jobDir, "gone.txt"), filepath.Join(jobDir, "link-dangling.txt"))
+	if err := syscall.Mkfifo(filepath.Join(jobDir, "pipe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ScanOutboundAttachments("job_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(jobDir, "report.txt")}; !slices.Equal(files, want) {
+		t.Errorf("scan found %q, want %q", files, want)
+	}
+	recorder, client := newUploadRecorder(t)
+	ids, err := UploadOutboundAttachments(client, "job_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := recorder.uploaded(); len(ids) != 1 || len(got) != 1 || got["report.txt"] != "the report" {
+		t.Errorf("uploaded %v with ids %v, want only report.txt", got, ids)
+	}
+
+	logged := logs.String()
+	for _, name := range []string{"link-outside.txt", "link-inside.txt", "link-dangling.txt", "pipe"} {
+		if strings.Count(logged, "Skipping outbound attachment "+name+": only regular files") != 1 {
+			t.Errorf("the skip of %s is not logged once:\n%s", name, logged)
+		}
+	}
+	if strings.Contains(logged, outside) || strings.Contains(logged, outsideSecret) {
+		t.Errorf("the log names a link's target or its content:\n%s", logged)
+	}
+}
+
+func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
+	for _, jobID := range []string{"job_1", filepath.Join("nested", "job_1")} {
+		t.Run(jobID, func(t *testing.T) {
+			configDir := t.TempDir()
+			t.Setenv("NAIRI_CONFIG_DIR", configDir)
+			elsewhere := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(elsewhere, "job_1"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(elsewhere, "job_1", "secret.txt"), outsideSecret)
+			linked := filepath.Join(configDir, "attachments", strings.Split(jobID, string(filepath.Separator))[0])
+			if err := os.MkdirAll(filepath.Dir(linked), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if jobID == "job_1" {
+				mustSymlink(t, filepath.Join(elsewhere, "job_1"), linked)
+			} else {
+				mustSymlink(t, elsewhere, linked)
+			}
+
+			if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
+				t.Errorf("scan of a linked folder gave %q, %v", files, err)
+			}
+			recorder, client := newUploadRecorder(t)
+			if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
+				t.Errorf("upload from a linked folder gave %v, %v", ids, err)
+			}
+			if got := recorder.uploaded(); len(got) != 0 {
+				t.Errorf("uploaded %v from a linked folder", got)
+			}
+		})
+	}
+}
+
+// A file checked as regular and then replaced before the open is not read, and a FIFO does not block the open.
+func TestOpenSameRegularFile_RefusesWhatWasPutInPlaceOfTheCheckedFile(t *testing.T) {
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.txt")
+	mustWrite(t, outside, outsideSecret)
+	replacements := map[string]func(path string) error{
+		"link to a file outside": func(path string) error { return os.Symlink(outside, path) },
+		"link to a file inside":  func(path string) error { return os.Symlink("other.txt", path) },
+		"other regular file":     func(path string) error { return os.WriteFile(path, []byte("new"), 0644) },
+		"fifo":                   func(path string) error { return syscall.Mkfifo(path, 0644) },
+	}
+	for name, replace := range replacements {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "other.txt"), "other")
+			path := filepath.Join(dir, "a.txt")
+			mustWrite(t, path, "checked")
+			folder, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = folder.Close() }()
+			checked, err := folder.Lstat("a.txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := replace(path); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan error, 1)
+			go func() {
+				file, err := openSameRegularFile(folder, "a.txt", checked)
+				if file != nil {
+					_ = file.Close()
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Error("opened what was put in place of the checked file")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the open blocked")
+			}
+		})
+	}
+
+	t.Run("the checked file itself", func(t *testing.T) {
+		dir := t.TempDir()
+		mustWrite(t, filepath.Join(dir, "a.txt"), "checked")
+		folder, err := os.OpenRoot(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = folder.Close() }()
+		checked, err := folder.Lstat("a.txt")
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := openSameRegularFile(folder, "a.txt", checked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = file.Close() }()
+		if content, _ := io.ReadAll(file); string(content) != "checked" {
+			t.Errorf("read %q", content)
+		}
+	})
+}
