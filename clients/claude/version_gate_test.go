@@ -41,6 +41,8 @@ func TestClaudeGetsTheOutboundDirOnlyFromVersion1018(t *testing.T) {
 		{"1.0.17 (Claude Code)\n", nil, false},
 		{"", errors.New("executable file not found"), false},
 		{"Claude Code\n", nil, false},
+		{"2.1.334\n", nil, false},
+		{"Update available: 2.1.334\n1.0.17 (Claude Code)\n", nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.output, func(t *testing.T) {

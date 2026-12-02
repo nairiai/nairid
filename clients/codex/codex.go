@@ -30,7 +30,7 @@ var (
 // folder. If its version can't be read, the folder is left out and the command stays as it was before.
 func codexTakesOutboundDir() bool {
 	outboundDirOnce.Do(func() {
-		outboundDirCached = clients.CLIVersionAtLeast("Codex", runCodexVersion, minCodexForOutboundDir)
+		outboundDirCached = clients.CLIVersionAtLeast("Codex", runCodexVersion, clients.CodexVersionLine, minCodexForOutboundDir)
 		if !outboundDirCached {
 			log.Info("Codex is older than 0.149.0 or its version is unknown; the job's outbound folder is not passed to it")
 		}

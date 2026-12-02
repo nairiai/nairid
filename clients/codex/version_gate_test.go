@@ -42,6 +42,9 @@ func TestCodexGetsTheOutboundDirOnlyFromVersion0149(t *testing.T) {
 		{"codex-cli 0.149.0-alpha.2\n", nil, false},
 		{"", errors.New("executable file not found"), false},
 		{"codex-cli dev\n", nil, false},
+		{"0.150.0\n", nil, false},
+		{"Note: codex-cli 0.150.0 is available\ncodex-cli 0.148.0\n", nil, false},
+		{"Note: Node.js 18.19.0 is not supported\ncodex-cli 0.149.0\n", nil, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.output, func(t *testing.T) {

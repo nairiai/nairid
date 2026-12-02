@@ -28,7 +28,7 @@ var (
 // outbound folder. If its version can't be read, the folder is left out and the command stays as it was before.
 func claudeTakesOutboundDir() bool {
 	outboundDirOnce.Do(func() {
-		outboundDirCached = clients.CLIVersionAtLeast("Claude Code", runClaudeVersion, minClaudeForOutboundDir)
+		outboundDirCached = clients.CLIVersionAtLeast("Claude Code", runClaudeVersion, clients.ClaudeCodeVersionLine, minClaudeForOutboundDir)
 		if !outboundDirCached {
 			log.Info("Claude Code is older than 1.0.18 or its version is unknown; the job's outbound folder is not passed to it")
 		}

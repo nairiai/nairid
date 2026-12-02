@@ -11,27 +11,31 @@ import (
 	"nairid/core/log"
 )
 
-var cliVersionRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)(-\S+)?`)
+// The line each tool prints for --version, such as "codex-cli 0.149.0" and "2.1.334 (Claude Code)".
+var (
+	CodexVersionLine      = regexp.MustCompile(`(?m)^codex-cli (\d+)\.(\d+)\.(\d+)(-\S+)?`)
+	ClaudeCodeVersionLine = regexp.MustCompile(`(?m)^(\d+)\.(\d+)\.(\d+)(-\S+)? \(Claude Code\)`)
+)
 
-// CLIVersionProbe runs "<name> --version" the way agent turns run that CLI.
+// CLIVersionProbe runs "<name> --version" the way agent turns run that CLI, and returns what it prints on stdout.
 func CLIVersionProbe(name string) func() (string, error) {
 	return func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		out, err := BuildAgentCommandWithContext(ctx, name, "--version").CombinedOutput()
+		out, err := BuildAgentCommandWithContext(ctx, name, "--version").Output()
 		return string(out), err
 	}
 }
 
-// CLIVersionAtLeast reports whether the version the probe prints is at least least (major, minor, patch).
-// A pre-release of least counts as older. If the probe fails or prints no version, the answer is no.
-func CLIVersionAtLeast(name string, probe func() (string, error), least [3]int) bool {
+// CLIVersionAtLeast reports whether the probe prints versionLine with a version of at least least (major, minor,
+// patch). A pre-release of least counts as older. If the probe fails or prints no such line, the answer is no.
+func CLIVersionAtLeast(name string, probe func() (string, error), versionLine *regexp.Regexp, least [3]int) bool {
 	out, err := probe()
 	if err != nil {
 		log.Warn("Could not read the %s version: %v", name, err)
 		return false
 	}
-	m := cliVersionRe.FindStringSubmatch(out)
+	m := versionLine.FindStringSubmatch(out)
 	if m == nil {
 		log.Warn("Could not read the %s version from %q", name, strings.TrimSpace(out))
 		return false
