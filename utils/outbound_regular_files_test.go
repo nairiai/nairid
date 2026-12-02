@@ -388,7 +388,8 @@ func TestOpenSameRegularFile_RefusesWhatWasPutInPlaceOfTheCheckedFile(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(path); err != nil {
+			// Moved aside, not removed: a removed file's inode number could be given to the replacement.
+			if err := os.Rename(path, filepath.Join(t.TempDir(), "checked.txt")); err != nil {
 				t.Fatal(err)
 			}
 			if err := replace(path); err != nil {
