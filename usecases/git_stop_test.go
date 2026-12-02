@@ -6,8 +6,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"nairid/clients"
 	"nairid/models"
@@ -231,6 +233,121 @@ func TestAutoCommitInWorktree_AJobGivenToAnotherAgentWhileItsPRIsWrittenGetsNoPR
 	}
 	if opened := openedPRs(); opened != "" {
 		t.Errorf("a PR was opened for a job given to another agent: %s", opened)
+	}
+}
+
+// fakeGHWithAnOpenPR stands in for the GitHub CLI when the branch already has a PR: it shows the PR and accepts edits.
+func fakeGHWithAnOpenPR(t *testing.T) {
+	t.Helper()
+	bin := t.TempDir()
+	script := "#!/bin/sh\ncase \"$1 $2\" in\n" +
+		"\"pr view\") echo 'Earlier PR' ;;\n" +
+		"\"pr edit\") ;;\n" +
+		"*) exit 1 ;;\nesac\n"
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// oneResumeAtATime is a CLI that, like Codex, refuses to resume a session another call is still resuming.
+type oneResumeAtATime struct {
+	services.CLIAgent
+	mu       sync.Mutex
+	resuming bool
+	asked    []string
+	refused  int
+}
+
+const resumeTakes = 100 * time.Millisecond
+
+func (a *oneResumeAtATime) resume(prompt string) (*services.CLIAgentResult, error) {
+	a.mu.Lock()
+	if a.resuming {
+		a.refused++
+		a.mu.Unlock()
+		return nil, errors.New("thread-store conflict: thread already has an active writer")
+	}
+	a.resuming = true
+	a.asked = append(a.asked, prompt)
+	a.mu.Unlock()
+
+	time.Sleep(resumeTakes)
+
+	a.mu.Lock()
+	a.resuming = false
+	a.mu.Unlock()
+	return &services.CLIAgentResult{Output: "Written by the agent"}, nil
+}
+
+func (a *oneResumeAtATime) ContinueConversation(_, prompt string) (*services.CLIAgentResult, error) {
+	return a.resume(prompt)
+}
+
+func (a *oneResumeAtATime) ContinueConversationInDir(_, prompt, _ string) (*services.CLIAgentResult, error) {
+	return a.resume(prompt)
+}
+
+func TestWritingThePR_AsksForTheTitleThenTheTextNeverBothAtOnce(t *testing.T) {
+	notReleased := func() bool { return false }
+	tests := []struct {
+		name        string
+		gh          func(t *testing.T)
+		titlePrompt string
+		writePR     func(r *stoppedJobRepo) error
+	}{
+		{
+			name:        "new PR",
+			gh:          func(t *testing.T) { fakeGH(t) },
+			titlePrompt: PRTitleGenerationPrompt("agent-branch"),
+			writePR: func(r *stoppedJobRepo) error {
+				_, err := r.useCase.handlePRCreationOrUpdate("session", "agent-branch", "", notReleased)
+				return err
+			},
+		},
+		{
+			name:        "new PR from a worktree",
+			gh:          func(t *testing.T) { fakeGH(t) },
+			titlePrompt: PRTitleGenerationPrompt("agent-branch"),
+			writePR: func(r *stoppedJobRepo) error {
+				_, err := r.useCase.handlePRCreationOrUpdateInWorktree("session", "agent-branch", "", r.worktree, notReleased)
+				return err
+			},
+		},
+		{
+			name:        "open PR",
+			gh:          fakeGHWithAnOpenPR,
+			titlePrompt: PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
+			writePR: func(r *stoppedJobRepo) error {
+				return r.useCase.updatePRTitleAndDescriptionIfNeeded("session", "agent-branch", "")
+			},
+		},
+		{
+			name:        "open PR from a worktree",
+			gh:          fakeGHWithAnOpenPR,
+			titlePrompt: PRTitleUpdatePrompt("Earlier PR", "agent-branch"),
+			writePR: func(r *stoppedJobRepo) error {
+				return r.useCase.updatePRTitleAndDescriptionInWorktreeIfNeeded("session", "agent-branch", "", r.worktree)
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newStoppedJobRepo(t)
+			tt.gh(t)
+			agent := &oneResumeAtATime{}
+			r.useCase.claudeService = agent
+
+			if err := tt.writePR(r); err != nil {
+				t.Fatalf("writing the PR: %v", err)
+			}
+			if agent.refused != 0 {
+				t.Errorf("%d resume(s) started while another resume of the same session was running", agent.refused)
+			}
+			if len(agent.asked) != 2 || agent.asked[0] != tt.titlePrompt {
+				t.Errorf("want the title prompt, then the text prompt; got %d prompts: %.60q", len(agent.asked), agent.asked)
+			}
+		})
 	}
 }
 
