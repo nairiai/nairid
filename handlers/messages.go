@@ -388,7 +388,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
-	finalPrompt = withTurnRules(finalPrompt, payload.Mode)
+	finalPrompt, systemPrompt = withTurnRules(mh.claudeService.AgentName(), finalPrompt, systemPrompt, payload.Mode)
 
 	// Start Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -796,7 +796,6 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	}
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
-	finalPrompt = withTurnRules(finalPrompt, jobData.Mode)
 
 	// Build outbound attachment system prompt for this job
 	outboundAttachmentsDir, outboundDirErr := env.GetOutboundAttachmentsDir(payload.JobID)
@@ -804,7 +803,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		log.Error("Failed to get outbound attachments directory: %v", outboundDirErr)
 		outboundAttachmentsDir = ""
 	}
-	outboundSystemPrompt := BuildOutboundAttachmentSystemPrompt(outboundAttachmentsDir)
+	systemPrompt := BuildOutboundAttachmentSystemPrompt(outboundAttachmentsDir)
+	finalPrompt, systemPrompt = withTurnRules(mh.claudeService.AgentName(), finalPrompt, systemPrompt, jobData.Mode)
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -825,7 +825,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
 	toolFolder := mh.folderForFollowUp(jobData, repoContext)
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, outboundSystemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
