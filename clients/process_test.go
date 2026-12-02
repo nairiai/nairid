@@ -432,6 +432,85 @@ func TestBuildAgentCommandWithContext_ManagedToolCommitsAsDaemonOverRepoConfig(t
 	}
 }
 
+func setOwnGitConfigEnv(t *testing.T, vars map[string]string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	for _, name := range []string{"COUNT", "KEY_0", "VALUE_0", "KEY_1", "VALUE_1"} {
+		t.Setenv("GIT_CONFIG_"+name, "")
+		_ = os.Unsetenv("GIT_CONFIG_" + name)
+	}
+	for name, value := range vars {
+		t.Setenv(name, value)
+	}
+}
+
+func gitConfigAsTool(t *testing.T, key string) string {
+	t.Helper()
+	cmd := BuildAgentCommandWithContext(context.Background(), "git", "config", "--get", key)
+	run := exec.Command("bash", "-c", cmd.Args[len(cmd.Args)-1])
+	run.Dir = t.TempDir()
+	out, err := run.CombinedOutput()
+	if err != nil {
+		t.Fatalf("the tool's git config --get %s failed: %v: %s", key, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func TestBuildAgentCommandWithContext_ManagedToolKeepsItsOwnGitConfigEntries(t *testing.T) {
+	setOwnGitConfigEnv(t, map[string]string{
+		"GIT_CONFIG_COUNT":   "2",
+		"GIT_CONFIG_KEY_0":   "user.name",
+		"GIT_CONFIG_VALUE_0": "Someone Else",
+		"GIT_CONFIG_KEY_1":   "alias.hi",
+		"GIT_CONFIG_VALUE_1": "status",
+	})
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	setRepoMode(t, true)
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	env := runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))
+	count, ownKey, nairidKey := env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_KEY_2"]
+	if count != "5" || ownKey != "alias.hi" || nairidKey != "safe.directory" {
+		t.Errorf("want the 2 own entries, then nairid's 3; got count %q, key 1 %q, key 2 %q", count, ownKey, nairidKey)
+	}
+	for key, want := range map[string]string{"alias.hi": "status", "user.name": "nairi-ai", "safe.directory": "*"} {
+		if got := gitConfigAsTool(t, key); got != want {
+			t.Errorf("%s = %q, want %q", key, got, want)
+		}
+	}
+}
+
+func TestBuildAgentCommandWithContext_ManagedToolReplacesABrokenGitConfigSet(t *testing.T) {
+	for name, vars := range map[string]map[string]string{
+		"a count that is not a number": {
+			"GIT_CONFIG_COUNT": "two", "GIT_CONFIG_KEY_0": "alias.hi", "GIT_CONFIG_VALUE_0": "status",
+		},
+		"a count with a missing entry": {
+			"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "alias.hi", "GIT_CONFIG_VALUE_0": "status",
+		},
+		"a key with no value": {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.hi"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setOwnGitConfigEnv(t, vars)
+			if out, err := exec.Command("git", "config", "--list").CombinedOutput(); err == nil {
+				t.Fatalf("git should reject this set on its own, got: %s", out)
+			}
+			t.Setenv("AGENT_EXEC_USER", "agentrunner")
+			setRepoMode(t, true)
+			stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+			env := runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))
+			if count, key := env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"]; count != "3" || key != "safe.directory" {
+				t.Errorf("want nairid's 3 entries only; got count %q, key 0 %q", count, key)
+			}
+			if got := gitConfigAsTool(t, "user.name"); got != "nairi-ai" {
+				t.Errorf("user.name = %q, want nairi-ai", got)
+			}
+		})
+	}
+}
+
 func TestBuildAgentCommandWithContext_DisablesClaudeAIConnectors_SelfHosted(t *testing.T) {
 	original := os.Getenv("AGENT_EXEC_USER")
 	defer func() { _ = os.Setenv("AGENT_EXEC_USER", original) }()

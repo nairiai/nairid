@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -48,13 +49,13 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 
 // managedGitEnv: sudo can give git a fresh tty, so prompts are off or a bad token would hang the turn.
 func managedGitEnv() []string {
-	return append([]string{"GIT_TERMINAL_PROMPT=0"}, managedGitConfigEnv()...)
+	return append([]string{"GIT_TERMINAL_PROMPT=0"}, managedGitConfigEnv(0)...)
 }
 
 // managedGitConfigEnv passes config at command scope, which beats the repo's own config: git reads
 // safe.directory only from protected config, and the repo is still owned by nairid's user. Commits
-// keep nairid's identity.
-func managedGitConfigEnv() []string {
+// keep nairid's identity. The entries start at index first, after the ones the env already holds.
+func managedGitConfigEnv(first int) []string {
 	pairs := [][2]string{{"safe.directory", "*"}}
 	name, email := daemonGitIdentity()
 	if name != "" {
@@ -63,11 +64,36 @@ func managedGitConfigEnv() []string {
 	if email != "" {
 		pairs = append(pairs, [2]string{"user.email", email})
 	}
-	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(pairs))}
+	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", first+len(pairs))}
 	for i, pair := range pairs {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, pair[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, pair[1]))
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", first+i, pair[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", first+i, pair[1]),
+		)
 	}
 	return env
+}
+
+// completeGitConfigCount is the GIT_CONFIG_COUNT that env holds when every entry it counts is there.
+// Otherwise it is 0, so nairid's entries replace a set that git would reject on every command.
+func completeGitConfigCount(env []string) int {
+	vars := make(map[string]string, len(env))
+	for _, entry := range env {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			vars[name] = value
+		}
+	}
+	count, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
+	if err != nil || count < 0 {
+		return 0
+	}
+	for i := range count {
+		_, hasValue := vars[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)]
+		if vars[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)] == "" || !hasValue {
+			return 0
+		}
+	}
+	return count
 }
 
 // daemonGitIdentity reads nairid's own global identity. It runs from / so no repo config is
