@@ -139,6 +139,7 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 
 	// Managed mode: run as specified user via sudo
 	filteredEnv = UpdateHomeForUser(filteredEnv, execUser)
+	filteredEnv = append(filteredEnv, managedGitConfigEnv()...)
 
 	shellCmd := buildShellCommand(name, args)
 	envArgs := make([]string, 0, len(filteredEnv)+2)

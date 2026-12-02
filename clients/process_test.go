@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -286,6 +287,114 @@ func TestBuildAgentCommandWithContext_Managed(t *testing.T) {
 	// cmd.Env should NOT be set in managed mode (env passed via 'env' command inside bash)
 	if cmd.Env != nil {
 		t.Error("cmd.Env should be nil in managed mode (env passed via 'env' command inside bash)")
+	}
+}
+
+func TestBuildAgentCommandWithContext_ManagedToolGetsDaemonGitConfig(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	t.Setenv("NAIRI_API_KEY", "fake-key")
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	toolEnv := runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))
+	daemonEnv := runRepoCommandScript(t, newRepoCommand("env"))
+	want := map[string]string{
+		"GIT_CONFIG_COUNT":   "3",
+		"GIT_CONFIG_KEY_0":   "safe.directory",
+		"GIT_CONFIG_VALUE_0": "*",
+		"GIT_CONFIG_KEY_1":   "user.name",
+		"GIT_CONFIG_VALUE_1": "nairi-ai",
+		"GIT_CONFIG_KEY_2":   "user.email",
+		"GIT_CONFIG_VALUE_2": "agent@nairi.ai",
+	}
+	for key, value := range want {
+		if toolEnv[key] != value {
+			t.Errorf("tool: %s = %q, want %q", key, toolEnv[key], value)
+		}
+		if daemonEnv[key] != toolEnv[key] {
+			t.Errorf("%s differs between the tool's git and nairid's own git", key)
+		}
+	}
+	if _, ok := toolEnv["NAIRI_API_KEY"]; ok {
+		t.Error("NAIRI_API_KEY must not reach the tool")
+	}
+}
+
+func TestBuildAgentCommandWithContext_EveryManagedToolGetsGitConfig(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+		script := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi").Args[5]
+		for _, entry := range []string{"'GIT_CONFIG_COUNT=3'", "'GIT_CONFIG_KEY_0=safe.directory'", "'GIT_CONFIG_VALUE_1=nairi-ai'", "'GIT_CONFIG_VALUE_2=agent@nairi.ai'"} {
+			if !strings.Contains(script, entry) {
+				t.Errorf("%s: script lacks %s", name, entry)
+			}
+		}
+	}
+}
+
+func TestBuildAgentCommandWithContext_ManagedWithoutDaemonIdentityPassesSafeDirectoryOnly(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	stubGitIdentity(t, "", "")
+
+	env := runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))
+	if env["GIT_CONFIG_COUNT"] != "1" || env["GIT_CONFIG_KEY_0"] != "safe.directory" || env["GIT_CONFIG_VALUE_0"] != "*" {
+		t.Errorf("want only safe.directory=*, got count %q, key %q", env["GIT_CONFIG_COUNT"], env["GIT_CONFIG_KEY_0"])
+	}
+	if _, ok := env["GIT_CONFIG_KEY_1"]; ok {
+		t.Error("no identity should be passed when nairid has none")
+	}
+}
+
+func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "")
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	for _, name := range []string{"codex", "cursor-agent", "opencode"} {
+		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
+		if !slices.Equal(cmd.Env, InjectProxyEnv(FilterEnvForAgent(os.Environ()))) {
+			t.Errorf("%s: a self-hosted tool's env should be the daemon's filtered env, unchanged", name)
+		}
+	}
+}
+
+// The tool's git, as the agent user, meets a repo owned by nairid's user and a repo config the agent may have set.
+func TestBuildAgentCommandWithContext_ManagedToolCommitsAsDaemonOverRepoConfig(t *testing.T) {
+	repo := t.TempDir()
+	isolated := append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "Someone Else"},
+		{"config", "user.email", "someone@example.invalid"},
+	} {
+		setup := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		setup.Env = isolated
+		if out, err := setup.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+
+	if out, err := exec.Command("git", "-C", repo, "status").CombinedOutput(); err == nil || !strings.Contains(string(out), "dubious ownership") {
+		t.Fatalf("without the settings git should refuse the repo, got err %v: %s", err, out)
+	}
+
+	runAsTool := func(args ...string) string {
+		cmd := BuildAgentCommandWithContext(context.Background(), "git", append([]string{"-C", repo}, args...)...)
+		out, err := exec.Command("bash", "-c", cmd.Args[len(cmd.Args)-1]).CombinedOutput()
+		if err != nil {
+			t.Fatalf("the tool's git %v failed: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runAsTool("commit", "--allow-empty", "-q", "-m", "agent commit")
+	if author := runAsTool("log", "-1", "--format=%an <%ae>"); author != "nairi-ai <agent@nairi.ai>" {
+		t.Errorf("author = %q, want nairi-ai <agent@nairi.ai>", author)
 	}
 }
 

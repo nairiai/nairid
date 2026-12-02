@@ -46,10 +46,15 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 	return exec.CommandContext(ctx, "sudo", "-n", "-u", execUser, "bash", "-c", script)
 }
 
-// managedGitEnv passes config at command scope: git reads safe.directory only from protected
-// config, and the repo is still owned by nairid's user. Commits keep nairid's identity. sudo can
-// give git a fresh tty, so prompts are off or a bad token would hang the turn.
+// managedGitEnv: sudo can give git a fresh tty, so prompts are off or a bad token would hang the turn.
 func managedGitEnv() []string {
+	return append([]string{"GIT_TERMINAL_PROMPT=0"}, managedGitConfigEnv()...)
+}
+
+// managedGitConfigEnv passes config at command scope, which beats the repo's own config: git reads
+// safe.directory only from protected config, and the repo is still owned by nairid's user. Commits
+// keep nairid's identity.
+func managedGitConfigEnv() []string {
 	pairs := [][2]string{{"safe.directory", "*"}}
 	name, email := daemonGitIdentity()
 	if name != "" {
@@ -58,7 +63,7 @@ func managedGitEnv() []string {
 	if email != "" {
 		pairs = append(pairs, [2]string{"user.email", email})
 	}
-	env := []string{"GIT_TERMINAL_PROMPT=0", fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(pairs))}
+	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(pairs))}
 	for i, pair := range pairs {
 		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, pair[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, pair[1]))
 	}
