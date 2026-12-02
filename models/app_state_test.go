@@ -34,6 +34,8 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		PullRequests:       []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
 		SessionInJobFolder: true,
 		SessionHasRules:    true,
+		UnsavedWork:        true,
+		FolderBranch:       "fix/x",
 	}
 	fields := reflect.ValueOf(want)
 	for i := 0; i < fields.NumField(); i++ {

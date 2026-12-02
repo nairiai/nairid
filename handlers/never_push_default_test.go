@@ -87,9 +87,9 @@ func TestATurnLeftOnTheDefaultBranchMovesItsWorkToANewBranchOfTheJob(t *testing.
 	if current := git(job.WorktreePath, "branch", "--show-current"); current != job.BranchName {
 		t.Errorf("job folder is on %q, want the stored %q", current, job.BranchName)
 	}
-	want := []string{"Agent opened a [pull request](https://github.com/example/app/pull/7)"}
+	want := []string{"Work saved on branch " + job.BranchName + ". No PR is open."}
 	if got := systemMessagesAfter(t, box, payload.ProcessedMessageID); strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Errorf("thread got %q, want only today's %q", got, want)
+		t.Errorf("thread got %q, want only %q", got, want)
 	}
 }
 

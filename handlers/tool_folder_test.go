@@ -147,13 +147,9 @@ func TestEveryToolStartsANewJobInTheJobsFolder(t *testing.T) {
 					t.Errorf("the job saved session_in_job_folder %v, want %v", job.SessionInJobFolder, want != "")
 				}
 				assertFolders(t, "the tool", agent.turnFolders, want)
-				if setup.noRepository {
-					if len(agent.textFolders) != 0 {
-						t.Errorf("nairid asked the session for texts in %q with no repository", agent.textFolders)
-					}
-					return
+				if len(agent.textFolders) != 0 {
+					t.Errorf("nairid asked the session for a commit message or PR texts in %q; the agent writes them now", agent.textFolders)
 				}
-				assertFolders(t, "nairid's question for the commit message and PR texts", agent.textFolders, want)
 			})
 		}
 	}
@@ -187,7 +183,9 @@ func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 					want = ""
 				}
 				assertFolders(t, "the tool", agent.turnFolders, want)
-				assertFolders(t, "nairid's question for the commit message and PR texts", agent.textFolders, want)
+				if len(agent.textFolders) != 0 {
+					t.Errorf("nairid asked the session for a commit message or PR texts in %q; the agent writes them now", agent.textFolders)
+				}
 				if job, _ := handler.appState.GetJobData("j1"); job.SessionInJobFolder {
 					t.Error("the job became one whose session began in the job's folder, want it left as the older version saved it")
 				}
