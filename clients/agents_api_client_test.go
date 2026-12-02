@@ -1,10 +1,13 @@
 package clients
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -197,5 +200,56 @@ func assertProbeRequest(t *testing.T, r *http.Request) {
 		r.Header.Get("Content-Type") != "application/json" || r.Header.Get("Mcp-Session-Id") != "" ||
 		string(body) != `{"jsonrpc":"2.0","id":1,"method":"ping"}` {
 		t.Errorf("unexpected probe %s %s %v %s", r.Method, r.URL.Path, r.Header, body)
+	}
+}
+
+func TestFetchAgentRepos(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/agents/repos" || r.URL.RawQuery != "" ||
+			r.Header.Get("Authorization") != "Bearer sys_test" || r.Header.Get("X-AGENT-ID") != "backend-bot" ||
+			r.Header.Get("Accept") != "application/json" {
+			t.Errorf("unexpected request %s %s %v", r.Method, r.URL, r.Header)
+		}
+		_, _ = w.Write([]byte(`{"repos":[{"repo_url":"github.com/acme/api"},{"repo_url":"github.com/acme/web"}]}` + "\n"))
+	}))
+	defer ts.Close()
+
+	repos, err := NewAgentsApiClient("sys_test", ts.URL, "backend-bot").FetchAgentRepos(context.Background())
+	if err != nil || !reflect.DeepEqual(repos, []string{"github.com/acme/api", "github.com/acme/web"}) {
+		t.Errorf("FetchAgentRepos() = %v, %v", repos, err)
+	}
+}
+
+func TestFetchAgentRepos_AnswersOtherThanTheList(t *testing.T) {
+	tests := []struct {
+		name         string
+		status       int
+		body         string
+		wantNotFound bool
+	}{
+		{name: "the router's 404", status: http.StatusNotFound, body: `{"error":"not found"}`, wantNotFound: true},
+		{name: "a plain 404", status: http.StatusNotFound, body: `404 page not found`, wantNotFound: true},
+		{name: "a 500", status: http.StatusInternalServerError, body: `{"error":"failed to get repos"}`},
+		{name: "a redirect", status: http.StatusTemporaryRedirect, body: `{"error":"moved"}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tt.status == http.StatusTemporaryRedirect {
+					w.Header().Set("Location", "http://localhost:1/api/agents/repos")
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+
+			repos, err := NewAgentsApiClient("sys_test", ts.URL, "backend-bot").FetchAgentRepos(context.Background())
+			if err == nil || repos != nil || errors.Is(err, ErrAgentReposNotFound) != tt.wantNotFound {
+				t.Fatalf("FetchAgentRepos() = %v, %v; want an error, not found %v", repos, err, tt.wantNotFound)
+			}
+			if strings.Contains(err.Error(), tt.body) || strings.Contains(err.Error(), "sys_test") {
+				t.Errorf("the error %q holds the body or the key", err)
+			}
+		})
 	}
 }
