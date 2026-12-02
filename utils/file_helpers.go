@@ -84,6 +84,11 @@ func replaceFileAsTargetUser(filePath string, content []byte, perm os.FileMode) 
 	return nil
 }
 
+// ReplaceRepoFile is replaceFileAsTargetUser for a file in the repo or a job folder.
+func ReplaceRepoFile(filePath string, content []byte, perm os.FileMode) error {
+	return replaceFileAsTargetUser(filePath, content, perm)
+}
+
 // replaceFileScript is replaceFile for sudo: $1 is the path, $2 the octal mode, stdin the content.
 const replaceFileScript = `tmp=$(mktemp "$1.XXXXXX") || exit 1
 if cat > "$tmp" && chmod "$2" "$tmp" && mv -f "$tmp" "$1"; then exit 0; fi

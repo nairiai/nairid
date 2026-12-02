@@ -3,6 +3,7 @@ package clients
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -133,6 +134,26 @@ func readRepoFile(dir, path string) ([]byte, error) {
 		return nil, err
 	}
 	return stdout.Bytes(), nil
+}
+
+// ReadRepoFile is readRepoFile for other packages.
+func ReadRepoFile(dir, path string) ([]byte, error) {
+	return readRepoFile(dir, path)
+}
+
+// MakeRepoDir creates a folder in an agent-writable tree as the agent user, the way readRepoFile reads.
+// A folder that is already there is fine.
+func MakeRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		if err := os.Mkdir(path, 0o777); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return nil
+	}
+	if output, err := newRepoCommand("mkdir", "-p", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
 }
 
 // EnsureWorktreeBaseDir creates the directory job worktrees go in. In managed mode the agent user

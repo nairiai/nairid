@@ -1220,6 +1220,8 @@ func main() {
 			os.Exit(1)
 		}
 
+		cmdRunner.gitUseCase.InstallPushGuard()
+
 		// Cleanup orphaned worktrees first (must happen before branch cleanup)
 		// Worktrees lock branches, so we must remove worktrees before deleting their branches
 		err = cmdRunner.gitUseCase.CleanupOrphanedWorktrees()
