@@ -3,7 +3,9 @@ package utils
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -223,52 +225,151 @@ func FormatAttachmentsText(filePaths []string) string {
 	return builder.String()
 }
 
-// ScanOutboundAttachments lists files in the outbound attachments directory for a given job.
-func ScanOutboundAttachments(jobID string) ([]string, error) {
-	dir, err := env.GetOutboundAttachmentsDir(jobID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to get outbound attachments dir: %w", err)
-	}
+var (
+	errNotRegularFile       = errors.New("not a regular file")
+	errOutboundFolderIsLink = errors.New("the outbound attachments folder is a link or not a folder")
+)
 
-	entries, err := os.ReadDir(dir)
+// ScanOutboundAttachments lists the regular files in the outbound attachments directory for a given job.
+// Links and other special files are skipped.
+func ScanOutboundAttachments(jobID string) ([]string, error) {
+	folder, dir, err := openOutboundFolder(jobID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read outbound attachments dir: %w", err)
+		return nil, err
+	}
+	defer func() { _ = folder.Close() }()
+
+	names, skipped, err := regularFileNames(folder)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range skipped {
+		log.Warn("Skipping outbound attachment %s: only regular files are uploaded", name)
 	}
 
 	var paths []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		paths = append(paths, filepath.Join(dir, entry.Name()))
+	for _, name := range names {
+		paths = append(paths, filepath.Join(dir, name))
 	}
 
 	return paths, nil
 }
 
 // UploadOutboundAttachments scans the outbound attachments directory for a job,
-// uploads each file to the backend, and returns the attachment IDs.
+// uploads each regular file to the backend, and returns the attachment IDs.
 func UploadOutboundAttachments(client *clients.AgentsApiClient, jobID string) ([]string, error) {
-	files, err := ScanOutboundAttachments(jobID)
+	folder, _, err := openOutboundFolder(jobID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scan outbound attachments: %w", err)
+	}
+	defer func() { _ = folder.Close() }()
+
+	names, _, err := regularFileNames(folder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to scan outbound attachments: %w", err)
 	}
 
-	if len(files) == 0 {
-		return nil, nil
-	}
-
 	var attachmentIDs []string
-	for _, filePath := range files {
-		resp, err := client.UploadAttachment(filePath)
+	for _, name := range names {
+		resp, err := uploadRegularFile(client, folder, name)
 		if err != nil {
-			log.Warn("\u26a0\ufe0f Failed to upload outbound attachment %s: %v", filePath, err)
+			log.Warn("\u26a0\ufe0f Failed to upload outbound attachment %s: %v", name, err)
 			continue
 		}
 		attachmentIDs = append(attachmentIDs, resp.AttachmentID)
 	}
 
 	return attachmentIDs, nil
+}
+
+// openOutboundFolder opens a job's outbound folder only if no part of it below the attachments root is a link,
+// and only if the folder it opened is the one it checked.
+func openOutboundFolder(jobID string) (*os.Root, string, error) {
+	dir, err := env.GetOutboundAttachmentsDir(jobID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get outbound attachments dir: %w", err)
+	}
+	configDir, err := env.GetConfigDir()
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get config directory: %w", err)
+	}
+
+	path := filepath.Join(configDir, "attachments")
+	rel, err := filepath.Rel(path, dir)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read outbound attachments dir: %w", err)
+	}
+	var checked os.FileInfo
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		path = filepath.Join(path, part)
+		if checked, err = os.Lstat(path); err != nil {
+			return nil, "", fmt.Errorf("failed to read outbound attachments dir: %w", err)
+		}
+		if !checked.IsDir() {
+			return nil, "", errOutboundFolderIsLink
+		}
+	}
+
+	folder, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to read outbound attachments dir: %w", err)
+	}
+	if opened, err := folder.Stat("."); err != nil || !os.SameFile(checked, opened) {
+		_ = folder.Close()
+		return nil, "", errOutboundFolderIsLink
+	}
+	return folder, dir, nil
+}
+
+// regularFileNames lists the folder's regular files by name, and skips links and other special files.
+func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
+	entries, err := fs.ReadDir(folder.FS(), ".")
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read outbound attachments dir: %w", err)
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		if info, err := folder.Lstat(entry.Name()); err != nil || !info.Mode().IsRegular() {
+			skipped = append(skipped, entry.Name())
+			continue
+		}
+		names = append(names, entry.Name())
+	}
+	return names, skipped, nil
+}
+
+func uploadRegularFile(client *clients.AgentsApiClient, folder *os.Root, name string) (*clients.UploadAttachmentResponse, error) {
+	checked, err := folder.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if !checked.Mode().IsRegular() {
+		return nil, errNotRegularFile
+	}
+	file, err := openSameRegularFile(folder, name, checked)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	return client.UploadAttachment(name, file)
+}
+
+// openSameRegularFile opens name only if it is still the regular file that was checked, so a link or a special
+// file put in its place since then is not read. The root never follows a link out of the folder.
+func openSameRegularFile(folder *os.Root, name string, checked os.FileInfo) (*os.File, error) {
+	file, err := folder.OpenFile(name, os.O_RDONLY|openWithoutBlocking, 0)
+	if err != nil {
+		return nil, err
+	}
+	opened, err := file.Stat()
+	if err != nil || !opened.Mode().IsRegular() || !os.SameFile(checked, opened) {
+		_ = file.Close()
+		return nil, errNotRegularFile
+	}
+	return file, nil
 }
 
 // ClearOutboundAttachments removes all files from the outbound attachments directory for a job.
