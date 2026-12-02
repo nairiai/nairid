@@ -34,7 +34,6 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 	if [ "$remote_ref" = "refs/heads/$default_branch" ]; then
 		printf 'nairid refused this push: %s is the default branch of this repository.\n' "$default_branch" >&2
 		echo "Push your work to a branch of its own and open a pull request." >&2
-		echo "(This check is nairid's pre-push hook in .git/hooks.)" >&2
 		exit 1
 	fi
 done

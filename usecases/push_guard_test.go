@@ -161,6 +161,12 @@ func TestPushGuard_RefusesTheAgentsPushToTheDefaultBranch(t *testing.T) {
 	} {
 		out, err := agentPush(r.repo, args...)
 		wantRefused(t, refusedMain, out, err)
+		if want := refusedMain + "\nPush your work to a branch of its own and open a pull request.\n"; !strings.Contains(out, want) {
+			t.Errorf("want the refusal %q, got:\n%s", want, out)
+		}
+		if strings.Contains(out, ".git/hooks") {
+			t.Errorf("the refusal points at the hook's file:\n%s", out)
+		}
 	}
 
 	r.git(r.repo, "checkout", "-q", "main")
