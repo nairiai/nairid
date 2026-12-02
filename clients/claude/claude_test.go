@@ -57,6 +57,7 @@ func TestBuildPermissionArgs(t *testing.T) {
 }
 
 func TestBuildPermissionArgs_OutboundDirIsWritableOnlyOutsideBypass(t *testing.T) {
+	stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
 	const dir = "/home/u/.config/eksecd/attachments/job_1"
 	allow := func() []string { return []string{"mcp__github", "mcp__nairi"} }
 	tests := []struct {

@@ -5,12 +5,36 @@ import (
 	"errors"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"nairid/clients"
 	"nairid/core"
 	"nairid/core/log"
 )
+
+// minClaudeForOutboundDir is the first Claude Code that knows --add-dir.
+var minClaudeForOutboundDir = [3]int{1, 0, 18}
+
+var (
+	outboundDirOnce   sync.Once
+	outboundDirCached bool
+
+	// runClaudeVersion is a package var so tests can stub the version probe.
+	runClaudeVersion = clients.CLIVersionProbe("claude")
+)
+
+// claudeTakesOutboundDir reports, once per process, whether the installed Claude Code may be given the job's
+// outbound folder. If its version can't be read, the folder is left out and the command stays as it was before.
+func claudeTakesOutboundDir() bool {
+	outboundDirOnce.Do(func() {
+		outboundDirCached = clients.CLIVersionAtLeast("Claude Code", runClaudeVersion, minClaudeForOutboundDir)
+		if !outboundDirCached {
+			log.Info("Claude Code is older than 1.0.18 or its version is unknown; the job's outbound folder is not passed to it")
+		}
+	})
+	return outboundDirCached
+}
 
 type ClaudeClient struct {
 	permissionMode string
@@ -126,7 +150,7 @@ func (c *ClaudeClient) buildPermissionArgs(options *clients.ClaudeOptions) []str
 		return []string{"--dangerously-skip-permissions"}
 	}
 	args := []string{"--permission-mode", c.permissionMode}
-	if options != nil && options.OutboundDir != "" {
+	if options != nil && options.OutboundDir != "" && claudeTakesOutboundDir() {
 		args = append(args, "--add-dir", options.OutboundDir)
 	}
 	if c.allowedTools == nil {

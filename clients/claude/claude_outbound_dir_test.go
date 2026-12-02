@@ -50,6 +50,7 @@ func todaysClaudeArgv(permissionFlags []string, resume bool) []string {
 }
 
 func TestClaudeSecureModeOpensOnlyTheJobsOutboundDir(t *testing.T) {
+	stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
 	dir := filepath.Join(t.TempDir(), "attachments", "job_1")
 	for _, resume := range []bool{false, true} {
 		t.Run(turnName(resume), func(t *testing.T) {
@@ -81,6 +82,12 @@ func TestClaudeSecureModeOpensOnlyTheJobsOutboundDir(t *testing.T) {
 }
 
 func TestClaudeBypassCommandIgnoresTheOutboundDir(t *testing.T) {
+	probes := stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
+	defer func() {
+		if *probes != 0 {
+			t.Errorf("bypass mode read the Claude Code version %d time(s)", *probes)
+		}
+	}()
 	dir := filepath.Join(t.TempDir(), "attachments", "job_1")
 	for _, resume := range []bool{false, true} {
 		t.Run(turnName(resume), func(t *testing.T) {
