@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"sort"
@@ -58,8 +59,9 @@ type JobData struct {
 	StartPayload json.RawMessage `json:"start_payload,omitempty"`
 	UpdatedAt    time.Time       `json:"updated_at"`
 	StartedAt    time.Time       `json:"started_at,omitzero"`
-	// pull_request_id stays as it was, for older versions that know only that key.
-	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
+	// pull_request_id stays as it was, for older versions that know only that key. This version always
+	// writes the list, also when it is empty, so a missing key means an older version wrote the job.
+	PullRequests []JobPullRequest `json:"pull_requests"`
 }
 
 type JobPullRequest struct {
@@ -77,7 +79,27 @@ func WithPullRequest(pullRequests []JobPullRequest, pullRequestID, url string) [
 	if slices.ContainsFunc(pullRequests, func(known JobPullRequest) bool { return known.Number == number }) {
 		return pullRequests
 	}
-	return append(slices.Clone(pullRequests), JobPullRequest{Number: number, URL: url})
+	return append(slices.Clone(pullRequests), JobPullRequest{Number: number, URL: gitHubURLOfPullRequest(url, number)})
+}
+
+var gitHubPullRequestURL = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/pull/([0-9]+)$`)
+
+// gitHubURLOfPullRequest gives "" for anything but the link to that PR: gh's output can hold more than the link.
+func gitHubURLOfPullRequest(url string, number int) string {
+	match := gitHubPullRequestURL.FindStringSubmatch(url)
+	if match == nil || match[1] != strconv.Itoa(number) {
+		return ""
+	}
+	return url
+}
+
+// storedPullRequests keeps a caller from changing the stored list, and is never nil, so the file
+// says "no PRs" instead of looking like a job an older version wrote.
+func storedPullRequests(pullRequests []JobPullRequest) []JobPullRequest {
+	if pullRequests == nil {
+		return []JobPullRequest{}
+	}
+	return slices.Clone(pullRequests)
 }
 
 // Older versions saved only pull_request_id, and not when the job began.
@@ -199,6 +221,7 @@ func (a *AppState) GetAgentID() string {
 func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
+	data.PullRequests = storedPullRequests(data.PullRequests)
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -382,6 +405,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	done, wasDone := a.doneMessages[data.ProcessedMessageID]
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
+	data.PullRequests = storedPullRequests(data.PullRequests)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
 		a.outbox[reply.ID] = reply
@@ -418,6 +442,7 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	defer a.mutex.Unlock()
 	for jobID, jobData := range jobs {
 		copied := *jobData
+		copied.PullRequests = storedPullRequests(jobData.PullRequests)
 		a.jobs[jobID] = &copied
 	}
 	for msgID, queuedMsg := range queued {

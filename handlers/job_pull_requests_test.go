@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -324,13 +325,17 @@ func (a *editingAgent) Model() string     { return "" }
 func (a *editingAgent) AgentName() string { return "claude" }
 
 // fakeGitHub stands in for the GitHub CLI: the branch has no PR until nairid opens #42.
-func fakeGitHub(t *testing.T) (pullRequestsOpened func() int) {
+func fakeGitHub(t *testing.T, createOutput string) (pullRequestsOpened func() int) {
 	t.Helper()
 	bin := t.TempDir()
 	opened := filepath.Join(bin, "opened")
+	created := filepath.Join(bin, "created")
+	if err := os.WriteFile(created, []byte(createOutput+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	script := "#!/bin/sh\ncase \"$1 $2\" in\n" +
 		"\"pr list\") if [ -f '" + opened + "' ]; then echo '[{\"number\":42}]'; else echo '[]'; fi ;;\n" +
-		"\"pr create\") echo opened >> '" + opened + "'; echo " + openedPRURL + " ;;\n" +
+		"\"pr create\") echo opened >> '" + opened + "'; cat '" + created + "' ;;\n" +
 		"\"pr view\") case \"$*\" in *\"--json url\"*) echo " + openedPRURL + " ;; esac ;;\n" +
 		"esac\n"
 	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
@@ -363,7 +368,7 @@ func TestThePRNairidOpensGoesIntoTheJobsList(t *testing.T) {
 				git(repo, "commit", "-q", "--allow-empty", "-m", "base")
 				git(repo, "remote", "add", "origin", remote)
 				git(repo, "push", "-q", "-u", "origin", "main")
-				pullRequestsOpened := fakeGitHub(t)
+				pullRequestsOpened := fakeGitHub(t, openedPRURL)
 
 				t.Setenv("HOME", t.TempDir())
 				t.Setenv("AGENT_EXEC_USER", "")
@@ -381,7 +386,7 @@ func TestThePRNairidOpensGoesIntoTheJobsList(t *testing.T) {
 						wantID = "42"
 					}
 					job, _ := handler.appState.GetJobData("j1")
-					if !reflect.DeepEqual(job.PullRequests, want) || job.PullRequestID != wantID {
+					if !slices.Equal(job.PullRequests, want) || job.PullRequestID != wantID {
 						t.Errorf("after turn %d the job has PRs %+v and pull_request_id %q, want %+v and %q",
 							turn, job.PullRequests, job.PullRequestID, want, wantID)
 					}
@@ -402,5 +407,37 @@ func TestThePRNairidOpensGoesIntoTheJobsList(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGhOutputThatIsNotJustTheLinkKeepsThePRWithoutAURL(t *testing.T) {
+	git := gitWithoutUserConfig(t)
+	remote, repo := t.TempDir(), t.TempDir()
+	git(remote, "init", "-q", "--bare", "-b", "main")
+	git(repo, "init", "-q", "-b", "main")
+	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
+	git(repo, "remote", "add", "origin", remote)
+	git(repo, "push", "-q", "-u", "origin", "main")
+	ghOutput := "Warning: 1 uncommitted change\n" + openedPRURL
+	fakeGitHub(t, ghOutput)
+
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("AGENT_EXEC_USER", "")
+	t.Setenv("MAX_CONCURRENCY", "1")
+	gitClient := clients.NewGitClient()
+	gitClient.SetRepoPathProvider(func() string { return repo })
+	handler, box := handlerWithOutbox(t, &editingAgent{repo: repo}, gitClient)
+	handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: repo})
+
+	if err := handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1")); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	job, _ := handler.appState.GetJobData("j1")
+	if want := []models.JobPullRequest{{Number: 42}}; !slices.Equal(job.PullRequests, want) || job.PullRequestID != "42" {
+		t.Errorf("the job has PRs %+v and pull_request_id %q, want %+v and \"42\"", job.PullRequests, job.PullRequestID, want)
+	}
+	if want := "Agent opened a [pull request](" + ghOutput + ")"; !slices.Contains(systemMessagesAfter(t, box, "cmsg_1"), want) {
+		t.Errorf("the thread should get the same text as before, %q", want)
 	}
 }
