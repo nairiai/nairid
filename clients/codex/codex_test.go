@@ -31,7 +31,7 @@ func TestBuildBaseArgs_Effort(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := c.buildBaseArgs(tt.options)
+			got := c.buildBaseArgs(t.Context(), tt.options)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
@@ -43,7 +43,7 @@ func TestBuildBaseArgs_DisablesPersonalToolSourcesInEveryMode(t *testing.T) {
 	want := []string{"-C", "/work", "-c", "features.apps=false", "-c", "features.plugins=false", "--search", "exec"}
 	for _, mode := range []string{"bypassPermissions", "default"} {
 		t.Run(mode, func(t *testing.T) {
-			got := NewCodexClient(mode, "/work").buildBaseArgs(&clients.CodexOptions{Sandbox: "read-only"})
+			got := NewCodexClient(mode, "/work").buildBaseArgs(t.Context(), &clients.CodexOptions{Sandbox: "read-only"})
 			if !reflect.DeepEqual(got[:len(want)], want) {
 				t.Fatalf("got %v, want prefix %v", got, want)
 			}

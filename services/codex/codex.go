@@ -113,6 +113,7 @@ func (c *CodexService) deriveCodexOptions(options *clients.CodexOptions) *client
 				WebSearch:      finalOptions.WebSearch,
 				Effort:         finalOptions.Effort,
 				SessionTimeout: finalOptions.SessionTimeout,
+				OutboundDir:    finalOptions.OutboundDir,
 			}
 		}
 	}
@@ -359,6 +360,7 @@ func (c *CodexService) StartNewConversationWithProgress(
 	ctx context.Context,
 	prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	finalPrompt := prompt
@@ -368,7 +370,7 @@ func (c *CodexService) StartNewConversationWithProgress(
 			"# USER MESSAGE\n" +
 			prompt
 	}
-	return c.StartNewConversationWithOptions(ctx, finalPrompt, codexOptionsFor(effort, sessionTimeout), emitter)
+	return c.StartNewConversationWithOptions(ctx, finalPrompt, codexOptionsFor(effort, sessionTimeout, outboundDir), emitter)
 }
 
 // ContinueConversationWithProgress continues a conversation with progress streaming.
@@ -376,17 +378,18 @@ func (c *CodexService) ContinueConversationWithProgress(
 	ctx context.Context,
 	sessionID, prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	// Codex: system prompt persists from turn 1, workDir not supported on continue
-	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, codexOptionsFor(effort, sessionTimeout), emitter)
+	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, codexOptionsFor(effort, sessionTimeout, outboundDir), emitter)
 }
 
-func codexOptionsFor(effort string, sessionTimeout time.Duration) *clients.CodexOptions {
-	if effort == "" && sessionTimeout == 0 {
+func codexOptionsFor(effort string, sessionTimeout time.Duration, outboundDir string) *clients.CodexOptions {
+	if effort == "" && sessionTimeout == 0 && outboundDir == "" {
 		return nil
 	}
-	return &clients.CodexOptions{Effort: effort, SessionTimeout: sessionTimeout}
+	return &clients.CodexOptions{Effort: effort, SessionTimeout: sessionTimeout, OutboundDir: outboundDir}
 }
 
 func (c *CodexService) Model() string {

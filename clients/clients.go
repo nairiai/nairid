@@ -17,6 +17,7 @@ type ClaudeOptions struct {
 	WorkDir         string        // Working directory for the Claude session (e.g., a git worktree path)
 	Effort          string        // --effort level (low/medium/high/xhigh/max); empty omits the flag
 	SessionTimeout  time.Duration // Kill the run after this long; 0 uses SessionTimeout()
+	OutboundDir     string        // The job's folder for files sent to the user; --add-dir outside bypass mode
 }
 
 // CursorOptions contains optional parameters for Cursor CLI interactions
@@ -33,6 +34,7 @@ type CodexOptions struct {
 	WebSearch      bool          // Enable --search flag
 	Effort         string        // model_reasoning_effort (low/medium/high/xhigh/max/ultra); empty omits the override
 	SessionTimeout time.Duration // Kill the run after this long; 0 uses SessionTimeout()
+	OutboundDir    string        // The job's folder for files sent to the user; --add-dir outside bypass mode
 }
 
 // ClaudeClient defines the interface for Claude CLI interactions

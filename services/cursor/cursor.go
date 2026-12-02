@@ -323,6 +323,7 @@ func (c *CursorService) StartNewConversationWithProgress(
 	ctx context.Context,
 	prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return c.StartNewConversationWithOptions(ctx, prompt, &clients.CursorOptions{
@@ -337,6 +338,7 @@ func (c *CursorService) ContinueConversationWithProgress(
 	ctx context.Context,
 	sessionID, prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, &clients.CursorOptions{SessionTimeout: sessionTimeout})

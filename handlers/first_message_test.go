@@ -59,7 +59,7 @@ func (a *recordingAgent) runHook(ctx context.Context, workDir string) error {
 }
 
 func (a *recordingAgent) StartNewConversationWithProgress(
-	ctx context.Context, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -75,7 +75,7 @@ func (a *recordingAgent) StartNewConversationWithProgress(
 }
 
 func (a *recordingAgent) ContinueConversationWithProgress(
-	ctx context.Context, sessionID, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, sessionID, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
