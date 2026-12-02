@@ -2,16 +2,13 @@ package handlers
 
 import (
 	"context"
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"nairid/clients"
-	"nairid/core"
 	"nairid/models"
 	"nairid/services"
 )
@@ -111,7 +108,7 @@ func TestAStopSaveOfAJobStoredOnTheDefaultBranchStoresTheNewBranch(t *testing.T)
 		t.Fatal(err)
 	}
 
-	handler.saveTimedOutWork(job, &core.ErrSessionTimeout{Timeout: time.Hour, SessionID: "session-1", Err: errors.New("signal: killed")})
+	handler.saveUnfinishedWork(job)
 
 	if got := remoteBranch(remote, "main"); got != mainBefore {
 		t.Fatalf("remote main moved from %.7s to %.7s", mainBefore, got)

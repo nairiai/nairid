@@ -968,6 +968,11 @@ func (g *GitUseCase) CleanupStaleBranches() error {
 			continue
 		}
 
+		if g.gitClient.BranchHasCommitsNotOnOrigin(branch) {
+			log.Info("⚠️ Keeping branch %s: it has commits that are not on GitHub", branch)
+			continue
+		}
+
 		// This branch is stale - mark for deletion
 		branchesToDelete = append(branchesToDelete, branch)
 	}
@@ -1201,7 +1206,9 @@ func (g *GitUseCase) AbandonJobAndCleanup(jobID, branchName string) error {
 		return fmt.Errorf("failed to check if branch exists: %w", err)
 	}
 
-	if branchExists {
+	if branchExists && g.gitClient.BranchHasCommitsNotOnOrigin(branchName) {
+		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+	} else if branchExists {
 		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
 			log.Error("❌ Failed to delete local branch %s: %v", branchName, err)
 			return fmt.Errorf("failed to delete local branch: %w", err)
@@ -1513,50 +1520,14 @@ func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName st
 
 const stoppedWorkCommitMessage = "WIP: turn stopped"
 
-// CommitStoppedWork keeps what a stopped turn left behind as a WIP commit on the job's branch and
-// pushes it, so the work survives the idle-job cleanup. No commit message is asked of Claude and no
-// PR is opened: the user asked for the work to stop. It returns the branch the job is on afterwards.
+// CommitStoppedWork is SaveJobWork with the commit message of a turn that was cut short. It returns
+// the branch the job is on afterwards.
 func (g *GitUseCase) CommitStoppedWork(worktreePath, branchName string) (string, error) {
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		return branchName, nil
+	saved, err := g.SaveJobWork(worktreePath, branchName, stoppedWorkCommitMessage, nil)
+	if saved.Branch == "" {
+		return branchName, err
 	}
-	dir := worktreePath
-	if dir == "" {
-		dir = repoContext.RepoPath
-	}
-	hasChanges, err := g.gitClient.HasUncommittedChangesInWorktree(dir)
-	if err != nil {
-		return branchName, fmt.Errorf("failed to check for uncommitted changes: %w", err)
-	}
-	if !hasChanges {
-		return branchName, nil
-	}
-	currentBranch, err := g.gitClient.GetCurrentBranchInWorktree(dir)
-	if err != nil {
-		return branchName, fmt.Errorf("failed to get current branch: %w", err)
-	}
-	if currentBranch != branchName {
-		return branchName, fmt.Errorf(
-			"the turn left %q checked out instead of the job's branch %q, so nothing was committed",
-			currentBranch,
-			branchName,
-		)
-	}
-	branchName, target, err := g.branchToPush(dir, currentBranch, branchName)
-	if err != nil {
-		return currentBranch, err
-	}
-	if err := g.gitClient.AddAllInWorktree(dir); err != nil {
-		return branchName, fmt.Errorf("failed to stage the stopped work: %w", err)
-	}
-	if err := g.gitClient.CommitInWorktree(dir, stoppedWorkCommitMessage); err != nil {
-		return branchName, fmt.Errorf("failed to commit the stopped work: %w", err)
-	}
-	if err := g.gitClient.PushBranchFromWorktree(dir, branchName, branchName, target); err != nil {
-		return branchName, fmt.Errorf("failed to push the stopped work: %w", err)
-	}
-	return branchName, nil
+	return saved.Branch, err
 }
 
 // MoveWorkToPushableBranch runs at the end of a turn, before its work is committed. When nairid may
@@ -1636,7 +1607,9 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 		// Continue anyway - branch cleanup is best effort
 	}
 
-	if branchExists {
+	if branchExists && g.gitClient.BranchHasCommitsNotOnOrigin(branchName) {
+		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+	} else if branchExists {
 		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
 			log.Warn("⚠️ Failed to delete local branch %s: %v", branchName, err)
 			// Continue anyway - branch cleanup is best effort

@@ -68,6 +68,11 @@ type JobData struct {
 	// Whether the job's Claude Code session began with Nairi's rules in its system prompt. Claude Code keeps
 	// the system prompt of a session's first turn, so a session begun without them gets them in front of each message.
 	SessionHasRules bool `json:"session_has_rules,omitempty"`
+	// Whether the job's last turn ended with work that is not on GitHub yet. Work found in a folder before
+	// a turn is this job's to save only then. An older version pushed at the end of every turn.
+	UnsavedWork bool `json:"unsaved_work,omitempty"`
+	// The branch the job's folder was on when its last turn ended, "" for no branch.
+	FolderBranch string `json:"folder_branch,omitempty"`
 }
 
 type JobPullRequest struct {
@@ -268,6 +273,25 @@ func (a *AppState) SetJobBranchName(jobID, branchName string) (bool, error) {
 		return false, nil
 	}
 	data.BranchName = branchName
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
+// ChangeJob changes an existing job under the lock, for callers whose copy of the job may be older
+// than what is stored. Returns false if the job no longer exists.
+func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	change(data)
+	data.PullRequests = storedPullRequests(data.PullRequests)
 
 	if err := a.persistStateLocked(); err != nil {
 		return true, fmt.Errorf("failed to persist state: %w", err)

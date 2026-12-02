@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -271,8 +270,11 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if mh.gitUseCase.ShouldUseWorktrees() {
 		log.Info("🌳 Using worktree mode for concurrent job processing")
 		branchName, worktreePath, err = mh.gitUseCase.PrepareForNewConversationWithWorktree(payload.JobID, payload.Message)
-	} else {
+	} else if err = mh.keepWorkInSharedClone(payload.JobID); err == nil {
 		branchName, err = mh.gitUseCase.PrepareForNewConversation(payload.Message)
+		if err == nil {
+			mh.bringBackJobWork(models.JobData{JobID: payload.JobID, Mode: payload.Mode}, payload.ProcessedMessageID)
+		}
 	}
 
 	if err != nil {
@@ -338,6 +340,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
+		FolderBranch:       branchName,
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -424,6 +428,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SessionHasRules = sessionHasRules
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
+		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
+		stoppedJob.FolderBranch = branchName
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 
@@ -455,6 +461,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			UpdatedAt:          time.Now(),
 			StartedAt:          startedAt,
 			PullRequests:       pullRequests,
+			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
+			FolderBranch:       branchName,
 		}
 		if failedJob.ClaudeSessionID == "" {
 			failedJob.StartPayload = startPayload
@@ -464,45 +472,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		} else {
 			log.Info("💾 Marked job %s as failed due to Claude session error", payload.JobID)
 		}
-		mh.saveTimedOutWork(failedJob, err)
+		mh.saveUnfinishedWork(failedJob)
 
 		return fmt.Errorf("error starting %s session: %w", mh.claudeService.AgentName(), err)
-	}
-
-	// Auto-commit changes if needed (skip in ask mode)
-	var commitResult *usecases.AutoCommitResult
-	released := func() bool { return mh.turns.isReleased(payload.JobID) }
-	if payload.Mode != models.AgentModeAsk {
-		jobBranch, err := mh.moveWorkToPushableBranch(payload.JobID, branchName, worktreePath)
-		if err == nil && worktreePath != "" {
-			// Use worktree-aware auto-commit
-			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, worktreePath, jobBranch, released)
-		} else if err == nil {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, toolFolder, jobBranch, released)
-		}
-		if errors.Is(err, usecases.ErrJobReleased) {
-			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)
-			return &core.ErrTurnStopped{}
-		}
-		if err != nil {
-			log.Info("❌ Auto-commit failed: %v", err)
-			return fmt.Errorf("auto-commit failed: %w", err)
-		}
-	} else {
-		log.Info("📋 Skipping auto-commit in ask mode")
-	}
-
-	// Update JobData with conversation info (use commitResult.BranchName if available, otherwise branchName)
-	finalBranchName := branchName
-	if commitResult != nil && commitResult.BranchName != "" {
-		finalBranchName = commitResult.BranchName
-	}
-
-	// Extract PR ID from commit result if available
-	prID := ""
-	if commitResult != nil && commitResult.PullRequestID != "" {
-		prID = commitResult.PullRequestID
-		pullRequests = models.WithPullRequest(pullRequests, commitResult.PullRequestID, commitResult.PullRequestLink)
 	}
 
 	// Upload outbound attachments if the agent produced any files
@@ -541,12 +513,11 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 	completedJob := models.JobData{
 		JobID:              payload.JobID,
-		BranchName:         finalBranchName,
+		BranchName:         branchName,
 		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
 		ClaudeSessionID:    claudeResult.SessionID,
-		PullRequestID:      prID,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusCompleted,
@@ -557,6 +528,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
+		FolderBranch:       branchName,
 	}
 	if claudeResult.SessionID == "" {
 		completedJob.StartPayload = startPayload
@@ -573,30 +546,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// Add delay to ensure git activity message comes after assistant message
 	time.Sleep(200 * time.Millisecond)
-
-	// Send system message after assistant message for git activity
-	if err := mh.sendGitActivitySystemMessage(commitResult, payload.ProcessedMessageID, payload.JobID); err != nil {
-		log.Info("❌ Failed to send git activity system message: %v", err)
-		return fmt.Errorf("failed to send git activity system message: %w", err)
-	}
-
-	// Validate and restore PR description footer if needed.
-	// Pass branch name from commitResult to skip redundant HasExistingPR API calls.
-	knownBranch := ""
-	if commitResult != nil && commitResult.PullRequestID != "" {
-		knownBranch = commitResult.BranchName
-	}
-	if worktreePath != "" {
-		if err := mh.gitUseCase.ValidateAndRestorePRDescriptionFooterInWorktree(payload.MessageLink, worktreePath, knownBranch); err != nil {
-			log.Info("❌ Failed to validate PR description footer in worktree: %v", err)
-			return fmt.Errorf("failed to validate PR description footer in worktree: %w", err)
-		}
-	} else {
-		if err := mh.gitUseCase.ValidateAndRestorePRDescriptionFooter(payload.MessageLink, knownBranch); err != nil {
-			log.Info("❌ Failed to validate PR description footer: %v", err)
-			return fmt.Errorf("failed to validate PR description footer: %w", err)
-		}
-	}
+	mh.saveWorkAndLookUpPR(completedJob, payload.ProcessedMessageID, usecases.SavedWorkCommitMessage)
 
 	log.Info("📋 Completed successfully - handled start conversation message")
 	return nil
@@ -667,7 +617,18 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
 		// Handle worktree mode vs regular branch mode
+		folderIsSafe := true
 		if jobData.WorktreePath != "" {
+			folderIsSafe = mh.keepWorkInJobFolder(*jobData, payload.ProcessedMessageID)
+		} else if err := mh.keepWorkInSharedClone(payload.JobID); err != nil {
+			return fmt.Errorf("failed to keep the work in the repository: %w", err)
+		}
+		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
+			jobData = job
+		}
+		if !folderIsSafe {
+			log.Warn("⚠️ The folder of job %s holds work that could not be saved; it stays as it is for this turn", payload.JobID)
+		} else if jobData.WorktreePath != "" {
 			// Worktree mode: prepare the existing worktree for continuing the job
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
 			if err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName); err != nil {
@@ -745,6 +706,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			return fmt.Errorf("failed to pull latest changes: %w", err)
 		}
 		log.Info("✅ Pulled latest changes from remote")
+		if repoContext.IsRepoMode {
+			mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
+		}
 	}
 
 	// Refresh environment variables before continuing conversation
@@ -778,6 +742,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
+		FolderBranch:       jobData.BranchName,
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -851,6 +817,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		stoppedJob.LastMessage = payload.Message
 		stoppedJob.ProcessedMessageID = payload.ProcessedMessageID
 		stoppedJob.MessageLink = payload.MessageLink
+		stoppedJob.UnsavedWork = workMayBeUnsaved(jobData.Mode, repoContext)
+		stoppedJob.FolderBranch = jobData.BranchName
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 	if err != nil {
@@ -876,52 +844,17 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			UpdatedAt:          time.Now(),
 			StartedAt:          jobData.StartedAt,
 			PullRequests:       jobData.PullRequests,
+			UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
+			FolderBranch:       jobData.BranchName,
 		}
 		if updateErr := mh.appState.UpdateJobData(payload.JobID, failedJob); updateErr != nil {
 			log.Error("❌ Failed to mark job as failed: %v", updateErr)
 		} else {
 			log.Info("💾 Marked job %s as failed due to Claude session error", payload.JobID)
 		}
-		mh.saveTimedOutWork(failedJob, err)
+		mh.saveUnfinishedWork(failedJob)
 
 		return fmt.Errorf("error continuing %s session: %w", mh.claudeService.AgentName(), err)
-	}
-
-	// Auto-commit changes if needed (skip in ask mode)
-	var commitResult *usecases.AutoCommitResult
-	released := func() bool { return mh.turns.isReleased(payload.JobID) }
-	if jobData.Mode != models.AgentModeAsk {
-		jobBranch, err := mh.moveWorkToPushableBranch(payload.JobID, jobData.BranchName, jobData.WorktreePath)
-		if err == nil && jobData.WorktreePath != "" {
-			// Use worktree-aware auto-commit
-			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, jobData.WorktreePath, jobBranch, released)
-		} else if err == nil {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, toolFolder, jobBranch, released)
-		}
-		if errors.Is(err, usecases.ErrJobReleased) {
-			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)
-			return &core.ErrTurnStopped{}
-		}
-		if err != nil {
-			log.Info("❌ Auto-commit failed: %v", err)
-			return fmt.Errorf("auto-commit failed: %w", err)
-		}
-	} else {
-		log.Info("📋 Skipping auto-commit in ask mode")
-	}
-
-	// Update JobData with latest session ID and branch name from commit result
-	finalBranchName := jobData.BranchName
-	if commitResult != nil && commitResult.BranchName != "" {
-		finalBranchName = commitResult.BranchName
-	}
-
-	// Extract PR ID from existing job data or commit result
-	prID := jobData.PullRequestID
-	pullRequests := jobData.PullRequests
-	if commitResult != nil && commitResult.PullRequestID != "" {
-		prID = commitResult.PullRequestID
-		pullRequests = models.WithPullRequest(pullRequests, commitResult.PullRequestID, commitResult.PullRequestLink)
 	}
 
 	// Upload outbound attachments if the agent produced any files
@@ -958,9 +891,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		Type:    models.MessageTypeAssistantMessage,
 		Payload: assistantPayload,
 	}
-	if err := mh.finishTurnWithReply(models.JobData{
+	completedJob := models.JobData{
 		JobID:              payload.JobID,
-		BranchName:         finalBranchName,
+		BranchName:         jobData.BranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
 		SessionInJobFolder: jobData.SessionInJobFolder,
 		SessionHasRules:    jobData.SessionHasRules,
@@ -969,14 +902,17 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		EffortModel:        jobData.EffortModel,
 		SessionTimeoutMs:   sessionTimeoutMs,
 		ClaudeSessionID:    claudeResult.SessionID,
-		PullRequestID:      prID,
+		PullRequestID:      jobData.PullRequestID,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusCompleted,
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
-		PullRequests:       pullRequests,
-	}, assistantMsg); err != nil {
+		PullRequests:       jobData.PullRequests,
+		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
+		FolderBranch:       jobData.BranchName,
+	}
+	if err := mh.finishTurnWithReply(completedJob, assistantMsg); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)
 		return fmt.Errorf("failed to persist final job state: %w", err)
 	}
@@ -988,30 +924,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Add delay to ensure git activity message comes after assistant message
 	time.Sleep(200 * time.Millisecond)
-
-	// Send system message after assistant message for git activity
-	if err := mh.sendGitActivitySystemMessage(commitResult, payload.ProcessedMessageID, payload.JobID); err != nil {
-		log.Info("❌ Failed to send git activity system message: %v", err)
-		return fmt.Errorf("failed to send git activity system message: %w", err)
-	}
-
-	// Validate and restore PR description footer if needed.
-	// Pass branch name from commitResult to skip redundant HasExistingPR API calls.
-	knownBranch := ""
-	if commitResult != nil && commitResult.PullRequestID != "" {
-		knownBranch = commitResult.BranchName
-	}
-	if jobData.WorktreePath != "" {
-		if err := mh.gitUseCase.ValidateAndRestorePRDescriptionFooterInWorktree(payload.MessageLink, jobData.WorktreePath, knownBranch); err != nil {
-			log.Info("❌ Failed to validate PR description footer in worktree: %v", err)
-			return fmt.Errorf("failed to validate PR description footer in worktree: %w", err)
-		}
-	} else {
-		if err := mh.gitUseCase.ValidateAndRestorePRDescriptionFooter(payload.MessageLink, knownBranch); err != nil {
-			log.Info("❌ Failed to validate PR description footer: %v", err)
-			return fmt.Errorf("failed to validate PR description footer: %w", err)
-		}
-	}
+	mh.saveWorkAndLookUpPR(completedJob, payload.ProcessedMessageID, usecases.SavedWorkCommitMessage)
 
 	log.Info("📋 Completed successfully - handled user message")
 	return nil
@@ -1139,6 +1052,7 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 			log.Info("⏳ Job %s changed during its idle check, retrying at the next check", jobID)
 			return nil
 		}
+		mh.saveBeforeJobEnds(*current)
 
 		if err := mh.sendJobCompleteMessage(jobID, reason); err != nil {
 			log.Error("❌ Failed to send job complete message for job %s: %v", jobID, err)
