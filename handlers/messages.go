@@ -282,7 +282,6 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	repoContext := mh.appState.GetRepositoryContext()
 	toolFolder := jobFolder(worktreePath, repoContext)
-	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), payload.Mode)
 
 	// Refresh environment variables before starting conversation
 	if err := mh.envManager.Reload(); err != nil {
@@ -302,12 +301,20 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	startedAt := time.Now()
 	var pullRequests []models.JobPullRequest
-	if earlier, exists := mh.appState.GetJobData(payload.JobID); exists {
+	earlier, _ := mh.appState.GetJobData(payload.JobID)
+	if earlier != nil {
 		if !earlier.StartedAt.IsZero() {
 			startedAt = earlier.StartedAt
 		}
 		pullRequests = earlier.PullRequests
 	}
+	rules := TurnRules(TurnRulesInput{
+		Mode:          payload.Mode,
+		HasRepository: repoContext.IsRepoMode,
+		MessageLink:   payload.MessageLink,
+		OpenPRURL:     openPullRequestURL(earlier),
+	})
+	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
 	// Persist job state with message BEFORE calling Claude
 	// This enables crash recovery and future reprocessing
@@ -390,7 +397,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
-	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, payload.Mode, sessionHasRules)
+	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, sessionHasRules)
 
 	// Start Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -810,7 +817,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		outboundAttachmentsDir = ""
 	}
 	systemPrompt := BuildOutboundAttachmentSystemPrompt(outboundAttachmentsDir)
-	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, jobData.Mode, jobData.SessionHasRules)
+	rules := TurnRules(TurnRulesInput{
+		Mode:          jobData.Mode,
+		HasRepository: repoContext.IsRepoMode,
+		MessageLink:   payload.MessageLink,
+		OpenPRURL:     openPullRequestURL(jobData),
+	})
+	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
