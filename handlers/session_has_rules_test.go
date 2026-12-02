@@ -35,7 +35,8 @@ func savedKey(t *testing.T, statePath, key string) (value string, hasJob bool) {
 
 // The key is written only for a look-only Claude Code job, so every other job's saved row is the same as
 // before the key existed.
-func TestOnlyALookOnlyClaudeCodeJobSavesSessionHasRules(t *testing.T) {
+// Every job has rules now, so every Claude Code session nairid starts, except on Windows, saves the flag.
+func TestEveryClaudeCodeJobNotOnWindowsSavesSessionHasRules(t *testing.T) {
 	for _, platform := range platforms {
 		for _, mode := range append([]models.AgentMode{models.AgentModeAsk}, mayChangeCodeModes...) {
 			for _, setup := range []folderTestSetup{everyJobMode[0], everyJobMode[2]} {
@@ -44,7 +45,7 @@ func TestOnlyALookOnlyClaudeCodeJobSavesSessionHasRules(t *testing.T) {
 						runAsNairidOn(t, platform)
 						handler, _ := handlerInFolderSetup(t, setup, &promptRecordingAgent{name: tool})
 						want := ""
-						if platform == "linux" && tool == "claude" && mode == models.AgentModeAsk {
+						if platform == "linux" && tool == "claude" {
 							want = "true"
 						}
 						var writes atomic.Int32
