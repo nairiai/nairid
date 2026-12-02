@@ -30,6 +30,8 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		SessionTimeoutMs:   7200000,
 		StartPayload:       json.RawMessage(`{"job_id":"j1"}`),
 		UpdatedAt:          time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC),
+		StartedAt:          time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC),
+		PullRequests:       []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
 	}
 	fields := reflect.ValueOf(want)
 	for i := 0; i < fields.NumField(); i++ {

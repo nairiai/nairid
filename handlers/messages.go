@@ -296,6 +296,15 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		return fmt.Errorf("failed to store the first message: %w", err)
 	}
 
+	startedAt := time.Now()
+	var pullRequests []models.JobPullRequest
+	if earlier, exists := mh.appState.GetJobData(payload.JobID); exists {
+		if !earlier.StartedAt.IsZero() {
+			startedAt = earlier.StartedAt
+		}
+		pullRequests = earlier.PullRequests
+	}
+
 	// Persist job state with message BEFORE calling Claude
 	// This enables crash recovery and future reprocessing
 	if err := mh.appState.UpdateJobData(payload.JobID, models.JobData{
@@ -314,6 +323,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		SessionTimeoutMs:   payload.SessionTimeoutMs,
 		StartPayload:       startPayload,
 		UpdatedAt:          time.Now(),
+		StartedAt:          startedAt,
+		PullRequests:       pullRequests,
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -398,6 +409,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
 		stoppedJob.WorktreePath = worktreePath
+		stoppedJob.StartedAt = startedAt
+		stoppedJob.PullRequests = pullRequests
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 
@@ -425,6 +438,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			EffortModel:        payload.ReasoningEffortModel,
 			SessionTimeoutMs:   payload.SessionTimeoutMs,
 			UpdatedAt:          time.Now(),
+			StartedAt:          startedAt,
+			PullRequests:       pullRequests,
 		}
 		if failedJob.ClaudeSessionID == "" {
 			failedJob.StartPayload = startPayload
@@ -472,6 +487,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	prID := ""
 	if commitResult != nil && commitResult.PullRequestID != "" {
 		prID = commitResult.PullRequestID
+		pullRequests = models.WithPullRequest(pullRequests, commitResult.PullRequestID, commitResult.PullRequestLink)
 	}
 
 	// Upload outbound attachments if the agent produced any files
@@ -522,6 +538,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		EffortModel:        payload.ReasoningEffortModel,
 		SessionTimeoutMs:   payload.SessionTimeoutMs,
 		UpdatedAt:          time.Now(),
+		StartedAt:          startedAt,
+		PullRequests:       pullRequests,
 	}
 	if claudeResult.SessionID == "" {
 		completedJob.StartPayload = startPayload
@@ -739,6 +757,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		EffortModel:        jobData.EffortModel,
 		SessionTimeoutMs:   sessionTimeoutMs,
 		UpdatedAt:          time.Now(),
+		StartedAt:          jobData.StartedAt,
+		PullRequests:       jobData.PullRequests,
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -825,6 +845,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			EffortModel:        jobData.EffortModel,
 			SessionTimeoutMs:   sessionTimeoutMs,
 			UpdatedAt:          time.Now(),
+			StartedAt:          jobData.StartedAt,
+			PullRequests:       jobData.PullRequests,
 		}
 		if updateErr := mh.appState.UpdateJobData(payload.JobID, failedJob); updateErr != nil {
 			log.Error("❌ Failed to mark job as failed: %v", updateErr)
@@ -867,8 +889,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Extract PR ID from existing job data or commit result
 	prID := jobData.PullRequestID
+	pullRequests := jobData.PullRequests
 	if commitResult != nil && commitResult.PullRequestID != "" {
 		prID = commitResult.PullRequestID
+		pullRequests = models.WithPullRequest(pullRequests, commitResult.PullRequestID, commitResult.PullRequestLink)
 	}
 
 	// Upload outbound attachments if the agent produced any files
@@ -919,6 +943,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusCompleted,
 		UpdatedAt:          time.Now(),
+		StartedAt:          jobData.StartedAt,
+		PullRequests:       pullRequests,
 	}, assistantMsg); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)
 		return fmt.Errorf("failed to persist final job state: %w", err)

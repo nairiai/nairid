@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +57,44 @@ type JobData struct {
 	// instructions once a session exists, so a restart or a reply before then has to start over from this.
 	StartPayload json.RawMessage `json:"start_payload,omitempty"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	StartedAt    time.Time       `json:"started_at,omitzero"`
+	// pull_request_id stays as it was, for older versions that know only that key.
+	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
+}
+
+type JobPullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url,omitempty"`
+}
+
+// WithPullRequest adds the PR named by a pull_request_id value, unless the list has it already.
+// The values "none" and "" mean that no PR is known, and add nothing.
+func WithPullRequest(pullRequests []JobPullRequest, pullRequestID, url string) []JobPullRequest {
+	number, err := strconv.Atoi(pullRequestID)
+	if err != nil || number <= 0 {
+		return pullRequests
+	}
+	if slices.ContainsFunc(pullRequests, func(known JobPullRequest) bool { return known.Number == number }) {
+		return pullRequests
+	}
+	return append(slices.Clone(pullRequests), JobPullRequest{Number: number, URL: url})
+}
+
+// Older versions saved only pull_request_id, and not when the job began.
+func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
+	if job.PullRequests == nil {
+		job.PullRequests = WithPullRequest(nil, job.PullRequestID, "")
+	}
+	if job.StartedAt.IsZero() {
+		job.StartedAt = loadedAt
+	}
+}
+
+// copyOfJob keeps callers from changing the stored job. StartPayload is only ever replaced whole.
+func copyOfJob(job *JobData) JobData {
+	copied := *job
+	copied.PullRequests = slices.Clone(job.PullRequests)
+	return copied
 }
 
 // QueuedMessage represents a message that has been queued for processing but not yet started
@@ -217,9 +257,7 @@ func (a *AppState) GetJobData(jobID string) (*JobData, bool) {
 	if !exists {
 		return nil, false
 	}
-	// Return a copy to avoid race conditions. Every field is a value except StartPayload,
-	// which is only ever replaced whole, so copying the struct is enough.
-	jobCopy := *data
+	jobCopy := copyOfJob(data)
 	return &jobCopy, true
 }
 
@@ -243,7 +281,7 @@ func (a *AppState) GetAllJobs() map[string]JobData {
 	defer a.mutex.RUnlock()
 	result := make(map[string]JobData)
 	for jobID, data := range a.jobs {
-		result[jobID] = *data
+		result[jobID] = copyOfJob(data)
 	}
 	return result
 }
@@ -615,6 +653,10 @@ func LoadState(statePath string) (*LoadedState, error) {
 	var state PersistedState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
+	}
+	loadedAt := time.Now()
+	for _, job := range state.Jobs {
+		job.addWhatOlderVersionsDidNotSave(loadedAt)
 	}
 
 	return &LoadedState{
