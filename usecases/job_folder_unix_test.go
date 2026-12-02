@@ -151,7 +151,7 @@ func TestOpenCheckedDir_RefusesALinkPutInPlaceBetweenTheCheckAndTheOpen(t *testi
 	if err := os.Rename(jobs, jobs+".real"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(elsewhere, jobs); err != nil {
+	if err := os.Symlink("elsewhere", jobs); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
