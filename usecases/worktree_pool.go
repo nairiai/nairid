@@ -14,6 +14,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core/log"
+	"nairid/utils"
 )
 
 // ErrPoolEmpty is returned when the pool has no available worktrees.
@@ -57,6 +58,7 @@ type WorktreePool struct {
 	initialFillOnce      sync.Once
 	staleRefreshInterval time.Duration // overridable in tests; see defaultStaleRefreshInterval
 	lastStaleRefresh     time.Time     // guarded by mutex; see refreshDue
+	diskUsedPercent      func(path string) (int, error)
 }
 
 // NewWorktreePool creates a new worktree pool.
@@ -74,6 +76,7 @@ func NewWorktreePool(gitClient *clients.GitClient, basePath string, targetSize i
 		initialFillDone:      make(chan struct{}),
 		staleRefreshInterval: defaultStaleRefreshInterval,
 		lastStaleRefresh:     time.Now(),
+		diskUsedPercent:      utils.DiskUsedPercent,
 	}
 }
 
@@ -288,12 +291,30 @@ func (p *WorktreePool) fillToTarget(ctx context.Context) {
 			p.refreshStaleWorktrees(true)
 		}
 
+		if p.diskAlmostFull() {
+			return
+		}
 		if err := p.createPooledWorktree(defaultBranch); err != nil {
 			log.Error("❌ Worktree pool: failed to replenish: %v", err)
 			return // back off on errors
 		}
 		p.markInitialFillDone()
 	}
+}
+
+// diskAlmostFull holds back spare folders, never a job: with the pool empty a job makes its own folder.
+// A disk that cannot be read holds nothing back.
+func (p *WorktreePool) diskAlmostFull() bool {
+	usedPercent, err := p.diskUsedPercent(p.basePath)
+	if err != nil {
+		log.Warn("⚠️ Worktree pool: filling as usual, the disk check failed: %v", err)
+		return false
+	}
+	if usedPercent < utils.DiskAlmostFullPercent {
+		return false
+	}
+	log.Warn("⚠️ Worktree pool: the disk is %d%% full, so no spare folder is made", usedPercent)
+	return true
 }
 
 // fillInterrupted reports whether the fill should stop due to cancellation or shutdown.
