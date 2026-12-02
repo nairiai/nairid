@@ -87,17 +87,33 @@ func TestCLIVersionProbe_ReadsTheVersionFromStdoutOnly(t *testing.T) {
 	}
 }
 
-// A tool that does not answer is stopped with the turn, not only after the probe's own 30 seconds.
-func TestCLIVersionProbe_StopsWithTheTurn(t *testing.T) {
+// A turn stopped before or during the check does not cut it short, so the tool's real version is still read.
+func TestCLIVersionProbe_AStoppedTurnStillReadsTheVersion(t *testing.T) {
+	installFakeCLI(t, "codex", "sleep 0.5\necho 'codex-cli 0.149.0'")
+	stoppedBefore, stop := context.WithCancel(t.Context())
+	stop()
+	stoppedDuring, stopLater := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stopLater()
+
+	for name, ctx := range map[string]context.Context{"before": stoppedBefore, "during": stoppedDuring} {
+		if !CLIVersionAtLeast(ctx, "Codex", CLIVersionProbe("codex"), CodexVersionLine, [3]int{0, 149, 0}) {
+			t.Errorf("a turn stopped %s the check did not read codex-cli 0.149.0", name)
+		}
+	}
+}
+
+// A tool that does not answer is stopped by the check's own timeout.
+func TestCLIVersionProbe_EndsAfterItsOwnTimeout(t *testing.T) {
 	installFakeCLI(t, "codex", "exec sleep 60")
-	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-	defer cancel()
+	saved := cliVersionTimeout
+	cliVersionTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { cliVersionTimeout = saved })
 
 	start := time.Now()
-	if CLIVersionAtLeast(ctx, "Codex", CLIVersionProbe("codex"), CodexVersionLine, [3]int{0, 149, 0}) {
+	if CLIVersionAtLeast(t.Context(), "Codex", CLIVersionProbe("codex"), CodexVersionLine, [3]int{0, 149, 0}) {
 		t.Error("a tool that never answered counts as new enough")
 	}
 	if took := time.Since(start); took > 10*time.Second {
-		t.Errorf("the probe took %s after the turn stopped", took)
+		t.Errorf("the check took %s with a timeout of %s", took, cliVersionTimeout)
 	}
 }

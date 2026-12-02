@@ -3,9 +3,13 @@ package codex
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"nairid/clients"
 )
@@ -80,5 +84,34 @@ func TestCodexVersionIsReadOnceAndOnlyWhenAFolderIsPassedOutsideBypass(t *testin
 	}
 	if *probes != 1 {
 		t.Errorf("the version was read %d times, want once", *probes)
+	}
+}
+
+// A turn stopped during the first version check does not leave the version unknown: the next turn gets the folder.
+func TestCodexTurnStoppedDuringTheFirstVersionCheckLeavesTheNextTurnTheFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in codex is a shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!/bin/sh\nsleep 0.5\necho 'codex-cli 0.149.0'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AGENT_EXEC_USER", "")
+	saved := runCodexVersion
+	runCodexVersion = clients.CLIVersionProbe("codex")
+	outboundDirOnce = sync.Once{}
+	t.Cleanup(func() {
+		runCodexVersion = saved
+		outboundDirOnce = sync.Once{}
+	})
+
+	client := NewCodexClient("acceptEdits", "/work")
+	options := &clients.CodexOptions{OutboundDir: "/config/attachments/job_1"}
+	stopped, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	client.buildBaseArgs(stopped, options)
+	if next := client.buildBaseArgs(t.Context(), options); !slices.Contains(next, "--add-dir") {
+		t.Errorf("the turn after a stopped first version check gets no folder: %q", next)
 	}
 }

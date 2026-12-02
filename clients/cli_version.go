@@ -17,10 +17,13 @@ var (
 	ClaudeCodeVersionLine = regexp.MustCompile(`(?m)^(\d+)\.(\d+)\.(\d+)(-\S+)? \(Claude Code\)`)
 )
 
+var cliVersionTimeout = 30 * time.Second
+
 // CLIVersionProbe runs "<name> --version" the way agent turns run that CLI, and returns what it prints on stdout.
+// A stopped turn does not cut it short, so a stop never leaves the version unknown for the rest of the process.
 func CLIVersionProbe(name string) func(ctx context.Context) (string, error) {
 	return func(ctx context.Context) (string, error) {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cliVersionTimeout)
 		defer cancel()
 		out, err := BuildAgentCommandWithContext(ctx, name, "--version").Output()
 		return string(out), err

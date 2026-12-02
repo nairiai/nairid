@@ -3,9 +3,13 @@ package claude
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"nairid/clients"
 )
@@ -78,5 +82,34 @@ func TestClaudeVersionIsReadOnceAndOnlyWhenAFolderIsPassedOutsideBypass(t *testi
 	}
 	if *probes != 1 {
 		t.Errorf("the version was read %d times, want once", *probes)
+	}
+}
+
+// A turn stopped during the first version check does not leave the version unknown: the next turn gets the folder.
+func TestClaudeTurnStoppedDuringTheFirstVersionCheckLeavesTheNextTurnTheFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stand-in claude is a shell script")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte("#!/bin/sh\nsleep 0.5\necho '1.0.18 (Claude Code)'\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AGENT_EXEC_USER", "")
+	saved := runClaudeVersion
+	runClaudeVersion = clients.CLIVersionProbe("claude")
+	outboundDirOnce = sync.Once{}
+	t.Cleanup(func() {
+		runClaudeVersion = saved
+		outboundDirOnce = sync.Once{}
+	})
+
+	client := NewClaudeClient("acceptEdits", nil)
+	options := &clients.ClaudeOptions{OutboundDir: "/config/attachments/job_1"}
+	stopped, stop := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer stop()
+	client.buildPermissionArgs(stopped, options)
+	if next := client.buildPermissionArgs(t.Context(), options); !slices.Contains(next, "--add-dir") {
+		t.Errorf("the turn after a stopped first version check gets no folder: %q", next)
 	}
 }
