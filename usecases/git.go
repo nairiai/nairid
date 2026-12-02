@@ -288,6 +288,7 @@ func (g *GitUseCase) PrepareForNewConversation(conversationHint string) (string,
 		log.Info("📦 No-repo mode: Skipping branch creation")
 		return "", nil // Return empty branch name in no-repo mode
 	}
+	g.InstallPushGuard()
 
 	// Generate random branch name
 	branchName, err := g.generateRandomBranchName()
@@ -1279,6 +1280,7 @@ func (g *GitUseCase) PrepareForNewConversationWithWorktree(jobID, conversationHi
 		log.Info("📦 No-repo mode: Skipping worktree creation")
 		return "", "", nil
 	}
+	g.InstallPushGuard()
 
 	// Check if a worktree already exists for this jobID and clean it up
 	// This handles cases where start_conversation is sent multiple times for the same job

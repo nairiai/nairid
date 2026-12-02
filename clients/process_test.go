@@ -290,6 +290,15 @@ func TestBuildAgentCommandWithContext_Managed(t *testing.T) {
 	}
 }
 
+// unsetPushGuardVariable keeps a variable in the test runner's own environment out of these tests.
+func unsetPushGuardVariable(t *testing.T) {
+	t.Helper()
+	t.Setenv(PushGuardVariable, "")
+	if err := os.Unsetenv(PushGuardVariable); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setRepoMode(t *testing.T, isRepoMode bool) {
 	t.Helper()
 	original := repoMode.Load()
@@ -363,8 +372,64 @@ func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 
 	for _, name := range []string{"codex", "cursor-agent", "opencode"} {
 		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
-		if !slices.Equal(cmd.Env, InjectProxyEnv(FilterEnvForAgent(os.Environ()))) {
-			t.Errorf("%s: a self-hosted tool's env should be the daemon's filtered env, unchanged", name)
+		want := append(InjectProxyEnv(FilterEnvForAgent(os.Environ())), PushGuardVariable+"=1")
+		if !slices.Equal(cmd.Env, want) {
+			t.Errorf("%s: a self-hosted tool's env should be the daemon's filtered env plus the push guard", name)
+		}
+	}
+}
+
+func TestBuildAgentCommandWithContext_EveryToolOfAnAgentWithARepoGetsThePushGuardVariable(t *testing.T) {
+	setRepoMode(t, true)
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+	tools := []string{"claude", "codex", "cursor-agent", "opencode"}
+
+	t.Setenv("AGENT_EXEC_USER", "")
+	for _, name := range tools {
+		if !slices.Contains(BuildAgentCommandWithContext(context.Background(), name).Env, PushGuardVariable+"=1") {
+			t.Errorf("self-hosted %s: env lacks %s=1", name, PushGuardVariable)
+		}
+	}
+
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	for _, name := range tools {
+		script := BuildAgentCommandWithContext(context.Background(), name).Args[5]
+		if !strings.Contains(script, "'"+PushGuardVariable+"=1'") {
+			t.Errorf("hosted %s: env lacks %s=1", name, PushGuardVariable)
+		}
+	}
+	if runRepoCommandScript(t, BuildAgentCommandWithContext(context.Background(), "env"))[PushGuardVariable] != "1" {
+		t.Errorf("hosted: the tool's process does not see %s=1", PushGuardVariable)
+	}
+}
+
+func TestNewRepoCommand_NairidsOwnGitGetsNoPushGuardVariable(t *testing.T) {
+	unsetPushGuardVariable(t)
+	setRepoMode(t, true)
+	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+
+	t.Setenv("AGENT_EXEC_USER", "")
+	output, err := newRepoCommand("env").Output()
+	if err != nil || strings.Contains(string(output), PushGuardVariable) {
+		t.Errorf("self-hosted: nairid's own git sees the push guard (err %v)", err)
+	}
+
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	if _, ok := runRepoCommandScript(t, newRepoCommand("env"))[PushGuardVariable]; ok {
+		t.Errorf("hosted: nairid's own git sees %s", PushGuardVariable)
+	}
+}
+
+func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t *testing.T) {
+	unsetPushGuardVariable(t)
+	setRepoMode(t, false)
+	t.Setenv("AGENT_EXEC_USER", "")
+
+	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+		for _, entry := range BuildAgentCommandWithContext(context.Background(), name, "-p", "hi").Env {
+			if strings.HasPrefix(entry, PushGuardVariable+"=") {
+				t.Errorf("%s: an agent with no repo got %s", name, entry)
+			}
 		}
 	}
 }

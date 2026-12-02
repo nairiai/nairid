@@ -25,6 +25,10 @@ func IsRepoMode() bool {
 	return repoMode.Load()
 }
 
+// PushGuardVariable is set for the coding tool only, never for nairid's own git. nairid's pre-push hook
+// refuses a push to the default branch only when it is set. Codex drops names with KEY, SECRET or TOKEN.
+const PushGuardVariable = "NAIRI_PUSH_GUARD"
+
 // Must outlast the whole stop signal ladder in process_unix.go; then Go kills the leader itself.
 const WaitDelayAfterCancel = 40 * time.Second
 
@@ -137,6 +141,9 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 	// personal connectors, so turn them off for every claude invocation.
 	if name == "claude" {
 		filteredEnv = append(filteredEnv, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+	}
+	if repoMode.Load() {
+		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
 	}
 
 	log.Printf("[BuildAgentCommandWithContext] execUser=%q, name=%q", execUser, name)
