@@ -143,8 +143,8 @@ func TestEveryToolStartsANewJobInTheJobsFolder(t *testing.T) {
 				if setup.noRepository && want != "" {
 					t.Fatalf("an agent with no repository got the folder %q", want)
 				}
-				if job, _ := handler.appState.GetJobData("j1"); job.SessionFolder != want {
-					t.Errorf("the job saved the session folder %q, want %q", job.SessionFolder, want)
+				if job, _ := handler.appState.GetJobData("j1"); job.SessionInJobFolder != (want != "") {
+					t.Errorf("the job saved session_in_job_folder %v, want %v", job.SessionInJobFolder, want != "")
 				}
 				assertFolders(t, "the tool", agent.turnFolders, want)
 				if setup.noRepository {
@@ -159,7 +159,7 @@ func TestEveryToolStartsANewJobInTheJobsFolder(t *testing.T) {
 	}
 }
 
-// A job an older version began has no session folder. Its Claude Code or OpenCode session is kept
+// A job an older version began has no session_in_job_folder. Its Claude Code or OpenCode session is kept
 // where that version started the tool, so the job stays there. Codex and Cursor move to the job's folder.
 func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 	for _, setup := range everyJobMode[:2] {
@@ -172,7 +172,7 @@ func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 					t.Fatalf("start: %v", err)
 				}
 				job, _ := handler.appState.GetJobData("j1")
-				job.SessionFolder = ""
+				job.SessionInJobFolder = false
 				if err := handler.appState.UpdateJobData("j1", *job); err != nil {
 					t.Fatal(err)
 				}
@@ -188,29 +188,28 @@ func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 				}
 				assertFolders(t, "the tool", agent.turnFolders, want)
 				assertFolders(t, "nairid's question for the commit message and PR texts", agent.textFolders, want)
-				if job, _ := handler.appState.GetJobData("j1"); job.SessionFolder != "" {
-					t.Errorf("the job's session folder became %q, want it left empty", job.SessionFolder)
+				if job, _ := handler.appState.GetJobData("j1"); job.SessionInJobFolder {
+					t.Error("the job became one whose session began in the job's folder, want it left as the older version saved it")
 				}
 			})
 		}
 	}
 }
 
-func TestEveryWriteOfAFollowUpKeepsTheSessionFolder(t *testing.T) {
+func TestEveryWriteOfAFollowUpKeepsSessionInJobFolder(t *testing.T) {
 	t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
 	agent := &effortRecordingAgent{}
 	handler := startHandlerLikeAFreshProcess(t, agent, filepath.Join(t.TempDir(), "state.json"), quietBackend(t))
-	const folder = "/srv/acme-api"
 	if err := handler.appState.UpdateJobData("j1", models.JobData{
 		JobID: "j1", ClaudeSessionID: "session-1", Status: models.JobStatusCompleted, Mode: models.AgentModeExecute,
-		SessionFolder: folder,
+		SessionInJobFolder: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
 	assertKept := func(when string) {
 		t.Helper()
-		if job, _ := handler.appState.GetJobData("j1"); job.SessionFolder != folder {
-			t.Errorf("%s the job has the session folder %q, want %q", when, job.SessionFolder, folder)
+		if job, _ := handler.appState.GetJobData("j1"); !job.SessionInJobFolder {
+			t.Errorf("%s the job lost session_in_job_folder", when)
 		}
 	}
 	agent.duringTurn = func() { assertKept("while a follow-up runs,") }
@@ -258,9 +257,32 @@ func TestEveryWriteOfAStartThatLeavesASessionSavesItsFolder(t *testing.T) {
 			if job.ClaudeSessionID == "" {
 				t.Fatal("the turn left no session, so the write that keeps one was not tested")
 			}
-			if job.SessionFolder != repo {
-				t.Errorf("the job saved the session folder %q, want the repository %q", job.SessionFolder, repo)
+			if !job.SessionInJobFolder {
+				t.Errorf("the job did not save that its session began in the job's folder, the repository %q", repo)
 			}
 		})
+	}
+}
+
+// The job's folder was moved (the repository is now somewhere else) or deleted: a follow-up gets the
+// folder nairid computes for the job today, never where nairid was started.
+func TestAFollowUpOfAJobWhoseFolderMovedOrIsGoneGetsTodaysJobFolder(t *testing.T) {
+	movedRepo := filepath.Join(t.TempDir(), "acme-api")
+	goneWorktree := filepath.Join(t.TempDir(), "worktrees", "j1")
+	repoContext := &models.RepositoryContext{IsRepoMode: true, RepoPath: movedRepo}
+	for _, tool := range everyTool {
+		handler := &MessageHandler{claudeService: &folderRecordingAgent{name: tool}}
+		for _, tc := range []struct {
+			name string
+			job  models.JobData
+			want string
+		}{
+			{name: "the repository moved", job: models.JobData{SessionInJobFolder: true}, want: movedRepo},
+			{name: "the worktree is gone", job: models.JobData{SessionInJobFolder: true, WorktreePath: goneWorktree}, want: goneWorktree},
+		} {
+			if got := handler.folderForFollowUp(&tc.job, repoContext); got != tc.want {
+				t.Errorf("%s, %s: the follow-up starts in %q, want %q", tool, tc.name, got, tc.want)
+			}
+		}
 	}
 }

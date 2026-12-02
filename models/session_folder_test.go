@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-func TestTheSessionFolderIsSavedAndLoadsInBothVersions(t *testing.T) {
+func TestTheSessionInTheJobFolderKeyIsSavedAndLoadsInBothVersions(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	if err := NewAppState("agent", statePath).UpdateJobData("j1", JobData{
 		JobID: "j1", BranchName: "nairid/fix-login", ClaudeSessionID: "ses_1", Status: JobStatusCompleted,
-		Mode: AgentModeExecute, SessionFolder: "/srv/acme-api",
+		Mode: AgentModeExecute, SessionInJobFolder: true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -21,8 +21,8 @@ func TestTheSessionFolderIsSavedAndLoadsInBothVersions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
-	if got := loaded.Jobs["j1"].SessionFolder; got != "/srv/acme-api" {
-		t.Errorf("SessionFolder = %q after a load, want /srv/acme-api", got)
+	if !loaded.Jobs["j1"].SessionInJobFolder {
+		t.Error("SessionInJobFolder = false after a load, want true")
 	}
 
 	written, err := os.ReadFile(statePath)
@@ -38,7 +38,7 @@ func TestTheSessionFolderIsSavedAndLoadsInBothVersions(t *testing.T) {
 	}
 }
 
-func TestAJobFromTheOlderVersionHasNoSessionFolder(t *testing.T) {
+func TestAJobFromTheOlderVersionDidNotBeginInTheJobFolder(t *testing.T) {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	writeOldState(t, statePath, oldJobData{
 		JobID: "j1", BranchName: "nairid/fix-login", ClaudeSessionID: "ses_1", Status: JobStatusCompleted,
@@ -49,7 +49,7 @@ func TestAJobFromTheOlderVersionHasNoSessionFolder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadState: %v", err)
 	}
-	if got := loaded.Jobs["j1"].SessionFolder; got != "" {
-		t.Errorf("SessionFolder = %q, want empty: the older version's tool did not start in the job's folder", got)
+	if loaded.Jobs["j1"].SessionInJobFolder {
+		t.Error("SessionInJobFolder = true, want false: the older version's tool did not start in the job's folder")
 	}
 }

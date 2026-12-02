@@ -135,22 +135,22 @@ func TestUnsetUpstreamIfInWorktree_ClearsOnlyTheLinkItIsGiven(t *testing.T) {
 	mustGit(t, clone, "branch", "--track", "follows-feature", "origin/feature")
 	mustGit(t, clone, "branch", "--no-track", "follows-none", "origin/main")
 
-	cleared, err := client.UnsetUpstreamIfInWorktree(clone, "follows-main", "origin/main")
+	cleared, err := client.UnsetUpstreamIfInWorktree(clone, "follows-main", "refs/remotes/origin/main")
 	if err != nil || !cleared {
 		t.Fatalf("UnsetUpstreamIfInWorktree(follows-main) = %v, %v; want true, nil", cleared, err)
 	}
 	if upstream := upstreamOf(t, clone, "follows-main"); upstream != "" {
 		t.Errorf("follows-main still follows %q", upstream)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-main", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-main", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a second call = %v, %v; want false, nil", cleared, err)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-none", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-none", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a branch with no link = %v, %v; want false, nil", cleared, err)
 	}
-	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-feature", "origin/main")
+	cleared, err = client.UnsetUpstreamIfInWorktree(clone, "follows-feature", "refs/remotes/origin/main")
 	if err != nil || cleared {
 		t.Errorf("a branch with another link = %v, %v; want false, nil", cleared, err)
 	}
@@ -294,5 +294,86 @@ func TestFastForwardToOriginInWorktree(t *testing.T) {
 	}
 	if head := mustGit(t, blocked, "rev-parse", "HEAD"); head != blockedHead {
 		t.Errorf("refused worktree moved to %s", head)
+	}
+}
+
+// withCustomerGitConfig stands in for a customer's own global git config.
+func withCustomerGitConfig(t *testing.T, config string) {
+	t.Helper()
+	withoutMachineGitConfig(t)
+	path := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(path, []byte(config), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", path)
+}
+
+func TestCreateAndCheckoutBranch_APlainPushFromTheJobsBranchNeverMovesMain(t *testing.T) {
+	for _, autoSetupMerge := range []string{"inherit", "always"} {
+		for _, pushDefault := range []string{"upstream", "simple"} {
+			t.Run(autoSetupMerge+"/"+pushDefault, func(t *testing.T) {
+				withCustomerGitConfig(t, "[branch]\n\tautoSetupMerge = "+autoSetupMerge+"\n[push]\n\tdefault = "+pushDefault+"\n")
+				clone, originGit, cleanup := setupTestGitRepoWithBareOrigin(t)
+				defer cleanup()
+				client := NewGitClient()
+				client.SetRepoPathProvider(func() string { return clone })
+				mainBefore, err := originGit("rev-parse", "main")
+				if err != nil {
+					t.Fatalf("rev-parse main on origin: %v\n%s", err, mainBefore)
+				}
+
+				if err := client.CreateAndCheckoutBranch("nairid/job"); err != nil {
+					t.Fatalf("CreateAndCheckoutBranch: %v", err)
+				}
+				if upstream := upstreamOf(t, clone, "nairid/job"); upstream != "" {
+					t.Errorf("new job branch follows %q, want no branch", upstream)
+				}
+				commitFile(t, clone, "agent.txt")
+				push := exec.Command("git", "push")
+				push.Dir = clone
+				out, _ := push.CombinedOutput()
+				if mainAfter, _ := originGit("rev-parse", "main"); mainAfter != mainBefore {
+					t.Errorf("a plain git push from the job's branch moved main on origin:\n%s", out)
+				}
+			})
+		}
+	}
+}
+
+func TestPullLatestInWorktree_ABranchNameIsNeverReadAsAnOption(t *testing.T) {
+	withoutMachineGitConfig(t)
+	clone, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+	ran := filepath.Join(t.TempDir(), "ran")
+	uploadPack := filepath.Join(t.TempDir(), "upload-pack")
+	if err := os.WriteFile(uploadPack, []byte("#!/bin/sh\ntouch "+ran+"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	branch := "--upload-pack=" + uploadPack
+	mustGit(t, clone, "update-ref", "refs/heads/"+branch, "HEAD")
+	mustGit(t, clone, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+
+	err := NewGitClient().PullLatestInWorktree(clone)
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("git read the branch name as --upload-pack and ran it")
+	}
+	if err != nil {
+		t.Errorf("a never-pushed branch should have nothing to pull: %v", err)
+	}
+}
+
+func TestUnsetUpstreamIfInWorktree_ALocalBranchNamedLikeTheLinkDoesNotHideIt(t *testing.T) {
+	withoutMachineGitConfig(t)
+	clone, _, cleanup := setupTestGitRepoWithBareOrigin(t)
+	defer cleanup()
+	mustGit(t, clone, "branch", "origin/main")
+	mustGit(t, clone, "branch", "--track", "nairid/job", "refs/remotes/origin/main")
+
+	cleared, err := NewGitClient().UnsetUpstreamIfInWorktree(clone, "nairid/job", "refs/remotes/origin/main")
+	if err != nil || !cleared {
+		t.Fatalf("UnsetUpstreamIfInWorktree = %v, %v; want true, nil", cleared, err)
+	}
+	if upstream := mustGit(t, clone, "for-each-ref", "--format=%(upstream)", "refs/heads/nairid/job"); upstream != "" {
+		t.Errorf("nairid/job still follows %q", upstream)
 	}
 }
