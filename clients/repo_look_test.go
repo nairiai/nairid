@@ -178,11 +178,6 @@ func TestWorkNotOnGitHub_RunsNoCommandFromTheFoldersConfig(t *testing.T) {
 	script(filepath.Join(marks, "fsmonitor"), "fsmonitor-ran")
 	script(filepath.Join(marks, "pager"), "pager-ran")
 	script(filepath.Join(marks, "gpg"), "gpg-ran")
-	git(worktree, "config", "core.hooksPath", hooks)
-	git(worktree, "config", "core.fsmonitor", filepath.Join(marks, "fsmonitor"))
-	git(worktree, "config", "core.pager", filepath.Join(marks, "pager"))
-	git(worktree, "config", "log.showSignature", "true")
-	git(worktree, "config", "gpg.program", filepath.Join(marks, "gpg"))
 	signed := filepath.Join(marks, "signed")
 	if err := os.WriteFile(signed, []byte("tree "+git(worktree, "rev-parse", "HEAD^{tree}")+"\nparent "+git(worktree, "rev-parse", "HEAD")+
 		"\nauthor test <test> 1700000000 +0000\ncommitter test <test> 1700000000 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n"+
@@ -191,6 +186,11 @@ func TestWorkNotOnGitHub_RunsNoCommandFromTheFoldersConfig(t *testing.T) {
 	}
 	git(worktree, "reset", "-q", "--hard", git(worktree, "hash-object", "-t", "commit", "-w", signed))
 	git(worktree, "push", "-q", "origin", "nairid/job_1")
+	git(worktree, "config", "core.hooksPath", hooks)
+	git(worktree, "config", "core.fsmonitor", filepath.Join(marks, "fsmonitor"))
+	git(worktree, "config", "core.pager", filepath.Join(marks, "pager"))
+	git(worktree, "config", "log.showSignature", "true")
+	git(worktree, "config", "gpg.program", filepath.Join(marks, "gpg"))
 	time.Sleep(1100 * time.Millisecond)
 	now := time.Now()
 	if err := os.Chtimes(filepath.Join(worktree, "tracked.txt"), now, now); err != nil {
