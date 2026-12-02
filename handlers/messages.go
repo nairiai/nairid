@@ -388,6 +388,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
+	finalPrompt = withTurnRules(finalPrompt, payload.Mode)
 
 	// Start Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -795,6 +796,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	}
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
+	finalPrompt = withTurnRules(finalPrompt, jobData.Mode)
 
 	// Build outbound attachment system prompt for this job
 	outboundAttachmentsDir, outboundDirErr := env.GetOutboundAttachmentsDir(payload.JobID)
