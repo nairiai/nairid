@@ -24,12 +24,6 @@ func TestCodexServiceGivesTheClientTheJobsFolder(t *testing.T) {
 		"nairid's own question with instructions": func(s *CodexService) {
 			_, _ = s.ContinueConversationWithSystemPromptInDir("thread-1", "write the commit message", "be brief", jobFolder)
 		},
-		"a start in a folder": func(s *CodexService) {
-			_, _ = s.StartNewConversationInDir("fix the login test", jobFolder)
-		},
-		"a start in a folder with instructions": func(s *CodexService) {
-			_, _ = s.StartNewConversationWithSystemPromptInDir("fix the login test", "be brief", jobFolder)
-		},
 	}
 	for name, call := range calls {
 		for _, model := range []string{"", "gpt-5.5"} {

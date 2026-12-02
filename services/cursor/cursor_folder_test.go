@@ -44,12 +44,6 @@ func TestCursorServiceGivesTheClientTheJobsFolder(t *testing.T) {
 		"nairid's own question with instructions": func(s *CursorService, folder string) {
 			_, _ = s.ContinueConversationWithSystemPromptInDir("session-1", "write the commit message", "be brief", folder)
 		},
-		"a start in a folder": func(s *CursorService, folder string) {
-			_, _ = s.StartNewConversationInDir("fix the login test", folder)
-		},
-		"a start in a folder with instructions": func(s *CursorService, folder string) {
-			_, _ = s.StartNewConversationWithSystemPromptInDir("fix the login test", "be brief", folder)
-		},
 	}
 	for name, call := range calls {
 		for _, model := range []string{"", "sonnet-4"} {

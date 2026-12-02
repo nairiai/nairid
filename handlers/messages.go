@@ -315,7 +315,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		BranchName:         branchName,
 		WorktreePath:       worktreePath, // Will be empty if not using worktrees
 		ClaudeSessionID:    "",           // No session yet
-		SessionFolder:      toolFolder,
+		SessionInJobFolder: toolFolder != "",
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -410,7 +410,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
 		stoppedJob.WorktreePath = worktreePath
-		stoppedJob.SessionFolder = toolFolder
+		stoppedJob.SessionInJobFolder = toolFolder != ""
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
@@ -430,7 +430,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			JobID:              payload.JobID,
 			BranchName:         branchName,
 			WorktreePath:       worktreePath,
-			SessionFolder:      toolFolder,
+			SessionInJobFolder: toolFolder != "",
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -531,7 +531,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		JobID:              payload.JobID,
 		BranchName:         finalBranchName,
 		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
-		SessionFolder:      toolFolder,
+		SessionInJobFolder: toolFolder != "",
 		ClaudeSessionID:    claudeResult.SessionID,
 		PullRequestID:      prID,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -750,7 +750,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		JobID:              payload.JobID,
 		BranchName:         jobData.BranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
-		SessionFolder:      jobData.SessionFolder,
+		SessionInJobFolder: jobData.SessionInJobFolder,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
 		LastMessage:        payload.Message,
@@ -841,7 +841,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			JobID:              payload.JobID,
 			BranchName:         jobData.BranchName,
 			WorktreePath:       jobData.WorktreePath,
-			SessionFolder:      jobData.SessionFolder,
+			SessionInJobFolder: jobData.SessionInJobFolder,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -940,7 +940,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		JobID:              payload.JobID,
 		BranchName:         finalBranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
-		SessionFolder:      jobData.SessionFolder,
+		SessionInJobFolder: jobData.SessionInJobFolder,
 		Mode:               jobData.Mode,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,
