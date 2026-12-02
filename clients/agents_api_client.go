@@ -79,6 +79,11 @@ func (c *AgentsApiClient) IsSelfHosted() bool {
 	return strings.HasPrefix(c.apiKey, "nairid_") || strings.HasPrefix(c.apiKey, "eksecd_") || strings.HasPrefix(c.apiKey, "ccagent_")
 }
 
+// HasHostedKey returns true if the API key is the kind the backend makes for a hosted agent: "sys_".
+func (c *AgentsApiClient) HasHostedKey() bool {
+	return strings.HasPrefix(c.apiKey, "sys_")
+}
+
 // UseAgentMCPGateway makes MCP config downloads leave out the servers the Nairi agent MCP
 // gateway serves.
 func (c *AgentsApiClient) UseAgentMCPGateway(nairidVersion string) {

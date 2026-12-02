@@ -14,6 +14,7 @@ import (
 )
 
 const (
+	hostedAPIKey = "sys_test"
 	// What GetRepositoryIdentifier gives for a hosted agent's clone.
 	startRepoIdentifier = "github.com/acme/api.git"
 	startRepoPath       = "/home/agentrunner/repos/acme/api"
@@ -172,13 +173,23 @@ func TestResolveAgentRepos(t *testing.T) {
 			name: "one owner spelled two ways", replies: []reply{repoListReply(apiRepo, "github.com/ACME/web")},
 			wantCalls: 1,
 		},
+		{
+			name: "a repo of another owner", replies: []reply{repoListReply(apiRepo, "github.com/globex/web")},
+			wantCalls: 1,
+		},
+		{
+			name: "the start repo after a repo of another owner", replies: []reply{
+				repoListReply("github.com/globex/web", apiRepo, webRepo),
+			},
+			wantCalls: 1,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			slept := recordRepoListSleeps(t)
 			baseURL, calls := repoListBackend(t, tt.replies...)
 
-			got := repoNames(t, clients.NewAgentsApiClient(managedAPIKey, baseURL, "backend-bot"), startRepoPath,
+			got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, baseURL, "backend-bot"), startRepoPath,
 				startRepoIdentifier)
 
 			if !reflect.DeepEqual(got, tt.want) {
@@ -216,7 +227,7 @@ func TestResolveAgentRepos_EachTryIsBounded(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	began := time.Now()
-	got := repoNames(t, clients.NewAgentsApiClient(managedAPIKey, ts.URL, "backend-bot"), startRepoPath,
+	got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, ts.URL, "backend-bot"), startRepoPath,
 		startRepoIdentifier)
 
 	if got != nil || calls.Load() != 3 || !reflect.DeepEqual(*slept, threeTries) {
@@ -239,7 +250,7 @@ func TestResolveAgentRepos_FollowsNoRedirect(t *testing.T) {
 	}))
 	t.Cleanup(ts.Close)
 
-	got := repoNames(t, clients.NewAgentsApiClient(managedAPIKey, ts.URL, "backend-bot"), startRepoPath,
+	got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, ts.URL, "backend-bot"), startRepoPath,
 		startRepoIdentifier)
 
 	if got != nil || redirects.Load() != 3 {
@@ -250,18 +261,48 @@ func TestResolveAgentRepos_FollowsNoRedirect(t *testing.T) {
 	}
 }
 
-func TestResolveAgentRepos_SelfHostedNeverAsks(t *testing.T) {
-	for _, apiKey := range []string{"ccagent_test", "nairid_test", "eksecd_test"} {
-		t.Run(apiKey, func(t *testing.T) {
+func TestResolveAgentRepos_OnlyAHostedKeyAsks(t *testing.T) {
+	tests := []struct {
+		apiKey    string
+		wantCalls int32
+	}{
+		{apiKey: "sys_test", wantCalls: 1},
+		{apiKey: "ccagent_test"},
+		{apiKey: "nairid_test"},
+		{apiKey: "eksecd_test"},
+		{apiKey: "nr_test"},
+		{apiKey: "managed_test"},
+		{apiKey: "sys"},
+		{apiKey: "SYS_test"},
+		{apiKey: "Sys_test"},
+		{apiKey: ""},
+	}
+	for _, tt := range tests {
+		t.Run("key "+tt.apiKey, func(t *testing.T) {
 			baseURL, calls := repoListBackend(t, repoListReply(apiRepo, webRepo))
 
-			got := repoNames(t, clients.NewAgentsApiClient(apiKey, baseURL, "backend-bot"), startRepoPath,
+			got := repoNames(t, clients.NewAgentsApiClient(tt.apiKey, baseURL, "backend-bot"), startRepoPath,
 				startRepoIdentifier)
 
-			if got != nil || calls.Load() != 0 {
-				t.Errorf("repos = %v after %d requests, want none and no request", got, calls.Load())
+			if calls.Load() != tt.wantCalls {
+				t.Errorf("%d requests, want %d", calls.Load(), tt.wantCalls)
+			}
+			if tt.wantCalls == 0 && got != nil {
+				t.Errorf("repos = %v without a request, want none", got)
 			}
 		})
+	}
+}
+
+func TestResolveAgentRepos_StartRepoInOtherCaseThanTheList(t *testing.T) {
+	baseURL, calls := repoListBackend(t, repoListReply(apiRepo, webRepo))
+
+	got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, baseURL, "backend-bot"), startRepoPath,
+		"github.com/Acme/api.git")
+
+	if got != nil || calls.Load() != 1 {
+		t.Errorf("repos = %v after %d calls, want none after 1: on a Mac Acme and acme are one folder",
+			got, calls.Load())
 	}
 }
 
@@ -275,7 +316,7 @@ func TestResolveAgentRepos_NeverAsksWithoutAGitHubStartRepo(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			baseURL, calls := repoListBackend(t, repoListReply(apiRepo, webRepo))
 
-			got := repoNames(t, clients.NewAgentsApiClient(managedAPIKey, baseURL, "backend-bot"), tt.repoPath,
+			got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, baseURL, "backend-bot"), tt.repoPath,
 				tt.startRepo)
 
 			if got != nil || calls.Load() != 0 {
@@ -285,24 +326,56 @@ func TestResolveAgentRepos_NeverAsksWithoutAGitHubStartRepo(t *testing.T) {
 	}
 }
 
+// logLine is the one log line that holds text, or "".
+func logLine(logs string, text string) string {
+	for _, line := range strings.Split(logs, "\n") {
+		if strings.Contains(line, text) {
+			return line
+		}
+	}
+	return ""
+}
+
 // The unit-test version of the local test: the new nairid with today's backend logs the call and starts
-// with its one repo.
+// with its one repo. Nothing is wrong there, so nothing is a warning.
 func TestResolveAgentRepos_TodaysBackendLogsTheCallAndOneRepo(t *testing.T) {
 	logs := testsupport.CaptureLog(t)
 	baseURL, calls := repoListBackend(t, routeNotFound)
 
-	got := repoNames(t, clients.NewAgentsApiClient(managedAPIKey, baseURL, "backend-bot"), startRepoPath,
+	got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, baseURL, "backend-bot"), startRepoPath,
 		startRepoIdentifier)
 
 	if got != nil || calls.Load() != 1 {
 		t.Errorf("repos = %v after %d calls, want none after 1", got, calls.Load())
 	}
-	for _, line := range []string{
-		"Asking the backend for this agent's repos", "keeps its one repo, acme/api",
+	for _, text := range []string{
+		"Asking the backend for this agent's repos", "has no repo list, an older version: this agent keeps its one repo, acme/api",
 	} {
-		if !strings.Contains(logs.String(), line) {
-			t.Errorf("the log lacks %q:\n%s", line, logs.String())
+		if line := logLine(logs.String(), text); !strings.Contains(line, "level=INFO") {
+			t.Errorf("the log lacks %q at INFO:\n%s", text, logs.String())
 		}
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the log holds a warning:\n%s", logs.String())
+	}
+}
+
+// A start repo that only the rules for two or more repos refuse works as before, so nothing is a warning.
+func TestResolveAgentRepos_StartRepoNamedLikeADeviceIsNoWarning(t *testing.T) {
+	logs := testsupport.CaptureLog(t)
+	baseURL, calls := repoListBackend(t, repoListReply("github.com/acme/aux", webRepo))
+
+	got := repoNames(t, clients.NewAgentsApiClient(hostedAPIKey, baseURL, "backend-bot"), startRepoPath,
+		"github.com/acme/aux.git")
+
+	if got != nil || calls.Load() != 0 {
+		t.Errorf("repos = %v after %d requests, want none and no request", got, calls.Load())
+	}
+	if line := logLine(logs.String(), "Not asking the backend"); !strings.Contains(line, "level=INFO") {
+		t.Errorf("the log lacks the line at INFO:\n%s", logs.String())
+	}
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the log holds a warning:\n%s", logs.String())
 	}
 }
 
@@ -316,6 +389,8 @@ func TestResolveAgentRepos_LogsNeitherTheKeyNorTheBody(t *testing.T) {
 		{"an error", reply{http.StatusInternalServerError, bodyMarker}},
 		{"malformed JSON", reply{http.StatusOK, `{"repos":"` + bodyMarker + `"}`}},
 		{"a name that fails the check", repoListReply(apiRepo, "github.com/acme/"+bodyMarker+"!")},
+		{"a name too long", repoListReply(apiRepo, "github.com/acme/"+strings.Repeat(bodyMarker, 10))},
+		{"a repo of another owner", repoListReply(apiRepo, "github.com/"+bodyMarker+"/web")},
 		{"a redirect", reply{http.StatusFound, bodyMarker}},
 	}
 	for _, tt := range tests {

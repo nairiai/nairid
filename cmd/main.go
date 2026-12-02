@@ -719,15 +719,15 @@ var agentReposRetrySleep = time.Sleep
 
 // resolveAgentRepos asks the backend for the repos of a hosted agent started with one --repo, whose
 // identifier is startRepo. It returns them with the start repo first, or nil while the agent keeps only the
-// repo it was started with: on a customer's own machine, with an older backend, after three failed tries,
+// repo it was started with: without a hosted agent's key, with an older backend, after three failed tries,
 // or when the list does not add to the start repo. It never fails, so the agent always starts.
 func resolveAgentRepos(agentsApiClient *clients.AgentsApiClient, repoPath, startRepo string) []usecases.RepoName {
-	if repoPath == "" || agentsApiClient.IsSelfHosted() {
+	if repoPath == "" || !agentsApiClient.HasHostedKey() {
 		return nil
 	}
 	start, err := usecases.ParseRepoName(startRepo)
 	if err != nil {
-		log.Warn("📦 Not asking the backend for this agent's repos, it keeps the one it was started with: %v", err)
+		log.Info("📦 Not asking the backend for this agent's repos, it keeps the one it was started with: %v", err)
 		return nil
 	}
 
@@ -771,14 +771,21 @@ func fetchAgentRepos(agentsApiClient *clients.AgentsApiClient) ([]string, error)
 }
 
 // addedAgentRepos is the start repo followed by the other repos the backend lists, when the list holds the
-// start repo and adds to it. Otherwise its error says why the agent keeps only the start repo.
+// start repo and adds to it. Otherwise its error says why the agent keeps only the start repo, and names a
+// refused repo only by its place in the list.
 func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoName, error) {
+	if len(listed) == 0 {
+		return nil, errors.New("the backend lists no repos")
+	}
+	names, err := usecases.ParseAgentRepos(listed)
+	if err != nil {
+		return nil, fmt.Errorf("the backend's list is refused: %w", err)
+	}
 	repos := []usecases.RepoName{start}
 	startListed := false
-	for _, identifier := range listed {
-		name, err := usecases.ParseRepoName(identifier)
-		if err != nil {
-			return nil, fmt.Errorf("the backend's list is refused: %w", err)
+	for i, name := range names {
+		if !strings.EqualFold(name.Owner(), start.Owner()) {
+			return nil, fmt.Errorf("the backend's list is refused: its repo number %d has another owner", i+1)
 		}
 		if !startListed && strings.EqualFold(name.String(), start.String()) {
 			startListed = true
@@ -787,15 +794,13 @@ func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoN
 		repos = append(repos, name)
 	}
 	switch {
-	case len(listed) == 0:
-		return nil, errors.New("the backend lists no repos")
 	case !startListed:
 		return nil, errors.New("the backend's list does not hold it")
 	case len(repos) == 1:
 		return nil, errors.New("the backend lists only this one")
 	}
 	if err := usecases.CheckAgentRepos(repos); err != nil {
-		return nil, fmt.Errorf("the backend's list is refused: %w", err)
+		return nil, fmt.Errorf("the backend's list with this repo first is refused: %w", err)
 	}
 	return repos, nil
 }
