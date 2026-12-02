@@ -23,7 +23,7 @@ func TestStartNewSession_LogsTheArgvWithoutThePrompt(t *testing.T) {
 	if strings.Contains(got, prompt) {
 		t.Errorf("the log contains the prompt:\n%s", got)
 	}
-	want := `Claude command: [--dangerously-skip-permissions --settings {\"includeCoAuthoredBy\":false,\"attribution\":{\"commit\":\"\",\"pr\":\"\"}} --verbose --output-format stream-json -p --model sonnet] (prompt 32 chars)`
+	want := "Claude command: [--dangerously-skip-permissions --verbose --output-format stream-json -p --model sonnet] (prompt 32 chars)"
 	if !strings.Contains(got, want) {
 		t.Errorf("the log lacks %q:\n%s", want, got)
 	}

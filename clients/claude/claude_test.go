@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -25,7 +24,27 @@ func installRecordingClaude(t *testing.T) (argsFile string) {
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CLAUDE_ARGS_FILE", argsFile)
+	t.Setenv("AGENT_EXEC_USER", "")
 	return argsFile
+}
+
+// installFakeSudo runs the hosted command as this user: it drops "-u <user>" and runs the rest.
+func installFakeSudo(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\n[ \"$1\" = -u ] || exit 97\nshift 2\nexec \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+}
+
+func setRepoMode(t *testing.T, on bool) {
+	t.Helper()
+	original := clients.IsRepoMode()
+	clients.SetRepoMode(on)
+	t.Cleanup(func() { clients.SetRepoMode(original) })
 }
 
 func recordedArgs(t *testing.T, argsFile string) []string {
@@ -47,6 +66,22 @@ func settingsValues(args []string) []string {
 	return values
 }
 
+const testPrompt = "fix the login bug in acme/api"
+
+var claudeStarts = []struct {
+	name string
+	run  func(c *ClaudeClient, options *clients.ClaudeOptions) error
+}{
+	{"new session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
+		_, err := c.StartNewSession(context.Background(), testPrompt, options, nil)
+		return err
+	}},
+	{"resumed session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
+		_, err := c.ContinueSession(context.Background(), "session-1", testPrompt, options, nil)
+		return err
+	}},
+}
+
 func TestNoAttributionSettings_HidesClaudeCodesCommitAndPRLines(t *testing.T) {
 	trimmed := strings.TrimSpace(noAttributionSettings)
 	if !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
@@ -65,22 +100,8 @@ func TestNoAttributionSettings_HidesClaudeCodesCommitAndPRLines(t *testing.T) {
 	}
 }
 
-func TestEveryClaudeStartPassesTheNoAttributionSettings(t *testing.T) {
-	const prompt = "fix the login bug in acme/api"
+func TestEveryClaudeStartWithARepoPassesTheNoAttributionSettings(t *testing.T) {
 	allOptions := &clients.ClaudeOptions{Model: "sonnet", Effort: "high", SystemPrompt: "be brief", DisallowedTools: []string{"WebFetch"}}
-	starts := []struct {
-		name string
-		run  func(c *ClaudeClient, options *clients.ClaudeOptions) error
-	}{
-		{"new session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
-			_, err := c.StartNewSession(context.Background(), prompt, options, nil)
-			return err
-		}},
-		{"resumed session", func(c *ClaudeClient, options *clients.ClaudeOptions) error {
-			_, err := c.ContinueSession(context.Background(), "session-1", prompt, options, nil)
-			return err
-		}},
-	}
 	optionSets := []struct {
 		name    string
 		options *clients.ClaudeOptions
@@ -91,8 +112,9 @@ func TestEveryClaudeStartPassesTheNoAttributionSettings(t *testing.T) {
 	}
 	for _, mode := range []string{"bypassPermissions", "acceptEdits"} {
 		for _, opts := range optionSets {
-			for _, start := range starts {
+			for _, start := range claudeStarts {
 				t.Run(mode+"/"+opts.name+"/"+start.name, func(t *testing.T) {
+					setRepoMode(t, true)
 					argsFile := installRecordingClaude(t)
 					client := NewClaudeClient(mode, func() []string { return []string{"mcp__nairi"} })
 
@@ -110,25 +132,64 @@ func TestEveryClaudeStartPassesTheNoAttributionSettings(t *testing.T) {
 	}
 }
 
-func TestHostedStartHandsTheSettingsToClaudeUnchanged(t *testing.T) {
-	argsFile := installRecordingClaude(t)
-	t.Setenv("AGENT_EXEC_USER", "agentrunner")
-	cmd := NewClaudeClient("bypassPermissions", nil).buildCommand(context.Background(), nil, []string{"--settings", noAttributionSettings})
-	if len(cmd.Args) != 6 || cmd.Args[0] != "sudo" {
-		t.Fatalf("want sudo -u agentrunner bash -c <script>, got %v", cmd.Args)
-	}
+func TestHostedStartWithARepoHandsTheSettingsToClaudeUnchanged(t *testing.T) {
+	for _, start := range claudeStarts {
+		t.Run(start.name, func(t *testing.T) {
+			setRepoMode(t, true)
+			argsFile := installRecordingClaude(t)
+			installFakeSudo(t)
 
-	if out, err := exec.Command("bash", "-c", cmd.Args[5]).CombinedOutput(); err != nil {
-		t.Fatalf("script failed: %v, output: %q", err, out)
-	}
+			if err := start.run(NewClaudeClient("bypassPermissions", nil), nil); err != nil {
+				t.Fatal(err)
+			}
 
-	want := []string{"--settings", noAttributionSettings}
-	if got := recordedArgs(t, argsFile); !reflect.DeepEqual(got, want) {
-		t.Errorf("claude got %q, want %q", got, want)
+			got := settingsValues(recordedArgs(t, argsFile))
+			if !reflect.DeepEqual(got, []string{noAttributionSettings}) {
+				t.Errorf("--settings values %q, want exactly one %q", got, noAttributionSettings)
+			}
+		})
+	}
+}
+
+func TestNoRepoAgentStartsClaudeWithTodaysArguments(t *testing.T) {
+	agents := []struct {
+		name           string
+		mode           string
+		hosted         bool
+		permissionArgs []string
+	}{
+		{"self-hosted secure", "acceptEdits", false, []string{"--permission-mode", "acceptEdits"}},
+		{"self-hosted bypass", "bypassPermissions", false, []string{"--dangerously-skip-permissions"}},
+		{"hosted", "bypassPermissions", true, []string{"--dangerously-skip-permissions"}},
+	}
+	todaysArgs := map[string][]string{
+		"new session":     {"--verbose", "--output-format", "stream-json", "-p", testPrompt, "--model", "sonnet"},
+		"resumed session": {"--verbose", "--output-format", "stream-json", "--resume", "session-1", "-p", testPrompt, "--model", "sonnet"},
+	}
+	for _, agent := range agents {
+		for _, start := range claudeStarts {
+			t.Run(agent.name+"/"+start.name, func(t *testing.T) {
+				setRepoMode(t, false)
+				argsFile := installRecordingClaude(t)
+				if agent.hosted {
+					installFakeSudo(t)
+				}
+
+				if err := start.run(NewClaudeClient(agent.mode, nil), &clients.ClaudeOptions{Model: "sonnet"}); err != nil {
+					t.Fatal(err)
+				}
+
+				want := append(append([]string{}, agent.permissionArgs...), todaysArgs[start.name]...)
+				if got := recordedArgs(t, argsFile); !reflect.DeepEqual(got, want) {
+					t.Errorf("claude got %q, want today's %q", got, want)
+				}
+			})
+		}
 	}
 }
 
 func TestClaudeStartsLeaveTheCustomersSettingsFilesAsTheyWere(t *testing.T) {
+	setRepoMode(t, true)
 	installRecordingClaude(t)
 	home, repo := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)

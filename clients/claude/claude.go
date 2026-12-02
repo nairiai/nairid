@@ -15,6 +15,14 @@ import (
 // includeCoAuthoredBy is for Claude Code before 2.0.62, which does not know attribution.
 const noAttributionSettings = `{"includeCoAuthoredBy":false,"attribution":{"commit":"","pr":""}}`
 
+// An agent with no repository gets nothing new: its tool keeps adding its own lines, as before.
+func noAttributionArgs() []string {
+	if !clients.IsRepoMode() {
+		return nil
+	}
+	return []string{"--settings", noAttributionSettings}
+}
+
 type ClaudeClient struct {
 	permissionMode string
 	// allowedTools returns the tools to allow outside bypass mode, read at each launch so it
@@ -32,8 +40,8 @@ func NewClaudeClient(permissionMode string, allowedTools func() []string) *Claud
 func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to create new Claude session")
 	args := c.buildPermissionArgs()
+	args = append(args, noAttributionArgs()...)
 	args = append(args,
-		"--settings", noAttributionSettings,
 		"--verbose",
 		"--output-format", "stream-json",
 		"-p",
@@ -88,8 +96,8 @@ func appendOptionArgs(args []string, options *clients.ClaudeOptions) []string {
 func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to continue Claude session: %s", sessionID)
 	args := c.buildPermissionArgs()
+	args = append(args, noAttributionArgs()...)
 	args = append(args,
-		"--settings", noAttributionSettings,
 		"--verbose",
 		"--output-format", "stream-json",
 		"--resume", sessionID,
