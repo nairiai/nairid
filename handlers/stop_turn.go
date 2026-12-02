@@ -92,7 +92,11 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 				continue
 			}
 			droppedIDs = append(droppedIDs, start.ProcessedMessageID)
-			if err := mh.keepJobWithoutSession(jobDataForStart(start)); err != nil {
+			kept := jobDataForStart(start)
+			if earlier, exists := mh.appState.GetJobData(jobID); exists {
+				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+			}
+			if err := mh.keepJobWithoutSession(kept); err != nil {
 				log.Error("❌ %v", err)
 			}
 		case models.MessageTypeUserMessage:

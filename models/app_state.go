@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +58,65 @@ type JobData struct {
 	// instructions once a session exists, so a restart or a reply before then has to start over from this.
 	StartPayload json.RawMessage `json:"start_payload,omitempty"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	StartedAt    time.Time       `json:"started_at,omitzero"`
+	// pull_request_id stays as it was, for older versions that know only that key. This version always
+	// writes the list, also when it is empty, so a missing key means an older version wrote the job.
+	PullRequests []JobPullRequest `json:"pull_requests"`
+}
+
+type JobPullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url,omitempty"`
+}
+
+// WithPullRequest adds the PR named by a pull_request_id value, unless the list has it already.
+// The values "none" and "" mean that no PR is known, and add nothing.
+func WithPullRequest(pullRequests []JobPullRequest, pullRequestID, url string) []JobPullRequest {
+	number, err := strconv.Atoi(pullRequestID)
+	if err != nil || number <= 0 {
+		return pullRequests
+	}
+	if slices.ContainsFunc(pullRequests, func(known JobPullRequest) bool { return known.Number == number }) {
+		return pullRequests
+	}
+	return append(slices.Clone(pullRequests), JobPullRequest{Number: number, URL: gitHubURLOfPullRequest(url, number)})
+}
+
+var gitHubPullRequestURL = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/pull/([0-9]+)$`)
+
+// gitHubURLOfPullRequest gives "" for anything but the link to that PR: gh's output can hold more than the link.
+func gitHubURLOfPullRequest(url string, number int) string {
+	match := gitHubPullRequestURL.FindStringSubmatch(url)
+	if match == nil || match[1] != strconv.Itoa(number) {
+		return ""
+	}
+	return url
+}
+
+// storedPullRequests keeps a caller from changing the stored list, and is never nil, so the file
+// says "no PRs" instead of looking like a job an older version wrote.
+func storedPullRequests(pullRequests []JobPullRequest) []JobPullRequest {
+	if pullRequests == nil {
+		return []JobPullRequest{}
+	}
+	return slices.Clone(pullRequests)
+}
+
+// Older versions saved only pull_request_id, and not when the job began.
+func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
+	if job.PullRequests == nil {
+		job.PullRequests = WithPullRequest(nil, job.PullRequestID, "")
+	}
+	if job.StartedAt.IsZero() {
+		job.StartedAt = loadedAt
+	}
+}
+
+// copyOfJob keeps callers from changing the stored job. StartPayload is only ever replaced whole.
+func copyOfJob(job *JobData) JobData {
+	copied := *job
+	copied.PullRequests = slices.Clone(job.PullRequests)
+	return copied
 }
 
 // QueuedMessage represents a message that has been queued for processing but not yet started
@@ -159,6 +221,7 @@ func (a *AppState) GetAgentID() string {
 func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
+	data.PullRequests = storedPullRequests(data.PullRequests)
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -217,9 +280,7 @@ func (a *AppState) GetJobData(jobID string) (*JobData, bool) {
 	if !exists {
 		return nil, false
 	}
-	// Return a copy to avoid race conditions. Every field is a value except StartPayload,
-	// which is only ever replaced whole, so copying the struct is enough.
-	jobCopy := *data
+	jobCopy := copyOfJob(data)
 	return &jobCopy, true
 }
 
@@ -243,7 +304,7 @@ func (a *AppState) GetAllJobs() map[string]JobData {
 	defer a.mutex.RUnlock()
 	result := make(map[string]JobData)
 	for jobID, data := range a.jobs {
-		result[jobID] = *data
+		result[jobID] = copyOfJob(data)
 	}
 	return result
 }
@@ -344,6 +405,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	done, wasDone := a.doneMessages[data.ProcessedMessageID]
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
+	data.PullRequests = storedPullRequests(data.PullRequests)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
 		a.outbox[reply.ID] = reply
@@ -380,6 +442,7 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	defer a.mutex.Unlock()
 	for jobID, jobData := range jobs {
 		copied := *jobData
+		copied.PullRequests = storedPullRequests(jobData.PullRequests)
 		a.jobs[jobID] = &copied
 	}
 	for msgID, queuedMsg := range queued {
@@ -615,6 +678,10 @@ func LoadState(statePath string) (*LoadedState, error) {
 	var state PersistedState
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
+	}
+	loadedAt := time.Now()
+	for _, job := range state.Jobs {
+		job.addWhatOlderVersionsDidNotSave(loadedAt)
 	}
 
 	return &LoadedState{
