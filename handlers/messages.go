@@ -282,6 +282,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	repoContext := mh.appState.GetRepositoryContext()
 	toolFolder := jobFolder(worktreePath, repoContext)
+	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), payload.Mode)
 
 	// Refresh environment variables before starting conversation
 	if err := mh.envManager.Reload(); err != nil {
@@ -316,6 +317,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		WorktreePath:       worktreePath, // Will be empty if not using worktrees
 		ClaudeSessionID:    "",           // No session yet
 		SessionInJobFolder: toolFolder != "",
+		SessionHasRules:    sessionHasRules,
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -388,7 +390,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
-	finalPrompt, systemPrompt = withTurnRules(mh.claudeService.AgentName(), finalPrompt, systemPrompt, payload.Mode)
+	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, payload.Mode, sessionHasRules)
 
 	// Start Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -412,6 +414,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.BranchName = branchName
 		stoppedJob.WorktreePath = worktreePath
 		stoppedJob.SessionInJobFolder = toolFolder != ""
+		stoppedJob.SessionHasRules = sessionHasRules
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
@@ -432,6 +435,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			BranchName:         branchName,
 			WorktreePath:       worktreePath,
 			SessionInJobFolder: toolFolder != "",
+			SessionHasRules:    sessionHasRules,
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -533,6 +537,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		BranchName:         finalBranchName,
 		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
 		SessionInJobFolder: toolFolder != "",
+		SessionHasRules:    sessionHasRules,
 		ClaudeSessionID:    claudeResult.SessionID,
 		PullRequestID:      prID,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -752,6 +757,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		BranchName:         jobData.BranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
 		SessionInJobFolder: jobData.SessionInJobFolder,
+		SessionHasRules:    jobData.SessionHasRules,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
 		LastMessage:        payload.Message,
@@ -804,7 +810,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		outboundAttachmentsDir = ""
 	}
 	systemPrompt := BuildOutboundAttachmentSystemPrompt(outboundAttachmentsDir)
-	finalPrompt, systemPrompt = withTurnRules(mh.claudeService.AgentName(), finalPrompt, systemPrompt, jobData.Mode)
+	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, jobData.Mode, jobData.SessionHasRules)
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -844,6 +850,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			BranchName:         jobData.BranchName,
 			WorktreePath:       jobData.WorktreePath,
 			SessionInJobFolder: jobData.SessionInJobFolder,
+			SessionHasRules:    jobData.SessionHasRules,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -943,6 +950,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		BranchName:         finalBranchName,
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
 		SessionInJobFolder: jobData.SessionInJobFolder,
+		SessionHasRules:    jobData.SessionHasRules,
 		Mode:               jobData.Mode,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,

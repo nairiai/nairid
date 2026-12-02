@@ -28,15 +28,20 @@ func rulesGoInSystemPrompt(tool string) bool {
 	return tool == "claude" && goos != "windows"
 }
 
-// withTurnRules gives Claude Code the rules last in its system prompt, so a message that begins with a
-// slash command still runs it. The other tools, and Claude Code on Windows, get the rules in front of
-// the message.
-func withTurnRules(tool, prompt, systemPrompt string, mode models.AgentMode) (string, string) {
+// rulesInNewSessionPrompt says whether a session nairid starts now gets the rules in its system prompt.
+func rulesInNewSessionPrompt(tool string, mode models.AgentMode) bool {
+	return TurnRules(mode) != "" && rulesGoInSystemPrompt(tool)
+}
+
+// withTurnRules gives the rules last in the system prompt of a session that began with them there, so a
+// message that begins with a slash command still runs it. Claude Code keeps the system prompt of a
+// session's first turn, so any other session gets the rules in front of the message.
+func withTurnRules(prompt, systemPrompt string, mode models.AgentMode, sessionHasRules bool) (string, string) {
 	rules := TurnRules(mode)
 	switch {
 	case rules == "":
 		return prompt, systemPrompt
-	case !rulesGoInSystemPrompt(tool):
+	case !sessionHasRules:
 		return rules + "\n\n" + prompt, systemPrompt
 	case systemPrompt == "":
 		return prompt, rules
