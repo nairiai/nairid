@@ -1,15 +1,19 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"nairid/core/log"
 
@@ -383,12 +387,12 @@ func (g *GitClient) Commit(message string) error {
 	return nil
 }
 
-func (g *GitClient) PushBranch(branchName string) error {
+// PushBranch pushes branchName. jobBranch is the branch nairid made for the job; when the default
+// branch cannot be checked, only that one is pushed.
+func (g *GitClient) PushBranch(branchName, jobBranch string) error {
 	log.Info("📋 Starting to push branch: %s", branchName)
 
-	cmd := newRepoCommand("git", "push", "-u", "origin", branchName)
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
+	output, err := g.pushBranch(g.getRepoPath(), branchName, jobBranch, nil)
 
 	if err != nil {
 		log.Error("❌ Git push failed for branch %s: %v\nOutput: %s", branchName, err, string(output))
@@ -455,14 +459,14 @@ func (g *GitClient) GetCurrentBranch() (string, error) {
 
 	cmd := newRepoCommand("git", "branch", "--show-current")
 	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to get current branch: %v\nOutput: %s", err, string(output))
 		return "", fmt.Errorf("failed to get current branch: %w\nOutput: %s", err, string(output))
 	}
 
-	branch := strings.TrimSpace(string(output))
+	branch := strings.TrimSpace(string(stdout))
 
 	// When in detached HEAD state, git branch --show-current returns an empty string
 	// without an error. We need to detect this and return an error since many operations
@@ -643,14 +647,14 @@ func (g *GitClient) HasUncommittedChanges() (bool, error) {
 	// Check for staged and unstaged changes
 	cmd := newRepoCommand("git", "status", "--porcelain")
 	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to check git status: %v\nOutput: %s", err, string(output))
 		return false, fmt.Errorf("failed to check git status: %w\nOutput: %s", err, string(output))
 	}
 
-	statusOutput := strings.TrimSpace(string(output))
+	statusOutput := strings.TrimSpace(string(stdout))
 	hasChanges := statusOutput != ""
 
 	if hasChanges {
@@ -1679,13 +1683,12 @@ func (g *GitClient) CommitInWorktree(worktreePath, message string) error {
 	return nil
 }
 
-// PushBranchFromWorktree pushes a branch from the specified worktree
-func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName string) error {
+// PushBranchFromWorktree pushes a branch from the specified worktree, as PushBranch does. target,
+// when not nil, is what LearnPushTarget said for this folder after the coding tool last ran.
+func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName, jobBranch string, target *PushTarget) error {
 	log.Info("📋 Starting to push branch %s from worktree: %s", branchName, worktreePath)
 
-	cmd := newRepoCommand("git", "push", "-u", "origin", branchName)
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	output, err := g.pushBranch(worktreePath, branchName, jobBranch, target)
 
 	if err != nil {
 		log.Error("❌ Git push failed in worktree: %v\nOutput: %s", err, string(output))
@@ -1696,20 +1699,173 @@ func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName string) erro
 	return nil
 }
 
+// ErrNotPushable is returned instead of pushing a branch nairid must not push.
+var ErrNotPushable = errors.New("nairid pushes only the branch it names, and never the default branch")
+
+// RemoteHeadTimeout bounds asking the remote for its default branch. A var so tests can shorten it.
+var RemoteHeadTimeout = 10 * time.Second
+
+// pushBranch is the only place nairid pushes. It checks the branch against the default branch
+// (learning it unless given target), and the refspec names both ends and has no "+", so no push
+// setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
+// and push options the clone's config adds are not sent.
+func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
+	if target == nil {
+		target = g.LearnPushTarget(dir)
+	}
+	if err := target.Allows(dir, branchName, jobBranch); err != nil {
+		log.Error("🛑 Not pushing: %v", err)
+		return nil, err
+	}
+	ref := "refs/heads/" + branchName
+	cmd := newRepoCommand("git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
+	cmd.Dir = dir
+	return cmd.CombinedOutput()
+}
+
+// PushTarget is what nairid learned about origin right before a push from a folder.
+type PushTarget struct {
+	defaultBranch string // "" when it could not be checked
+}
+
+// LearnPushTarget asks origin, by name, for its default branch. The answer counts only when a push
+// to origin goes to the one URL that is asked; otherwise the default could not be checked.
+func (g *GitClient) LearnPushTarget(dir string) *PushTarget {
+	target := &PushTarget{}
+	askedURL, askedErr := repoGitOutput(dir, "remote", "get-url", "--all", "origin")
+	pushURL, pushErr := repoGitOutput(dir, "remote", "get-url", "--push", "--all", "origin")
+	if askedErr != nil || pushErr != nil || pushURL == "" || pushURL != askedURL || strings.Contains(pushURL, "\n") {
+		log.Warn("⚠️ The default branch could not be checked: a push to origin does not go to exactly the one URL that is asked")
+		return target
+	}
+	name, err := remoteDefaultBranch(dir)
+	if err != nil {
+		log.Warn("⚠️ The default branch could not be checked: %v", err)
+		return target
+	}
+	target.defaultBranch = name
+	return target
+}
+
+// Allows returns ErrNotPushable unless branch is a plain branch name and not the default branch,
+// in any letter case. When the default could not be checked (also for a nil target), only
+// jobBranch, the branch nairid made for the job, may be pushed.
+func (t *PushTarget) Allows(dir, branch, jobBranch string) error {
+	if !plainBranchName(dir, branch) {
+		return fmt.Errorf("%w: %q is not a plain branch name", ErrNotPushable, branch)
+	}
+	if t == nil || t.defaultBranch == "" {
+		if branch == jobBranch && IsJobBranchName(branch) {
+			return nil
+		}
+		return fmt.Errorf("%w: the default branch could not be checked, and %q is not the branch nairid made for this job", ErrNotPushable, branch)
+	}
+	if strings.EqualFold(branch, t.defaultBranch) {
+		return fmt.Errorf("%w: %q is the default branch", ErrNotPushable, branch)
+	}
+	return nil
+}
+
+// jobBranchPattern matches the names generateRandomBranchName (usecases) gives job branches.
+var jobBranchPattern = regexp.MustCompile(`^nairid/[a-z0-9-]+-[0-9]{8}-[0-9]{6}$`)
+
+// IsJobBranchName reports whether name has the form of the branches nairid makes for jobs.
+func IsJobBranchName(name string) bool {
+	return jobBranchPattern.MatchString(name)
+}
+
+func plainBranchName(dir, branch string) bool {
+	if !plainName(branch) {
+		return false
+	}
+	out, err := repoGitOutput(dir, "check-ref-format", "--branch", branch)
+	return err == nil && out == branch
+}
+
+func plainName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "+") && !strings.HasPrefix(name, "-") &&
+		!strings.ContainsAny(name, ":*") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+// remoteDefaultBranch asks origin for its default branch.
+func remoteDefaultBranch(dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), RemoteHeadTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "ls-remote", "--symref", "--", "origin", "HEAD")
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("no answer within %s", RemoteHeadTimeout)
+	}
+	if err != nil {
+		return "", fmt.Errorf("git ls-remote failed: %w", err)
+	}
+	return parseRemoteHead(string(output))
+}
+
+// parseRemoteHead reads the default branch from ls-remote's stdout. Only exactly one
+// "ref: refs/heads/<name>\tHEAD" line with a plain branch name counts as an answer.
+func parseRemoteHead(stdout string) (string, error) {
+	var targets []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if target, ok := strings.CutSuffix(line, "\tHEAD"); ok && strings.HasPrefix(target, "ref: ") {
+			targets = append(targets, strings.TrimPrefix(target, "ref: "))
+		}
+	}
+	if len(targets) != 1 {
+		return "", errors.New("the remote did not name its default branch")
+	}
+	name, ok := strings.CutPrefix(targets[0], "refs/heads/")
+	if !ok || !plainName(name) {
+		return "", errors.New("the remote did not name its default branch")
+	}
+	return name, nil
+}
+
+// stdoutAndAll runs cmd and returns its stdout, the only part read as git's answer, and all it
+// printed, for logs and error texts.
+func stdoutAndAll(cmd *exec.Cmd) (stdout []byte, all []byte, err error) {
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.Bytes(), slices.Concat(out.Bytes(), errOut.Bytes()), err
+}
+
+func repoGitOutput(dir string, args ...string) (string, error) {
+	cmd := newRepoCommand("git", args...)
+	cmd.Dir = dir
+	output, err := cmd.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+// CreateAndCheckoutBranchInWorktree makes a branch at HEAD and switches to it; uncommitted changes
+// come along. It sets no upstream: the first push does.
+func (g *GitClient) CreateAndCheckoutBranchInWorktree(worktreePath, branchName string) error {
+	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branchName)
+	cmd.Dir = worktreePath
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git checkout -b failed: %w\nOutput: %s", err, string(output))
+	}
+	return nil
+}
+
 // HasUncommittedChangesInWorktree checks if the specified worktree has uncommitted changes
 func (g *GitClient) HasUncommittedChangesInWorktree(worktreePath string) (bool, error) {
 	log.Info("📋 Starting to check for uncommitted changes in worktree: %s", worktreePath)
 
 	cmd := newRepoCommand("git", "status", "--porcelain")
 	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to check git status in worktree: %v\nOutput: %s", err, string(output))
 		return false, fmt.Errorf("failed to check git status in worktree: %w\nOutput: %s", err, string(output))
 	}
 
-	statusOutput := strings.TrimSpace(string(output))
+	statusOutput := strings.TrimSpace(string(stdout))
 	hasChanges := statusOutput != ""
 
 	if hasChanges {
@@ -1727,14 +1883,14 @@ func (g *GitClient) GetCurrentBranchInWorktree(worktreePath string) (string, err
 
 	cmd := newRepoCommand("git", "branch", "--show-current")
 	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to get current branch in worktree: %v\nOutput: %s", err, string(output))
 		return "", fmt.Errorf("failed to get current branch in worktree: %w\nOutput: %s", err, string(output))
 	}
 
-	branch := strings.TrimSpace(string(output))
+	branch := strings.TrimSpace(string(stdout))
 	if branch == "" {
 		log.Error("❌ Worktree is in detached HEAD state")
 		return "", fmt.Errorf("worktree is in detached HEAD state")

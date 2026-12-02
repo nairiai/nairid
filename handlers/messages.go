@@ -443,12 +443,12 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	var commitResult *usecases.AutoCommitResult
 	released := func() bool { return mh.turns.isReleased(payload.JobID) }
 	if payload.Mode != models.AgentModeAsk {
-		var err error
-		if worktreePath != "" {
+		jobBranch, err := mh.moveWorkToPushableBranch(payload.JobID, branchName, worktreePath)
+		if err == nil && worktreePath != "" {
 			// Use worktree-aware auto-commit
-			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, worktreePath, released)
-		} else {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, released)
+			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, worktreePath, jobBranch, released)
+		} else if err == nil {
+			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, jobBranch, released)
 		}
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)
@@ -840,12 +840,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	var commitResult *usecases.AutoCommitResult
 	released := func() bool { return mh.turns.isReleased(payload.JobID) }
 	if jobData.Mode != models.AgentModeAsk {
-		var err error
-		if jobData.WorktreePath != "" {
+		jobBranch, err := mh.moveWorkToPushableBranch(payload.JobID, jobData.BranchName, jobData.WorktreePath)
+		if err == nil && jobData.WorktreePath != "" {
 			// Use worktree-aware auto-commit
-			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, jobData.WorktreePath, released)
-		} else {
-			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, released)
+			commitResult, err = mh.gitUseCase.AutoCommitChangesInWorktreeIfNeeded(payload.MessageLink, claudeResult.SessionID, jobData.WorktreePath, jobBranch, released)
+		} else if err == nil {
+			commitResult, err = mh.gitUseCase.AutoCommitChangesIfNeeded(payload.MessageLink, claudeResult.SessionID, jobBranch, released)
 		}
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", payload.JobID)

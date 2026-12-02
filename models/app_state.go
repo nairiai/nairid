@@ -189,6 +189,24 @@ func (a *AppState) SetJobPullRequestID(jobID string, prID string) (bool, error) 
 	return true, nil
 }
 
+// SetJobBranchName updates only the branch of an existing job under the lock, like SetJobPullRequestID.
+// Returns false if the job no longer exists.
+func (a *AppState) SetJobBranchName(jobID, branchName string) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	data.BranchName = branchName
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
 // GetJobData retrieves job data for a given JobID
 // FailJobIfInProgress marks the job failed only while it is still in progress for this message,
 // so an old turn unwinding after a newer one took the job cannot fail the newer one.
