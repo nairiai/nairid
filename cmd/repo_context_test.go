@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"nairid/clients"
+	claudeclient "nairid/clients/claude"
 )
 
 func isolateRepoContextTest(t *testing.T, agentExecUser string) {
@@ -122,5 +123,35 @@ func TestResolveRepositoryContext_AutoDetectedRepoGivesTheHostedToolNoGitSetting
 	}
 	if hostedToolGetsGitSettings(t) {
 		t.Error("an auto-detected repo should give the hosted tool nothing new about git")
+	}
+}
+
+// The dashboard's start command for a self-hosted agent: nairid run in the repository folder, with no --repo.
+func TestResolveRepositoryContext_SelfHostedRepoFolderGivesClaudeTheNoAttributionSettings(t *testing.T) {
+	isolateRepoContextTest(t, "")
+	startFolder(t, true)
+	fakeDir := t.TempDir()
+	argsFile := filepath.Join(fakeDir, "args")
+	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(fakeDir, "claude"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CLAUDE_ARGS_FILE", argsFile)
+
+	if _, err := resolveRepositoryContext("", clients.NewGitClient()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claudeclient.NewClaudeClient("acceptEdits", nil).StartNewSession(context.Background(), "add a test", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	args, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("claude was not started: %v", err)
+	}
+	want := "\n--settings\n{\"includeCoAuthoredBy\":false,\"attribution\":{\"commit\":\"\",\"pr\":\"\"}}\n"
+	if !strings.Contains(string(args), want) {
+		t.Errorf("claude got %q, want it to contain %q", args, want)
 	}
 }
