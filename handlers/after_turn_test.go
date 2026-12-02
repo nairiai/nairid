@@ -557,3 +557,31 @@ func TestAGitNameIsPutIntoATextOnlyWhenItIsPlain(t *testing.T) {
 		t.Errorf("reason %q", reason)
 	}
 }
+
+func TestTheSaveIsTriedOnceMoreBeforeAJobEnds(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "2", agent)
+	branch, worktree, err := r.handler.gitUseCase.PrepareForNewConversationWithWorktree("j1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeIn(t, "fix.txt")(worktree)
+	if err := r.handler.appState.UpdateJobData("j1", models.JobData{
+		JobID: "j1", Mode: models.AgentModeExecute, BranchName: branch, WorktreePath: worktree, ClaudeSessionID: "session-1",
+		PullRequestID: "none", Status: models.JobStatusCompleted, UnsavedWork: true, FolderBranch: branch,
+		UpdatedAt: time.Now().Add(-26 * time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := r.handler.checkJobIdleness("j1", *r.job("j1")); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, exists := r.handler.appState.GetJobData("j1"); exists {
+		t.Fatalf("the job did not end")
+	}
+	if !r.remoteHas(branch, "fix.txt") {
+		t.Errorf("the work was not saved before the job ended")
+	}
+}
