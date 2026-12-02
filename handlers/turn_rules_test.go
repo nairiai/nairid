@@ -28,6 +28,15 @@ var mayChangeCodeModes = []models.AgentMode{models.AgentModeExecute, "code", ""}
 // The tools that read a leading slash in the message as text. Claude Code runs it as a command.
 var toolsWithoutSlashCommands = []string{"opencode", "codex", "cursor"}
 
+var platforms = []string{"linux", "windows"}
+
+func runAsNairidOn(t *testing.T, platform string) {
+	t.Helper()
+	before := goos
+	goos = platform
+	t.Cleanup(func() { goos = before })
+}
+
 // The agent's own system prompt, or none, which gives nairid's built-in one.
 var agentsOwnPrompts = []struct{ name, prompt string }{
 	{name: "the agent's own prompt", prompt: firstPrompt},
@@ -149,15 +158,18 @@ func TestTheLookOnlyRuleIsTheAgreedText(t *testing.T) {
 }
 
 func TestOnlyALookOnlyJobHasTurnRules(t *testing.T) {
-	for _, mode := range mayChangeCodeModes {
-		if rules := TurnRules(mode); rules != "" {
-			t.Errorf("mode %q has rules:\n%s", mode, rules)
-		}
-		for _, tool := range everyTool {
-			for _, own := range agentsOwnPrompts {
-				prompt, gotSystemPrompt := withTurnRules(tool, messagesBeforeTurnRules[0], own.prompt, mode)
-				if prompt != messagesBeforeTurnRules[0] || gotSystemPrompt != own.prompt {
-					t.Errorf("mode %q, %s changed the turn to %q with system prompt %q", mode, tool, prompt, gotSystemPrompt)
+	for _, platform := range platforms {
+		runAsNairidOn(t, platform)
+		for _, mode := range mayChangeCodeModes {
+			if rules := TurnRules(mode); rules != "" {
+				t.Errorf("mode %q has rules:\n%s", mode, rules)
+			}
+			for _, tool := range everyTool {
+				for _, own := range agentsOwnPrompts {
+					prompt, gotSystemPrompt := withTurnRules(tool, messagesBeforeTurnRules[0], own.prompt, mode)
+					if prompt != messagesBeforeTurnRules[0] || gotSystemPrompt != own.prompt {
+						t.Errorf("%s, mode %q, %s changed the turn to %q with system prompt %q", platform, mode, tool, prompt, gotSystemPrompt)
+					}
 				}
 			}
 		}
@@ -165,6 +177,7 @@ func TestOnlyALookOnlyJobHasTurnRules(t *testing.T) {
 }
 
 func TestClaudeCodeGetsTheRuleLastInItsSystemPrompt(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	const slashCommand = "/weekly-report last week"
 	for _, c := range []struct{ systemPrompt, want string }{
 		{systemPrompt: firstPrompt, want: firstPrompt + "\n\n" + agreedLookOnlyRule},
@@ -180,41 +193,89 @@ func TestClaudeCodeGetsTheRuleLastInItsSystemPrompt(t *testing.T) {
 	}
 }
 
-func TestTheOtherToolsGetTheRuleInFrontOfTheMessage(t *testing.T) {
-	for _, tool := range toolsWithoutSlashCommands {
-		prompt, systemPrompt := withTurnRules(tool, messagesBeforeTurnRules[0], firstPrompt, models.AgentModeAsk)
+func TestClaudeCodeOnWindowsGetsTheRuleInFrontOfTheMessage(t *testing.T) {
+	runAsNairidOn(t, "windows")
+	for _, own := range agentsOwnPrompts {
+		prompt, systemPrompt := withTurnRules("claude", messagesBeforeTurnRules[0], own.prompt, models.AgentModeAsk)
 		if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[0]; prompt != want {
-			t.Errorf("%s message is\n%q\nwant\n%q", tool, prompt, want)
+			t.Errorf("with %s the message is\n%q\nwant\n%q", own.name, prompt, want)
 		}
-		if systemPrompt != firstPrompt {
-			t.Errorf("%s system prompt is %q, want %q", tool, systemPrompt, firstPrompt)
+		if systemPrompt != own.prompt {
+			t.Errorf("with %s the system prompt is\n%q\nwant it as before\n%q", own.name, systemPrompt, own.prompt)
+		}
+	}
+}
+
+func TestTheOtherToolsGetTheRuleInFrontOfTheMessage(t *testing.T) {
+	for _, platform := range platforms {
+		runAsNairidOn(t, platform)
+		for _, tool := range toolsWithoutSlashCommands {
+			prompt, systemPrompt := withTurnRules(tool, messagesBeforeTurnRules[0], firstPrompt, models.AgentModeAsk)
+			if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[0]; prompt != want {
+				t.Errorf("%s, %s message is\n%q\nwant\n%q", platform, tool, prompt, want)
+			}
+			if systemPrompt != firstPrompt {
+				t.Errorf("%s, %s system prompt is %q, want %q", platform, tool, systemPrompt, firstPrompt)
+			}
 		}
 	}
 }
 
 func TestALookOnlyJobGetsTheRuleInFrontOfEveryMessage(t *testing.T) {
-	for _, setup := range everyJobMode {
-		for _, tool := range toolsWithoutSlashCommands {
-			t.Run(setup.name+", "+tool, func(t *testing.T) {
-				agent := &promptRecordingAgent{name: tool}
+	for _, platform := range platforms {
+		for _, setup := range everyJobMode {
+			for _, tool := range toolsWithoutSlashCommands {
+				t.Run(platform+", "+setup.name+", "+tool, func(t *testing.T) {
+					runAsNairidOn(t, platform)
+					agent := &promptRecordingAgent{name: tool}
+					handler, _ := handlerInFolderSetup(t, setup, agent)
+
+					runTwoTurns(t, handler, models.AgentModeAsk, "")
+
+					prompts, systemPrompts := agent.turns()
+					if len(prompts) != 2 {
+						t.Fatalf("ran %d turns, want 2", len(prompts))
+					}
+					for i, prompt := range prompts {
+						if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[i]; prompt != want {
+							t.Errorf("turn %d got\n%q\nwant\n%q", i+1, prompt, want)
+						}
+						if strings.Contains(systemPrompts[i], endOfNairisRules) {
+							t.Errorf("turn %d system prompt carries the rule too:\n%s", i+1, systemPrompts[i])
+						}
+					}
+					if !strings.Contains(systemPrompts[0], "MODE: You are in ASK mode.") {
+						t.Errorf("the first turn lost the look-only block of its system prompt:\n%s", systemPrompts[0])
+					}
+				})
+			}
+		}
+	}
+}
+
+// On Windows the rule stays out of Claude Code's system prompt, so a .cmd shim cannot cut it off.
+func TestALookOnlyClaudeCodeJobOnWindowsGetsTheRuleInFrontOfEveryMessage(t *testing.T) {
+	runAsNairidOn(t, "windows")
+	for _, own := range agentsOwnPrompts {
+		for _, setup := range everyJobMode {
+			t.Run(own.name+", "+setup.name, func(t *testing.T) {
+				agent := &promptRecordingAgent{name: "claude"}
 				handler, _ := handlerInFolderSetup(t, setup, agent)
 
-				runTwoTurns(t, handler, models.AgentModeAsk, "")
+				runTwoTurns(t, handler, models.AgentModeAsk, own.prompt)
 
 				prompts, systemPrompts := agent.turns()
 				if len(prompts) != 2 {
 					t.Fatalf("ran %d turns, want 2", len(prompts))
 				}
-				for i, prompt := range prompts {
-					if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[i]; prompt != want {
-						t.Errorf("turn %d got\n%q\nwant\n%q", i+1, prompt, want)
+				before := systemPromptsBeforeTurnRules(t, handler, "claude", models.AgentModeAsk, own.prompt)
+				for i := range prompts {
+					if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[i]; prompts[i] != want {
+						t.Errorf("turn %d message is\n%q\nwant\n%q", i+1, prompts[i], want)
 					}
-					if strings.Contains(systemPrompts[i], endOfNairisRules) {
-						t.Errorf("turn %d system prompt carries the rule too:\n%s", i+1, systemPrompts[i])
+					if systemPrompts[i] != before[i] {
+						t.Errorf("turn %d system prompt is\n%q\nwant it as before\n%q", i+1, systemPrompts[i], before[i])
 					}
-				}
-				if !strings.Contains(systemPrompts[0], "MODE: You are in ASK mode.") {
-					t.Errorf("the first turn lost the look-only block of its system prompt:\n%s", systemPrompts[0])
 				}
 			})
 		}
@@ -222,6 +283,7 @@ func TestALookOnlyJobGetsTheRuleInFrontOfEveryMessage(t *testing.T) {
 }
 
 func TestALookOnlyClaudeCodeJobGetsTheRuleLastInItsSystemPromptOnEveryTurn(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	for _, own := range agentsOwnPrompts {
 		for _, setup := range everyJobMode {
 			t.Run(own.name+", "+setup.name, func(t *testing.T) {
@@ -254,6 +316,7 @@ func TestALookOnlyClaudeCodeJobGetsTheRuleLastInItsSystemPromptOnEveryTurn(t *te
 // A job from the public API or the dashboard has no sender and no thread, so the tool gets the message
 // as the person typed it.
 func TestALookOnlyClaudeCodeJobKeepsALeadingSlashCommandOnEveryTurn(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	commands := []string{"/weekly-report last week", "/weekly-report this week"}
 	for _, setup := range everyJobMode {
 		t.Run(setup.name, func(t *testing.T) {
@@ -287,30 +350,33 @@ func TestALookOnlyClaudeCodeJobKeepsALeadingSlashCommandOnEveryTurn(t *testing.T
 }
 
 func TestAMayChangeCodeJobGetsTheSameMessageAsBefore(t *testing.T) {
-	for _, mode := range mayChangeCodeModes {
-		for _, own := range agentsOwnPrompts {
-			for _, setup := range everyJobMode {
-				for _, tool := range everyTool {
-					t.Run(string(mode)+", "+own.name+", "+setup.name+", "+tool, func(t *testing.T) {
-						agent := &promptRecordingAgent{name: tool}
-						handler, _ := handlerInFolderSetup(t, setup, agent)
+	for _, platform := range platforms {
+		for _, mode := range mayChangeCodeModes {
+			for _, own := range agentsOwnPrompts {
+				for _, setup := range everyJobMode {
+					for _, tool := range everyTool {
+						t.Run(platform+", "+string(mode)+", "+own.name+", "+setup.name+", "+tool, func(t *testing.T) {
+							runAsNairidOn(t, platform)
+							agent := &promptRecordingAgent{name: tool}
+							handler, _ := handlerInFolderSetup(t, setup, agent)
 
-						runTwoTurns(t, handler, mode, own.prompt)
+							runTwoTurns(t, handler, mode, own.prompt)
 
-						prompts, systemPrompts := agent.turns()
-						if len(prompts) != 2 {
-							t.Fatalf("ran %d turns, want 2", len(prompts))
-						}
-						before := systemPromptsBeforeTurnRules(t, handler, tool, mode, own.prompt)
-						for i, prompt := range prompts {
-							if prompt != messagesBeforeTurnRules[i] {
-								t.Errorf("turn %d got\n%q\nwant\n%q", i+1, prompt, messagesBeforeTurnRules[i])
+							prompts, systemPrompts := agent.turns()
+							if len(prompts) != 2 {
+								t.Fatalf("ran %d turns, want 2", len(prompts))
 							}
-							if systemPrompts[i] != before[i] {
-								t.Errorf("turn %d system prompt is\n%q\nwant\n%q", i+1, systemPrompts[i], before[i])
+							before := systemPromptsBeforeTurnRules(t, handler, tool, mode, own.prompt)
+							for i, prompt := range prompts {
+								if prompt != messagesBeforeTurnRules[i] {
+									t.Errorf("turn %d got\n%q\nwant\n%q", i+1, prompt, messagesBeforeTurnRules[i])
+								}
+								if systemPrompts[i] != before[i] {
+									t.Errorf("turn %d system prompt is\n%q\nwant\n%q", i+1, systemPrompts[i], before[i])
+								}
 							}
-						}
-					})
+						})
+					}
 				}
 			}
 		}
@@ -319,6 +385,7 @@ func TestAMayChangeCodeJobGetsTheSameMessageAsBefore(t *testing.T) {
 
 // A look-only job of nairid 0.0.142 keeps its saved row as it is and gets the rule from its next turn on.
 func TestALookOnlyJobFromTheOlderVersionGetsTheRuleAtItsNextTurn(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	for _, mode := range []models.AgentMode{models.AgentModeAsk, models.AgentModeExecute} {
 		for _, tool := range everyTool {
 			t.Run(string(mode)+", "+tool, func(t *testing.T) {
@@ -372,6 +439,7 @@ func TestALookOnlyJobFromTheOlderVersionGetsTheRuleAtItsNextTurn(t *testing.T) {
 
 // A restart runs a stored look-only message again through the same handlers, with the rule once.
 func TestARecoveredLookOnlyTurnGetsTheRuleOnce(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	for _, tool := range everyTool {
 		t.Run(tool, func(t *testing.T) {
 			t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
@@ -399,6 +467,7 @@ func TestARecoveredLookOnlyTurnGetsTheRuleOnce(t *testing.T) {
 // A start for a job that has a session runs as a reply, and a reply to a job with no session runs as a
 // start. Either way the look-only rule reaches the tool once.
 func TestAForwardedLookOnlyTurnGetsTheRuleOnce(t *testing.T) {
+	runAsNairidOn(t, "linux")
 	for _, tool := range everyTool {
 		t.Run(tool+", a second start runs as a reply", func(t *testing.T) {
 			t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
