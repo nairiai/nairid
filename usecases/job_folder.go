@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -24,6 +25,10 @@ const jobFoldersDirName = ".eksec_jobs"
 
 // worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
 const worktreesDirName = ".eksec_worktrees"
+
+// JobFolderFiles names the files and folders nairid itself puts at the top of a job folder, next to the owner
+// folders. The clean-up counts them as safe to lose.
+var JobFolderFiles = []string{}
 
 // AgentRepo is one repo of an agent and the clone nairid works in.
 type AgentRepo struct {
@@ -52,6 +57,7 @@ type JobFolders struct {
 
 	mu     sync.Mutex
 	making map[string]bool
+	kept   map[string]bool
 }
 
 type jobFolderClone struct {
@@ -106,6 +112,7 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 		appState:        g.appState,
 		diskUsedPercent: utils.DiskUsedPercent,
 		making:          make(map[string]bool),
+		kept:            make(map[string]bool),
 	}
 	if err := folders.checkRootPath(); err != nil {
 		return nil, err
@@ -404,9 +411,9 @@ func removeJobFolderIn(root *os.Root, rootPath, name string) error {
 }
 
 // CleanupOrphanedJobFolders removes the job folders no job owns, no saved job and none being made, once all
-// their work is on GitHub. It looks only in the root, and deletes nothing while a lost state file holds
-// clean-ups back. A folder with work that is not on GitHub is kept with its worktrees and branches, and logged
-// at every run, until someone removes it.
+// that is in them is known to be safe to lose. It looks only in the root, and deletes nothing while a lost
+// state file holds clean-ups back. Any other folder is kept with its worktrees until someone removes it, and
+// logged once per start.
 func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	if hold := f.appState.CleanupHold(); hold != "" {
 		log.Error("🛑 Skipping the job folder clean-up: %s", hold)
@@ -448,12 +455,7 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 
 // jobFolderNames lists the folders in the root that a job id can name. Links and files are left out.
 func jobFolderNames(root *os.Root) ([]string, error) {
-	dir, err := root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = dir.Close() }()
-	entries, err := dir.ReadDir(-1)
+	entries, err := readDirIn(root)
 	if err != nil {
 		return nil, err
 	}
@@ -466,6 +468,16 @@ func jobFolderNames(root *os.Root) ([]string, error) {
 	return names, nil
 }
 
+// readDirIn lists dir without following a link or opening anything in it.
+func readDirIn(dir *os.Root) ([]fs.DirEntry, error) {
+	opened, err := dir.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = opened.Close() }()
+	return opened.ReadDir(-1)
+}
+
 // removeIfOrphaned looks at the folder's work with no lock held, then decides again and removes under mu: a job
 // whose folder is being made claims it before the folder exists and keeps the claim until the job is saved, so
 // no folder is taken away from a starting job.
@@ -473,8 +485,10 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 	if f.owned(rootPath, name) {
 		return false, nil
 	}
-	if repo, why := f.workNotOnGitHub(root, rootPath, name); why != "" {
-		log.Warn("⚠️ Keeping the job folder %s that no job owns: %s %s. It stays until someone removes it", name, repo, why)
+	if why := f.notSafeToLose(root, rootPath, name); why != "" {
+		if f.firstKeep(name) {
+			log.Warn("⚠️ Keeping the job folder %s that no job owns: %s. It stays until someone removes it", name, why)
+		}
 		return false, nil
 	}
 	f.mu.Lock()
@@ -486,43 +500,83 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 	return true, removeJobFolderIn(root, rootPath, name)
 }
 
-// workNotOnGitHub looks at each repo folder of the job folder name, without asking GitHub, and names the first
-// repo with work that is not on GitHub, and why. A repo folder that is missing, that has a link or anything but
-// a plain folder on its way, or that git cannot look at, counts as holding work.
-func (f *JobFolders) workNotOnGitHub(root *os.Root, rootPath, name string) (RepoName, string) {
-	for _, clone := range f.clones {
-		owner, repo := clone.name.Owner(), clone.name.Repo()
-		if err := checkPlainFolders(root, name, owner, repo); err != nil {
-			return clone.name, "is missing, or something that is not a plain folder is on its way"
+// notSafeToLose walks what is on disk in the job folder name, without asking GitHub, and says why it is not
+// all safe to lose. Safe are only the names in JobFolderFiles, as a file or a plain folder, and the repo folders
+// of the agent's repos, each in its owner folder, with all their work on GitHub. A repo folder that is not there
+// holds nothing. Anything else, or anything that cannot be looked at, is not safe.
+func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
+	job, err := openDirIn(root, name)
+	if err != nil {
+		return "it could not be opened as a plain folder"
+	}
+	defer func() { _ = job.Close() }()
+	entries, err := readDirIn(job)
+	if err != nil {
+		return "it could not be listed"
+	}
+	for _, entry := range entries {
+		if slices.Contains(JobFolderFiles, entry.Name()) && (entry.Type().IsRegular() || entry.IsDir()) {
+			continue
 		}
-		why, err := clients.WorkNotOnGitHub(filepath.Join(rootPath, name, owner, repo))
-		if err != nil {
-			return clone.name, "could not be looked at by git"
-		}
-		if why != "" {
-			return clone.name, why
+		if why := f.ownerNotSafeToLose(job, filepath.Join(rootPath, name), entry.Name()); why != "" {
+			return why
 		}
 	}
-	return RepoName{}, ""
+	return ""
 }
 
-// checkPlainFolders opens each name inside the one before, from root down.
-func checkPlainFolders(root *os.Root, names ...string) error {
-	dir := root
-	for _, name := range names {
-		next, err := openDirIn(dir, name)
-		if dir != root {
-			_ = dir.Close()
+// ownerNotSafeToLose looks at the owner folder owner in the job folder job, whose path is jobPath. Only names
+// of the agent's repos go in the reason: a name the agent made could hold anything.
+func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) string {
+	const unknown = "it holds something that is neither a repo folder of the agent nor a file nairid puts there"
+	var repos []RepoName
+	for _, clone := range f.clones {
+		if clone.name.Owner() == owner {
+			repos = append(repos, clone.name)
 		}
+	}
+	if len(repos) == 0 {
+		return unknown
+	}
+	dir, err := openDirIn(job, owner)
+	if err != nil {
+		return unknown
+	}
+	defer func() { _ = dir.Close() }()
+	entries, err := readDirIn(dir)
+	if err != nil {
+		return "an owner folder could not be listed"
+	}
+	for _, entry := range entries {
+		at := slices.IndexFunc(repos, func(repo RepoName) bool { return repo.Repo() == entry.Name() })
+		if at < 0 {
+			return unknown
+		}
+		repo, err := openDirIn(dir, entry.Name())
 		if err != nil {
-			return err
+			return fmt.Sprintf("the repo folder of %s is not a plain folder", repos[at])
 		}
-		dir = next
+		_ = repo.Close()
+		why, err := clients.WorkNotOnGitHub(filepath.Join(jobPath, owner, entry.Name()))
+		if err != nil {
+			return fmt.Sprintf("the repo folder of %s could not be looked at by git", repos[at])
+		}
+		if why != "" {
+			return fmt.Sprintf("the repo folder of %s %s", repos[at], why)
+		}
 	}
-	if dir != root {
-		return dir.Close()
+	return ""
+}
+
+// firstKeep says whether the folder name is kept for the first time since nairid started.
+func (f *JobFolders) firstKeep(name string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.kept[name] {
+		return false
 	}
-	return nil
+	f.kept[name] = true
+	return true
 }
 
 func (f *JobFolders) owned(rootPath, name string) bool {
