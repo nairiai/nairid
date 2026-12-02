@@ -116,37 +116,249 @@ func TestOutboundAttachments_OnlyRegularFilesAreUploaded(t *testing.T) {
 	}
 }
 
+// A job folder that is a link is replaced by a real folder: nothing is read from its target, and the target is untouched.
 func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
-	for _, jobID := range []string{"job_1", filepath.Join("nested", "job_1")} {
-		t.Run(jobID, func(t *testing.T) {
-			configDir := t.TempDir()
-			t.Setenv("NAIRI_CONFIG_DIR", configDir)
-			elsewhere := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(elsewhere, "job_1"), 0755); err != nil {
-				t.Fatal(err)
-			}
-			mustWrite(t, filepath.Join(elsewhere, "job_1", "secret.txt"), outsideSecret)
-			linked := filepath.Join(configDir, "attachments", strings.Split(jobID, string(filepath.Separator))[0])
-			if err := os.MkdirAll(filepath.Dir(linked), 0755); err != nil {
-				t.Fatal(err)
-			}
-			if jobID == "job_1" {
-				mustSymlink(t, filepath.Join(elsewhere, "job_1"), linked)
-			} else {
-				mustSymlink(t, elsewhere, linked)
-			}
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	secret := filepath.Join(elsewhere, "secret.txt")
+	mustWrite(t, secret, outsideSecret)
+	if err := os.Chmod(elsewhere, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(configDir, "attachments"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(configDir, "attachments", "job_1")
+	mustSymlink(t, elsewhere, linked)
 
-			if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
-				t.Errorf("scan of a linked folder gave %q, %v", files, err)
-			}
-			recorder, client := newUploadRecorder(t)
-			if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
-				t.Errorf("upload from a linked folder gave %v, %v", ids, err)
-			}
-			if got := recorder.uploaded(); len(got) != 0 {
-				t.Errorf("uploaded %v from a linked folder", got)
-			}
-		})
+	if files, err := ScanOutboundAttachments("job_1"); len(files) != 0 {
+		t.Errorf("scan of a linked folder gave %q, %v", files, err)
+	}
+	if err := os.Remove(linked); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, elsewhere, linked)
+	recorder, client := newUploadRecorder(t)
+	if ids, err := UploadOutboundAttachments(client, "job_1"); len(ids) != 0 {
+		t.Errorf("upload from a linked folder gave %v, %v", ids, err)
+	}
+	if got := recorder.uploaded(); len(got) != 0 {
+		t.Errorf("uploaded %v from a linked folder", got)
+	}
+
+	if info, err := os.Lstat(linked); err != nil || info.Mode().Type() != os.ModeDir {
+		t.Errorf("the job folder is not a real folder: %v, %v", info, err)
+	}
+	if content, err := os.ReadFile(secret); err != nil || string(content) != outsideSecret {
+		t.Errorf("the link's target changed: %q, %v", content, err)
+	}
+	if info, err := os.Stat(elsewhere); err != nil || info.Mode().Perm() != 0700 {
+		t.Errorf("the link's target folder changed: %v, %v", info, err)
+	}
+}
+
+// A file with more than one link is skipped and logged by name; clearing removes only its name in the folder.
+func TestOutboundAttachments_AHardLinkedFileIsNotUploaded(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	logs := testsupport.CaptureLog(t)
+	outsideFile := filepath.Join(t.TempDir(), "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	if err := os.Link(outsideFile, filepath.Join(jobDir, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := ScanOutboundAttachments("job_1")
+	if want := []string{filepath.Join(jobDir, "report.txt")}; err != nil || !slices.Equal(files, want) {
+		t.Errorf("scan found %q, %v; want %q", files, err, want)
+	}
+	recorder, client := newUploadRecorder(t)
+	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+		t.Errorf("upload gave %v, %v", ids, err)
+	}
+	if got := recorder.uploaded(); len(got) != 1 || got["report.txt"] != "the report" {
+		t.Errorf("uploaded %v, want only report.txt", got)
+	}
+	logged := logs.String()
+	if strings.Count(logged, "Skipping outbound attachment notes.txt: only regular files") != 1 {
+		t.Errorf("the skip of notes.txt is not logged once:\n%s", logged)
+	}
+	if strings.Contains(logged, outsideFile) || strings.Contains(logged, outsideSecret) {
+		t.Errorf("the log names the other name or the content:\n%s", logged)
+	}
+
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear changed the file's other name: %q, %v", content, err)
+	}
+}
+
+// A file that gains a second name after it was checked is not read.
+func TestOpenSameRegularFile_RefusesAFileThatGotASecondNameAfterTheCheck(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "a.txt"), "checked")
+	folder, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = folder.Close() }()
+	checked, err := folder.Lstat("a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(filepath.Join(dir, "a.txt"), filepath.Join(t.TempDir(), "second-name.txt")); err != nil {
+		t.Fatal(err)
+	}
+
+	file, err := openSameRegularFile(folder, "a.txt", checked)
+	if file != nil {
+		_ = file.Close()
+	}
+	if err == nil {
+		t.Error("opened a file with a second name")
+	}
+}
+
+// Clearing removes links themselves and never what they point to; sub-folders stay, as before.
+func TestClearOutboundAttachments_RemovesLinksButNotTheirTargets(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(filepath.Join(jobDir, "subdir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	mustSymlink(t, outsideFile, filepath.Join(jobDir, "link-to-file"))
+	mustSymlink(t, elsewhere, filepath.Join(jobDir, "link-to-folder"))
+	if err := syscall.Mkfifo(filepath.Join(jobDir, "pipe"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := os.ReadDir(jobDir)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "subdir" {
+		t.Errorf("after the clear the job folder holds %v (err %v), want only subdir", entries, err)
+	}
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("a link's target changed: %q, %v", content, err)
+	}
+}
+
+// The clear stays in the folder it opened: a link put in the folder's place after the open makes nothing elsewhere go.
+func TestRemoveAllButFolders_StaysInTheOpenedFolderWhenALinkTakesItsPlace(t *testing.T) {
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "report.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(t.TempDir(), "job_1")
+	if err := os.Mkdir(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+	folder, err := os.OpenRoot(jobDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = folder.Close() }()
+	if err := os.Rename(jobDir, jobDir+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	mustSymlink(t, elsewhere, jobDir)
+
+	if err := removeAllButFolders(folder); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear reached the link's target: %q, %v", content, err)
+	}
+	if _, err := os.Stat(filepath.Join(jobDir+".moved", "report.txt")); !os.IsNotExist(err) {
+		t.Errorf("the opened folder was not cleared: %v", err)
+	}
+}
+
+// A job folder swapped for a link while its files are uploaded makes the clear remove nothing the link points to.
+func TestClearOutboundAttachments_AFolderSwappedForALinkDuringTheUploadRemovesNothingElsewhere(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	elsewhere := t.TempDir()
+	outsideFile := filepath.Join(elsewhere, "outside.txt")
+	mustWrite(t, outsideFile, outsideSecret)
+	jobDir := filepath.Join(configDir, "attachments", "job_1")
+	if err := os.MkdirAll(jobDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(jobDir, "report.txt"), "the report")
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := os.Rename(jobDir, jobDir+".moved"); err != nil {
+			t.Errorf("move the folder: %v", err)
+		}
+		if err := os.Symlink(elsewhere, jobDir); err != nil {
+			t.Errorf("link the folder: %v", err)
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": "att_1"})
+	}))
+	t.Cleanup(server.Close)
+	client := clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
+
+	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+		t.Fatalf("upload gave %v, %v", ids, err)
+	}
+	if err := ClearOutboundAttachments("job_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if content, err := os.ReadFile(outsideFile); err != nil || string(content) != outsideSecret {
+		t.Errorf("the clear reached the link's target: %q, %v", content, err)
+	}
+	if info, err := os.Lstat(jobDir); err != nil || info.Mode().Type() != os.ModeDir {
+		t.Errorf("the job folder is not a real folder after the clear: %v, %v", info, err)
+	}
+}
+
+func TestOutboundAttachments_AJobIDThatIsNotAPlainNameReadsAndClearsNothing(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	mustWrite(t, filepath.Join(configDir, "settings.txt"), outsideSecret)
+	if err := os.MkdirAll(filepath.Join(configDir, "attachments", "nested", "job_1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(configDir, "attachments", "nested", "job_1", "report.txt"), "the report")
+
+	recorder, client := newUploadRecorder(t)
+	for _, jobID := range []string{"..", filepath.Join("nested", "job_1"), ""} {
+		if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
+			t.Errorf("scan of job ID %q gave %q, %v", jobID, files, err)
+		}
+		if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
+			t.Errorf("upload for job ID %q gave %v, %v", jobID, ids, err)
+		}
+		if err := ClearOutboundAttachments(jobID); err == nil {
+			t.Errorf("clear for job ID %q gave no error", jobID)
+		}
+	}
+	if got := recorder.uploaded(); len(got) != 0 {
+		t.Errorf("uploaded %v", got)
+	}
+	for _, kept := range []string{filepath.Join(configDir, "settings.txt"), filepath.Join(configDir, "attachments", "nested", "job_1", "report.txt")} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Errorf("%s is gone: %v", kept, err)
+		}
 	}
 }
 
@@ -176,7 +388,8 @@ func TestOpenSameRegularFile_RefusesWhatWasPutInPlaceOfTheCheckedFile(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(path); err != nil {
+			// Moved aside, not removed: a removed file's inode number could be given to the replacement.
+			if err := os.Rename(path, filepath.Join(t.TempDir(), "checked.txt")); err != nil {
 				t.Fatal(err)
 			}
 			if err := replace(path); err != nil {
