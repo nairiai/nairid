@@ -24,11 +24,14 @@ var startSavingTime = time.Minute
 // saving time lasts. After it, or when the save fails, the work stays on the agent: its commits on its
 // branch and its files set aside. Nobody can mention the agent for a dropped job, so no thread is told.
 func (mh *MessageHandler) saveWorkOfDroppedJob(saving context.Context, job models.JobData) {
-	if saving.Err() == nil {
-		mh.saveBeforeJobEnds(saving, job, false)
+	if !mh.jobsWorkBeforeItEnds(job) {
 		return
 	}
-	log.Warn("⏱️ The start's time for saving work is up; the work of job %s stays on the agent, not on GitHub", job.JobID)
+	if saving.Err() != nil {
+		log.Warn("⏱️ The start's time for saving work is up; the work of job %s stays on the agent, not on GitHub", job.JobID)
+	} else if !mh.saveWork(saving, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false) {
+		return
+	}
 	mh.keepBeforeJobEnds(job)
 }
 
