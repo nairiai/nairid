@@ -10,8 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"nairid/clients"
 	"nairid/core"
 	"nairid/models"
+	"nairid/usecases"
 )
 
 const lookOnlyWarningOf = "This is a look-only job, but the agent "
@@ -53,6 +55,9 @@ func TestALookOnlyTurnThatCommitsPushesOrOpensAPRIsToldOnce(t *testing.T) {
 			return func(dir string) { commit(r)(dir); push(r)(dir); prCreatedAt(r, time.Now()) }
 		}, want: "made a commit on branch %s and pushed it and opened a pull request.", ghLookups: 1},
 		"a push only": {act: push, want: "pushed branch %s.", ghLookups: 1},
+		"a commit on no branch": {act: func(r *safetyNetRepo) func(string) {
+			return func(dir string) { r.git(dir, "checkout", "-q", "--detach"); commit(r)(dir) }
+		}, want: "made a commit.", ghLookups: 0},
 		"a push to a branch with an older PR": {act: func(r *safetyNetRepo) func(string) {
 			return func(dir string) { prCreatedAt(r, time.Now().Add(-time.Hour)); push(r)(dir) }
 		}, want: "pushed branch %s.", ghLookups: 1},
@@ -87,34 +92,70 @@ func TestALookOnlyTurnThatCommitsPushesOrOpensAPRIsToldOnce(t *testing.T) {
 	}
 }
 
+// A branch name that is not a plain git name is not shown.
+func TestTheLookOnlyWarningNamesOnlyAPlainBranch(t *testing.T) {
+	for branch, want := range map[string]string{
+		"nairid/fix-1.2_b": "This is a look-only job, but the agent made a commit on branch nairid/fix-1.2_b and pushed it.",
+		"fix <@U123>":      "This is a look-only job, but the agent made a commit on another branch and pushed it.",
+		"fix`x`":           "This is a look-only job, but the agent made a commit on another branch and pushed it.",
+	} {
+		turn := usecases.LookOnlyTurn{LookOnlyChanges: clients.LookOnlyChanges{Committed: true, CommitBranch: branch, Pushed: []string{branch}}}
+		if got := lookOnlyWarning(turn); got != want {
+			t.Errorf("%q: got %q, want %q", branch, got, want)
+		}
+	}
+	pushed := usecases.LookOnlyTurn{LookOnlyChanges: clients.LookOnlyChanges{Pushed: []string{"fix <@U123>"}}, OpenedPR: true}
+	if got, want := lookOnlyWarning(pushed), "This is a look-only job, but the agent pushed another branch and opened a pull request."; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 // A look-only turn that reads, or reviews a colleague's branch by fetching and checking it out, gives
 // no warning and asks GitHub nothing.
 func TestALookOnlyTurnThatOnlyReadsOrChecksOutABranchIsNotWarned(t *testing.T) {
+	colleaguePushes := func(r *safetyNetRepo, committedAt time.Time) {
+		colleague := t.TempDir()
+		r.git(colleague, "clone", "-q", r.remote, ".")
+		r.git(colleague, "checkout", "-q", "-b", "feature")
+		writeIn(t, "feature.txt")(colleague)
+		r.git(colleague, "add", "feature.txt")
+		commit := exec.Command("git", "commit", "-q", "-m", "a colleague's change")
+		commit.Dir, commit.Env = colleague, append(os.Environ(), "GIT_COMMITTER_DATE="+committedAt.Format(time.RFC3339))
+		if out, err := commit.CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, out)
+		}
+		r.git(colleague, "push", "-q", "origin", "feature")
+	}
+	review := func(r *safetyNetRepo, dir string) {
+		r.git(dir, "fetch", "-q", "origin", "feature:refs/remotes/origin/feature")
+		r.git(dir, "checkout", "-q", "-b", "review-feature", "origin/feature")
+	}
+	cases := map[string]struct {
+		beforeTurn func(r *safetyNetRepo)
+		turn       func(r *safetyNetRepo) func(dir string)
+	}{
+		"reads": {turn: func(*safetyNetRepo) func(string) { return func(string) {} }},
+		"fetches a colleague's branch pushed during the turn and checks it out": {turn: func(r *safetyNetRepo) func(string) {
+			return func(dir string) { colleaguePushes(r, time.Now().Add(-time.Hour)); review(r, dir) }
+		}},
+		"checks out a colleague's branch fetched before the turn, from a clock that runs ahead": {
+			beforeTurn: func(r *safetyNetRepo) {
+				colleaguePushes(r, time.Now().Add(time.Hour))
+				r.git(r.repo, "fetch", "-q", "origin", "feature:refs/remotes/origin/feature")
+			},
+			turn: func(r *safetyNetRepo) func(string) { return func(dir string) { review(r, dir) } },
+		},
+	}
 	for _, setup := range safetyNetSetups {
-		for _, name := range []string{"reads", "checks out another branch"} {
+		for name, c := range cases {
 			t.Run(setup.name+", "+name, func(t *testing.T) {
 				agent := &turnScriptAgent{}
 				r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
-				colleague := t.TempDir()
-				r.git(colleague, "clone", "-q", r.remote, ".")
-				r.git(colleague, "checkout", "-q", "-b", "feature")
-				writeIn(t, "feature.txt")(colleague)
-				r.git(colleague, "add", "feature.txt")
-				older := exec.Command("git", "commit", "-q", "-m", "a colleague's change")
-				older.Dir, older.Env = colleague, append(os.Environ(), "GIT_COMMITTER_DATE=2026-11-01T12:00:00")
-				if out, err := older.CombinedOutput(); err != nil {
-					t.Fatalf("%v: %s", err, out)
-				}
-				r.git(colleague, "push", "-q", "origin", "feature")
-				review := func(string) {}
-				if name != "reads" {
-					review = func(dir string) {
-						r.git(dir, "fetch", "-q", "origin", "feature:refs/remotes/origin/feature")
-						r.git(dir, "checkout", "-q", "-b", "review-feature", "origin/feature")
-					}
-				}
-				agent.turns = []func(string){func(string) {}, review}
+				agent.turns = []func(string){func(string) {}, c.turn(r)}
 				r.start("j1", "cmsg_1", models.AgentModeAsk)
+				if c.beforeTurn != nil {
+					c.beforeTurn(r)
+				}
 
 				notices := r.reply("j1", "cmsg_2")
 
