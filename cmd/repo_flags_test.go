@@ -935,3 +935,36 @@ func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t 
 		}
 	}
 }
+
+// When no job owns a job folder and all its work is on GitHub, the job folders' clean-up removes it and its
+// worktree in each folder. Nothing is lost: the job's branch stays in each folder after the home one, as nothing
+// deletes a branch there.
+func TestRepoFlags_AJobFolderNoJobOwnsIsRemovedAndItsBranchStaysInTheOtherFolders(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	api := g.clonedRepo(t, parent, "acme/api")
+	web := g.clonedRepo(t, parent, "acme/web")
+	jobFolders, err := severalReposStart(t, []string{api, web})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, repos, done, err := jobFolders.MakeJobFolder("job_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	if state := folderState(t, g, web); !strings.Contains(state, "worktree "+repos[1].WorktreePath+"\n") {
+		t.Fatalf("the person's folder does not list the job's worktree:\n%s", state)
+	}
+
+	if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the job folder no job owns is still there: %v", err)
+	}
+	if state := folderState(t, g, web); strings.Contains(state, repos[1].WorktreePath) {
+		t.Errorf("the person's folder still lists the job's worktree:\n%s", state)
+	}
+	g.run(t, web, "rev-parse", "--verify", "--quiet", "refs/heads/"+repos[1].BranchName)
+}
