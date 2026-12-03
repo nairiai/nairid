@@ -234,6 +234,60 @@ func (g *GitClient) OpenPullRequestOfBranch(dir, branch string) (*OpenPullReques
 
 func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }
 
+// PullRequestOfBranch is the PR of a branch: its open PR, or else its newest. State is "open", "merged"
+// or "closed", and "" when the branch has no PR.
+type PullRequestOfBranch struct {
+	Number int
+	State  string
+}
+
+// PullRequestOfBranch asks GitHub once for the PRs whose head is branch in this repository.
+func (g *GitClient) PullRequestOfBranch(dir, branch string) (PullRequestOfBranch, error) {
+	cmd := newRepoCommand("gh", "pr", "list", "--head="+branch, "--state=all", "--json=number,state,isCrossRepository")
+	cmd.Dir = dir
+	output, err := g.executeWithRetryInDir(cmd, dir, "look up the PR of the job's branch")
+	if err != nil {
+		return PullRequestOfBranch{}, fmt.Errorf("failed to look up the PR of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
+	}
+	start := bytes.IndexByte(output, '[')
+	if start < 0 {
+		return PullRequestOfBranch{}, fmt.Errorf("failed to read the PR of %s: no list in gh's answer", branch)
+	}
+	var pullRequests []struct {
+		Number            int    `json:"number"`
+		State             string `json:"state"`
+		IsCrossRepository bool   `json:"isCrossRepository"`
+	}
+	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&pullRequests); err != nil {
+		return PullRequestOfBranch{}, fmt.Errorf("failed to read the PR of %s: %w", branch, err)
+	}
+	var found PullRequestOfBranch
+	for _, pullRequest := range pullRequests {
+		if pullRequest.IsCrossRepository || pullRequest.Number <= 0 {
+			continue
+		}
+		state := strings.ToLower(pullRequest.State)
+		if state == "open" {
+			return PullRequestOfBranch{Number: pullRequest.Number, State: state}, nil
+		}
+		if found.Number == 0 {
+			found = PullRequestOfBranch{Number: pullRequest.Number, State: state}
+		}
+	}
+	return found, nil
+}
+
+// CheckoutNewBranchFromOrigin makes branch at origin's base in dir and switches dir to it. The new
+// branch has no link to origin, and no other branch changes.
+func (g *GitClient) CheckoutNewBranchFromOrigin(dir, branch, base string) error {
+	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branch, "refs/remotes/origin/"+base, "--")
+	cmd.Dir = dir
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("git checkout failed: %w\nOutput: %s", err, RedactURLCredentials(string(output)))
+	}
+	return nil
+}
+
 // KeptRefs holds commits of the local default branch that were not on GitHub when nairid reset it.
 const KeptRefs = "refs/nairid/kept/"
 

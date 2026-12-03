@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"nairid/core/log"
-	"nairid/models"
 )
 
 // A branch with a commit that is not on GitHub, left behind the way an agent leaves it when it
@@ -58,20 +57,6 @@ func TestEndOfJobCleanupKeepsABranchWithCommitsNotOnGitHub(t *testing.T) {
 	}
 
 	r.requireBranchKept(branch)
-}
-
-func TestAnAbandonedJobKeepsABranchWithCommitsNotOnGitHub(t *testing.T) {
-	r := newPushRuleRepo(t, "main")
-	r.branchWithAnUnpushedCommit("nairid/abandoned-20261202-120000")
-	if err := r.uc.appState.UpdateJobData("j1", models.JobData{JobID: "j1", BranchName: "nairid/abandoned-20261202-120000"}); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := r.uc.AbandonJobAndCleanup("j1", "nairid/abandoned-20261202-120000"); err != nil {
-		t.Fatalf("AbandonJobAndCleanup: %v", err)
-	}
-
-	r.requireBranchKept("nairid/abandoned-20261202-120000")
 }
 
 func TestDeletingABranchThatIsOnGitHubStillWorks(t *testing.T) {

@@ -198,6 +198,36 @@ func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenP
 	return g.gitClient.OpenPullRequestOfBranch(g.folder(dir), branch)
 }
 
+// PullRequestOfBranch asks GitHub once, from dir, for the PR of branch.
+func (g *GitUseCase) PullRequestOfBranch(dir, branch string) (clients.PullRequestOfBranch, error) {
+	return g.gitClient.PullRequestOfBranch(g.folder(dir), branch)
+}
+
+// StartFreshBranch puts dir on a new job branch made from origin's newest default branch, and returns
+// it. The branch dir was on keeps all its commits, and git refuses the switch rather than drop a file.
+func (g *GitUseCase) StartFreshBranch(dir string) (string, error) {
+	dir = g.folder(dir)
+	if err := g.gitClient.FetchOrigin(); err != nil {
+		return "", err
+	}
+	defaultBranch := cmp.Or(g.gitClient.LearnPushTarget(dir).DefaultBranch(), g.gitClient.DefaultBranchKnownLocally(dir))
+	if defaultBranch == "" {
+		return "", errors.New("the default branch is not known")
+	}
+	branch, err := g.generateRandomBranchName()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate branch name: %w", err)
+	}
+	if g.worktreePool != nil {
+		g.worktreePool.LockBranches()
+		defer g.worktreePool.UnlockBranches()
+	}
+	if err := g.gitClient.CheckoutNewBranchFromOrigin(dir, branch, defaultBranch); err != nil {
+		return "", err
+	}
+	return branch, nil
+}
+
 // RepositoryURL is the web address of origin, for commit links.
 func (g *GitUseCase) RepositoryURL(dir string) (string, error) {
 	return g.gitClient.GetRemoteURLInWorktree(g.folder(dir))

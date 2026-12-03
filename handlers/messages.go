@@ -635,6 +635,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Assert that BranchName is never empty (only in repo mode)
 	keepFolder := false
+	branchDeleted := false
 	if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
@@ -657,34 +658,15 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		} else if jobData.WorktreePath != "" {
 			// Worktree mode: prepare the existing worktree for continuing the job
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
-			if err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName); err != nil {
-				// Check if error is due to remote branch being deleted
-				if strings.Contains(err.Error(), "remote branch deleted") {
-					log.Warn("⚠️ Remote branch deleted for job %s in worktree - abandoning job", payload.JobID)
-
-					// Cleanup worktree and abandon job
-					cleanupErr := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName)
-					abandonErr := mh.appState.RemoveJob(payload.JobID)
-
-					var systemMessage string
-					if cleanupErr != nil || abandonErr != nil {
-						systemMessage = fmt.Sprintf("Job failed: Remote branch '%s' was deleted (likely merged), but cleanup failed. Please check repository state.", jobData.BranchName)
-					} else {
-						systemMessage = fmt.Sprintf("Job abandoned: Remote branch '%s' was deleted (likely merged). Please start a new conversation.", jobData.BranchName)
-					}
-
-					systemErr := mh.sendSystemMessage(systemMessage, payload.ProcessedMessageID, payload.JobID)
-					if systemErr != nil {
-						log.Error("❌ Failed to send system message for abandoned job: %v", systemErr)
-					}
-
-					return fmt.Errorf("job abandoned: remote branch deleted")
-				}
-
+			if err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName); remoteBranchDeleted(err) {
+				log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
+				branchDeleted = true
+			} else if err != nil {
 				log.Error("❌ Failed to prepare worktree for job: %v", err)
 				return fmt.Errorf("failed to prepare worktree for job: %w", err)
+			} else {
+				log.Info("✅ Successfully prepared worktree for job: %s", jobData.WorktreePath)
 			}
-			log.Info("✅ Successfully prepared worktree for job: %s", jobData.WorktreePath)
 		} else {
 			// Regular branch mode: switch to the job's branch before continuing
 			if err := mh.gitUseCase.SwitchToJobBranch(jobData.BranchName); err != nil {
@@ -698,42 +680,19 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// Pull latest changes before continuing conversation (only in non-worktree mode)
 	// In worktree mode, PrepareWorktreeForJob already pulls latest changes
 	if jobData.WorktreePath == "" {
-		if err := mh.gitUseCase.PullLatestChanges(); err != nil {
-			// Check if error is due to remote branch being deleted
-			if strings.Contains(err.Error(), "remote branch deleted") {
-				log.Warn("⚠️ Remote branch deleted for job %s - abandoning job and cleaning up", payload.JobID)
-
-				// Abandon the job and cleanup
-				abandonErr := mh.gitUseCase.AbandonJobAndCleanup(payload.JobID, jobData.BranchName)
-
-				// Send system message to notify user (try even if cleanup fails)
-				var systemMessage string
-				if abandonErr != nil {
-					systemMessage = fmt.Sprintf("Job failed: Remote branch '%s' was deleted (likely merged), but cleanup failed: %v. Please check repository state.", jobData.BranchName, abandonErr)
-				} else {
-					systemMessage = fmt.Sprintf("Job abandoned: Remote branch '%s' was deleted (likely merged). Please start a new conversation.", jobData.BranchName)
-				}
-
-				systemErr := mh.sendSystemMessage(systemMessage, payload.ProcessedMessageID, payload.JobID)
-				if systemErr != nil {
-					log.Error("❌ Failed to send system message for abandoned job: %v", systemErr)
-				}
-
-				// Return the cleanup error if it occurred, otherwise return abandoned error
-				if abandonErr != nil {
-					log.Error("❌ Failed to abandon job and cleanup: %v", abandonErr)
-					return fmt.Errorf("failed to abandon job: %w", abandonErr)
-				}
-
-				return fmt.Errorf("job abandoned: remote branch deleted")
-			}
-
+		if err := mh.gitUseCase.PullLatestChanges(); remoteBranchDeleted(err) {
+			log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
+			branchDeleted = true
+		} else if err != nil {
 			log.Error("❌ Failed to pull latest changes: %v", err)
 			return fmt.Errorf("failed to pull latest changes: %w", err)
+		} else {
+			log.Info("✅ Pulled latest changes from remote")
 		}
-		log.Info("✅ Pulled latest changes from remote")
 	}
+	freshBranch := ""
 	if repoContext.IsRepoMode && !keepFolder {
+		freshBranch = mh.startFreshBranchIfPRIsDone(jobData, branchDeleted)
 		mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
 	}
 
@@ -815,8 +774,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(jobData),
+		FreshBranch:   freshBranch,
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
+	if freshBranch != "" && jobData.SessionHasRules {
+		// Claude Code keeps the system prompt of a session's first turn.
+		finalPrompt = freshBranch + "\n\n" + finalPrompt
+	}
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {

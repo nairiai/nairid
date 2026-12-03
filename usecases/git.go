@@ -1123,53 +1123,6 @@ func (g *GitUseCase) BranchExists(branchName string) (bool, error) {
 	return false, nil
 }
 
-// AbandonJobAndCleanup abandons a job due to deleted remote branch
-// This resets to the default branch and deletes the local branch
-func (g *GitUseCase) AbandonJobAndCleanup(jobID, branchName string) error {
-	log.Info("📋 Starting to abandon job %s and cleanup branch %s", jobID, branchName)
-
-	// Remove job from app state first (always do this, even in no-repo mode)
-	if err := g.appState.RemoveJob(jobID); err != nil {
-		log.Error("❌ Failed to remove job %s from state: %v", jobID, err)
-		return fmt.Errorf("failed to remove job from state: %w", err)
-	}
-
-	// Check if we're in repo mode - skip git operations if not
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		log.Info("📦 No-repo mode: Skipping branch cleanup for abandoned job")
-		return nil
-	}
-
-	// Switch to default branch to clean up state
-	if _, err := g.resetAndPullDefaultBranch(); err != nil {
-		log.Error("❌ Failed to reset and pull default branch: %v", err)
-		return fmt.Errorf("failed to reset to default branch: %w", err)
-	}
-
-	// Delete the local branch if it exists
-	branchExists, err := g.BranchExists(branchName)
-	if err != nil {
-		log.Error("❌ Failed to check if branch %s exists: %v", branchName, err)
-		return fmt.Errorf("failed to check if branch exists: %w", err)
-	}
-
-	if branchExists {
-		err := g.gitClient.DeleteLocalBranch(branchName)
-		if err != nil && !errors.Is(err, clients.ErrBranchNotOnGitHub) {
-			log.Error("❌ Failed to delete local branch %s: %v", branchName, err)
-			return fmt.Errorf("failed to delete local branch: %w", err)
-		}
-		if err == nil {
-			log.Info("🗑️ Deleted local branch: %s", branchName)
-		}
-	}
-
-	log.Info("✅ Successfully abandoned job and cleaned up")
-	log.Info("📋 Completed successfully - abandoned job and reset to default branch")
-	return nil
-}
-
 // =============================================================================
 // Worktree-based Concurrent Job Support
 // =============================================================================
