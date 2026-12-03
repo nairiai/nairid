@@ -20,6 +20,10 @@ var ErrReposBeingCloned = errors.New("the agent's other repos are still being cl
 // ErrReposNotCloned means a clone of the agent's other repos cannot be used until nairid restarts.
 var ErrReposNotCloned = errors.New("the agent's other repos could not all be cloned")
 
+// ErrJobFolderKept means the job has a folder from a start that did not finish, and it holds something that is
+// not known to be safe to lose. It stays as it is, and no folder is made.
+var ErrJobFolderKept = errors.New("the job's folder from an earlier start holds something not known to be safe to lose")
+
 // AgentJobFolders gives every new job of an agent with two or more repos its job folder. The folders are set
 // up once all the clones are there.
 type AgentJobFolders struct {
@@ -103,7 +107,7 @@ func (a *AgentJobFolders) jobFolders() (*JobFolders, error) {
 }
 
 // clearHalfMadeFolder removes the folder a job left when nairid stopped while making it, before the job was
-// saved, once all in it is known to be safe to lose. Anything else stays, and the new folder is not made.
+// saved, once all in it is known to be safe to lose. Anything else stays, and gives ErrJobFolderKept.
 func (f *JobFolders) clearHalfMadeFolder(jobID string) error {
 	if _, saved := f.appState.GetJobData(jobID); saved {
 		return nil
@@ -114,6 +118,9 @@ func (f *JobFolders) clearHalfMadeFolder(jobID string) error {
 	log.Info("📁 Job %s has a folder from before nairid restarted, removing it if all in it is safe to lose", jobID)
 	if err := f.CleanupOrphanedJobFolders(); err != nil {
 		return fmt.Errorf("failed to clear the old folder of job %s: %w", jobID, err)
+	}
+	if _, err := os.Lstat(filepath.Join(f.root, jobID)); !errors.Is(err, fs.ErrNotExist) {
+		return ErrJobFolderKept
 	}
 	return nil
 }

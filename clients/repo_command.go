@@ -19,6 +19,14 @@ import (
 // agentHomesDir is a var so tests can stand in for /home.
 var agentHomesDir = "/home"
 
+// SetAgentHomesDirForTest stands dir in for /home, for tests in other packages, and returns a function that
+// puts /home back.
+func SetAgentHomesDirForTest(dir string) (restore func()) {
+	original := agentHomesDir
+	agentHomesDir = dir
+	return func() { agentHomesDir = original }
+}
+
 // newRepoCommand builds a command that runs in the repo or a job worktree (git, gh, cat).
 // The agent can write there, hooks and config included, so in managed mode the command runs
 // as the agent user with the agent's env, never as nairid's user.
@@ -158,6 +166,18 @@ func MakeRepoDir(path string) error {
 		return nil
 	}
 	if output, err := newRepoCommand("mkdir", "-p", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
+// MakeNewRepoDir creates a folder in an agent-writable tree as MakeRepoDir does, but fails when anything is at
+// path already, so the folder it makes is new.
+func MakeNewRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		return os.Mkdir(path, 0o777)
+	}
+	if output, err := newRepoCommand("mkdir", "--", path).CombinedOutput(); err != nil {
 		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
 	}
 	return nil

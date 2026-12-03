@@ -130,11 +130,11 @@ func systemPromptsBeforeTurnRules(t *testing.T, handler *MessageHandler, tool st
 	var first string
 	switch {
 	case agentsOwnPrompt != "":
-		first = AppendModeInstructions(AppendOutboundAttachmentInstructions(AppendRepoContext(agentsOwnPrompt, repoContext, job.WorktreePath), attachments), mode)
+		first = AppendModeInstructions(AppendOutboundAttachmentInstructions(AppendRepoContext(agentsOwnPrompt, repoContext, job.WorktreePath, nil), attachments), mode)
 	case tool == "cursor":
-		first = AppendOutboundAttachmentInstructions(GetCursorSystemPrompt(mode, repoContext, job.WorktreePath), attachments)
+		first = AppendOutboundAttachmentInstructions(GetCursorSystemPrompt(mode, repoContext, job.WorktreePath, nil), attachments)
 	default:
-		first = AppendOutboundAttachmentInstructions(GetClaudeSystemPrompt(mode, repoContext, job.WorktreePath), attachments)
+		first = AppendOutboundAttachmentInstructions(GetClaudeSystemPrompt(mode, repoContext, job.WorktreePath, nil), attachments)
 	}
 	return []string{first, BuildOutboundAttachmentSystemPrompt(attachments)}
 }
@@ -213,7 +213,7 @@ func TestAnAgentWithNoRepositoryGetsOneLine(t *testing.T) {
 func TestTheOldPromptLinesAreGone(t *testing.T) {
 	for _, mode := range append(slices.Clone(mayChangeCodeModes), models.AgentModeAsk) {
 		for _, repo := range []*models.RepositoryContext{{IsRepoMode: true, RepoPath: "/srv/api"}, {}} {
-			for _, prompt := range []string{GetClaudeSystemPrompt(mode, repo, ""), GetCursorSystemPrompt(mode, repo, "")} {
+			for _, prompt := range []string{GetClaudeSystemPrompt(mode, repo, "", nil), GetCursorSystemPrompt(mode, repo, "", nil)} {
 				if strings.Contains(prompt, "Never create git commits or pull requests unless explicitly asked") ||
 					strings.Contains(prompt, "The system adds it automatically") {
 					t.Errorf("mode %q: a built-in prompt still has an old line:\n%s", mode, prompt)

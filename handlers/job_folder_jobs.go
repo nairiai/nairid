@@ -1,12 +1,14 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
+	"nairid/clients"
 	"nairid/core/log"
 	"nairid/models"
 	"nairid/usecases"
@@ -44,13 +46,11 @@ func usesJobFolder(job *models.JobData) bool {
 	return job != nil && len(job.Repos) >= 2
 }
 
-// startsInJobFolder says whether a start gets a job folder: a job laid out in one, or a new job of an agent with
-// two or more repos. An open job laid out as one repo keeps its layout.
+// startsInJobFolder says whether a start gets a job folder: a job laid out in one, or a job of an agent with two
+// or more repos that was never saved. A saved job laid out as one repo keeps its layout, also one stopped before
+// its session, which has none.
 func (mh *MessageHandler) startsInJobFolder(previous *models.JobData) bool {
-	if usesJobFolder(previous) {
-		return true
-	}
-	return mh.jobFolders != nil && (previous == nil || (previous.BranchName == "" && previous.WorktreePath == ""))
+	return usesJobFolder(previous) || mh.jobFolders != nil && previous == nil
 }
 
 type jobFolderStart struct {
@@ -81,8 +81,9 @@ func (mh *MessageHandler) startInJobFolder(payload models.StartConversationPaylo
 	case errors.Is(err, usecases.ErrReposNotCloned):
 		return nil, mh.holdJobStart(payload, reposBeingClonedText, reposNotReadyText, true)
 	case err != nil:
-		mh.forgetHeldStart(payload.ProcessedMessageID)
-		return nil, fmt.Errorf("failed to make the job folder: %w", err)
+		// A folder kept from a start that did not finish, or git failing: the thread is told no path.
+		log.Warn("⏸️ Job %s cannot get its job folder yet: %v", payload.JobID, err)
+		return nil, mh.holdJobStart(payload, reposBeingClonedText, reposNotReadyText, false)
 	}
 	mh.forgetHeldStart(payload.ProcessedMessageID)
 	return &jobFolderStart{repos[0].BranchName, folder, repos, done}, nil
@@ -104,52 +105,70 @@ func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 		log.Warn("⚠️ Failed to clean up queued messages for ended job %s: %v", jobID, err)
 	}
 	if err := mh.appState.RemoveJob(jobID); err != nil {
-		return fmt.Errorf("failed to remove ended job %s: %w", jobID, err)
+		log.Error("❌ Failed to remove ended job %s, its next message ends it again: %v", jobID, err)
 	}
 	return nil
 }
 
-type heldStart struct {
-	since time.Time
-	told  atomic.Bool
-}
-
 // noteMessageSeen keeps when a message of an agent with job folders first came, so a start that waits gives up
-// within the hour the backend offers it again.
+// within the hour the backend offers it again. A start that waits saves it in the state file.
 func (mh *MessageHandler) noteMessageSeen(processedMessageID string) {
 	if mh.jobFolders == nil || processedMessageID == "" {
 		return
 	}
 	now := time.Now()
-	mh.heldStarts.Range(func(key, value any) bool {
-		if now.Sub(value.(*heldStart).since) > jobStartHoldForgetTime {
-			mh.heldStarts.Delete(key)
+	mh.messagesSeen.Range(func(key, value any) bool {
+		if now.Sub(value.(time.Time)) > jobStartHoldForgetTime {
+			mh.messagesSeen.Delete(key)
 		}
 		return true
 	})
-	mh.heldStarts.LoadOrStore(processedMessageID, &heldStart{since: now})
+	mh.messagesSeen.LoadOrStore(processedMessageID, now)
 }
 
 func (mh *MessageHandler) forgetHeldStart(processedMessageID string) {
-	mh.heldStarts.Delete(processedMessageID)
+	mh.messagesSeen.Delete(processedMessageID)
+	if err := mh.appState.ForgetWaitingStart(processedMessageID); err != nil {
+		log.Warn("⚠️ Failed to forget the wait of message %s: %v", processedMessageID, err)
+	}
 }
 
-// holdJobStart leaves the message to be tried again, telling the thread once. After about an hour, or at once
-// when trying again cannot help, the thread gets the second text and the message is answered.
+// holdJobStart leaves the message to be tried again, telling the thread once, also across a restart. After
+// about an hour, or at once when trying again cannot help, the thread gets the second text and the message is
+// answered.
 func (mh *MessageHandler) holdJobStart(payload models.StartConversationPayload, waitsText, gaveUpText string, gaveUp bool) error {
-	value, _ := mh.heldStarts.LoadOrStore(payload.ProcessedMessageID, &heldStart{since: time.Now()})
-	held := value.(*heldStart)
-	if gaveUp || time.Since(held.since) >= jobStartHoldLimit {
+	since := time.Now()
+	if seen, ok := mh.messagesSeen.Load(payload.ProcessedMessageID); ok {
+		since = seen.(time.Time)
+	}
+	if waiting, waits := mh.appState.GetWaitingStart(payload.ProcessedMessageID); waits {
+		since = waiting.Since
+	}
+	if gaveUp || time.Since(since) >= jobStartHoldLimit {
 		log.Warn("⏸️ Job %s did not start: %s", payload.JobID, gaveUpText)
 		mh.forgetHeldStart(payload.ProcessedMessageID)
 		mh.sendNotice(gaveUpText, payload.ProcessedMessageID, payload.JobID)
 		return nil
 	}
 	log.Warn("⏸️ Job %s waits: %s", payload.JobID, waitsText)
-	if !held.told.Swap(true) {
+	toldBefore, err := mh.appState.TellWaitingStart(payload.ProcessedMessageID, since, time.Now().Add(-jobStartHoldForgetTime))
+	if err != nil {
+		log.Warn("⚠️ Failed to save that job %s waits, a restart may tell its thread again: %v", payload.JobID, err)
+	}
+	if !toldBefore {
 		mh.sendNotice(waitsText, payload.ProcessedMessageID, payload.JobID)
 	}
 	return errJobStartWaits
+}
+
+// toolContext keeps git, run by the coding tool of a job laid out in a job folder, from looking for a repository
+// above the job folder: the job folder is none, and the home folder it is in can be one. git still finds each
+// repo folder's own.
+func toolContext(ctx context.Context, repos []models.JobRepo, folder string) context.Context {
+	if len(repos) < 2 {
+		return ctx
+	}
+	return clients.WithGitCeiling(ctx, filepath.Dir(folder))
 }
 
 // jobFolderRule is the line the rules of a job laid out in a job folder get.

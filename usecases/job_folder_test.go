@@ -492,6 +492,11 @@ func TestCleanupOrphanedJobFolders_RemovesAFolderThatHoldsOnlyWhatIsSafeToLose(t
 				}
 			}
 		}},
+		{"a rules file the agent removed", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
+			if err := os.Remove(filepath.Join(folder, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
+		}},
 		{"a repo folder that is gone", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
 			if err := os.RemoveAll(repos[1].WorktreePath); err != nil {
 				t.Fatal(err)

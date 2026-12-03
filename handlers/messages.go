@@ -44,8 +44,8 @@ type MessageHandler struct {
 	waitingTold sync.Map
 	// Set for an agent with two or more repos: its new jobs get a job folder.
 	jobFolders JobFolderMaker
-	// Starts that wait for their job folder, by message.
-	heldStarts sync.Map
+	// When each message of an agent with job folders first came.
+	messagesSeen sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -413,13 +413,13 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Otherwise, fall back to the built-in defaults
 	var systemPrompt string
 	if payload.SystemPrompt != "" {
-		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath)
+		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath, jobRepos)
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 		systemPrompt = AppendModeInstructions(systemPrompt, payload.Mode)
 	} else {
-		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath)
+		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		if mh.claudeService.AgentName() == "cursor" {
-			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath)
+			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		}
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 	}
@@ -466,7 +466,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if worktreePath != "" {
 		log.Info("🌳 Starting Claude session in worktree: %s", worktreePath)
 	}
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
@@ -880,7 +880,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
 	toolFolder := mh.folderForFollowUp(jobData, repoContext)
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs

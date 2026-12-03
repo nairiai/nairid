@@ -30,6 +30,7 @@ type folderAgent struct {
 	session   string
 	writeTo   string // a repo folder in the job folder, as acme/web
 	duringRun func(workDir string)
+	toolRun   func(ctx context.Context, workDir string) // gets the context the tool's command is built with
 }
 
 func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*services.CLIAgentResult, error) {
@@ -37,8 +38,11 @@ func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*
 	a.kinds = append(a.kinds, kind)
 	a.workDirs = append(a.workDirs, workDir)
 	a.prompts = append(a.prompts, prompt)
-	session, writeTo, duringRun := a.session, a.writeTo, a.duringRun
+	session, writeTo, duringRun, toolRun := a.session, a.writeTo, a.duringRun, a.toolRun
 	a.mu.Unlock()
+	if toolRun != nil {
+		toolRun(ctx, workDir)
+	}
 	if writeTo != "" {
 		if err := os.WriteFile(filepath.Join(workDir, writeTo, "change.txt"), []byte("work"), 0o644); err != nil {
 			return nil, err
@@ -317,6 +321,8 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 	}{
 		{"the disk is almost full", usecases.ErrDiskAlmostFull, diskFullWaitsText, diskFullGaveUpText},
 		{"the clones are being made", usecases.ErrReposBeingCloned, reposBeingClonedText, reposNotReadyText},
+		{"a folder from a start that did not finish holds work", usecases.ErrJobFolderKept, reposBeingClonedText, reposNotReadyText},
+		{"git fails", errors.New("repo acme/web: git fetch failed in /home/agentrunner/repos/acme/web"), reposBeingClonedText, reposNotReadyText},
 	} {
 		t.Run(tc.why, func(t *testing.T) {
 			f := newJobFolderFixture(t)
@@ -333,8 +339,7 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 				t.Error("the waiting message was answered or shown as being worked on")
 			}
 
-			held, _ := f.handler.heldStarts.Load("cmsg_1")
-			held.(*heldStart).since = time.Now().Add(-jobStartHoldLimit)
+			anHourAgo(t, f.handler.appState, "cmsg_1")
 			f.handler.HandleMessage(start)
 
 			texts, reasons := f.sent(t)
@@ -353,6 +358,17 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// anHourAgo moves the start of a saved wait back by the time a start waits at most.
+func anHourAgo(t *testing.T, appState *models.AppState, processedMessageID string) {
+	t.Helper()
+	if err := appState.ForgetWaitingStart(processedMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appState.TellWaitingStart(processedMessageID, time.Now().Add(-jobStartHoldLimit), time.Time{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -382,7 +398,7 @@ func TestAStartMakesNoFolderUntilEveryCloneIsThere(t *testing.T) {
 }
 
 // nairid stopped after it made a job's folder and before it saved the job: the message comes again and the
-// job gets a new folder. A folder with work in it that is not on GitHub stays, and the job does not start.
+// job gets a new folder. A folder with work in it that is not on GitHub stays, and the job waits.
 func TestAStartAfterARestartWhileItsFolderWasMadeMakesItAgain(t *testing.T) {
 	f := newJobFolderFixture(t)
 	_, repos, done, err := f.jobFolders.MakeJobFolder("j1")
@@ -405,8 +421,8 @@ func TestAStartAfterARestartWhileItsFolderWasMadeMakesItAgain(t *testing.T) {
 	if err := os.WriteFile(work, []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.handler.handleStartConversation(context.Background(), startOf("j2", "cmsg_2")); err == nil {
-		t.Error("the job started over a folder with work that is not on GitHub")
+	if err := f.handler.handleStartConversation(context.Background(), startOf("j2", "cmsg_2")); !errors.Is(err, errJobStartWaits) {
+		t.Errorf("the start over a folder with work that is not on GitHub gave %v, want it to wait", err)
 	}
 	if _, err := os.Stat(work); err != nil {
 		t.Errorf("the work in the old folder is gone: %v", err)
