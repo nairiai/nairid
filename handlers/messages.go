@@ -41,6 +41,8 @@ type MessageHandler struct {
 	secureMode bool
 	// Messages whose thread was told that their turn waits, so a retry does not tell again.
 	waitingTold sync.Map
+	// Where the folder of each look-only job stood when its running turn began.
+	lookOnlyMarks sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -437,6 +439,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if worktreePath != "" {
 		log.Info("🌳 Starting Claude session in worktree: %s", worktreePath)
 	}
+	mh.markLookOnlyFolder(payload.JobID, payload.Mode, worktreePath)
 	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
@@ -801,6 +804,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
 	toolFolder := mh.folderForFollowUp(jobData, repoContext)
+	mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
 	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData

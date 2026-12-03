@@ -57,6 +57,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 		return false
 	}
 	if job.Mode == models.AgentModeAsk {
+		mh.warnAboutLookOnlyChanges(job, processedMessageID)
 		mh.setAsideLookOnlyWork(job)
 		return false
 	}

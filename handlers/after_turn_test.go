@@ -450,8 +450,8 @@ func TestALookOnlyJobCommitsAndPushesNothing(t *testing.T) {
 			if after := r.remoteBranches(); after != before {
 				t.Errorf("a look-only job changed the remote: %q", after)
 			}
-			if len(first)+len(second) != 0 {
-				t.Errorf("notices %q %q, want none", first, second)
+			if want := "This is a look-only job, but the agent made a commit on branch " + job.BranchName + "."; len(first) != 1 || first[0] != want || len(second) != 0 {
+				t.Errorf("notices %q %q, want only %q", first, second, want)
 			}
 			if r.setAside(usecases.NoJob) == "" {
 				t.Errorf("the files were not set aside")
