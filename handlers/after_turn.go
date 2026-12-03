@@ -15,16 +15,32 @@ import (
 	"nairid/usecases"
 )
 
-const workSavedText = "Work saved on branch %s. No PR is open."
+const workSavedText = "Work saved on %s. No PR is open."
 const secureModeText = "This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: %s"
 const couldNotSaveText = "Nairi could not save this work to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
 
 // secureModeDocsURL is the help page on letting an agent in secure mode push and open PRs.
 const secureModeDocsURL = "https://nairi.ai/docs/help/secure-mode-pull-requests"
 
-const turnWaitsText = "Nairi cannot start this turn: the agent's folder holds files of another task that could not be moved aside. Ask your admin to check the agent's folder."
+const turnWaitsText = "Nairi cannot start this turn: the agent's folder holds files of another job that could not be moved aside. %s"
 
-const pullNotUndoneText = "Nairi cannot start this turn: a git pull in the agent's folder stopped halfway and could not be undone. Ask your admin to check the agent's folder."
+const pullNotUndoneText = "Nairi cannot start this turn: the agent's folder could not be brought up to date with GitHub, and that could not be undone. %s"
+
+// The person can reach the agent's folder only on their own machine. Nairi runs a hosted agent (managed mode).
+const (
+	askAdminAboutFolderText = "Ask your admin to check the agent's folder."
+	contactSupportText      = "Contact Nairi support."
+)
+
+func folderHelpText() string {
+	if clients.AgentExecUser() != "" {
+		return contactSupportText
+	}
+	return askAdminAboutFolderText
+}
+
+func turnWaitsNotice() string     { return fmt.Sprintf(turnWaitsText, folderHelpText()) }
+func pullNotUndoneNotice() string { return fmt.Sprintf(pullNotUndoneText, folderHelpText()) }
 
 // pullConflictNote tells the agent, once, why its turn starts on a new branch. It is not posted.
 const pullConflictNote = "The old branch got new commits on GitHub that conflict with your work, so your work, with all its commits and files, moved to a fresh branch. You are on a fresh branch. The old branch was %s. Its PR, if it has one, does not get these commits."
@@ -35,7 +51,7 @@ func (mh *MessageHandler) tellPullNotUndone(jobID, processedMessageID string) {
 	if _, told := mh.pullNotUndoneTold.LoadOrStore(jobID, true); told {
 		return
 	}
-	mh.sendNotice(pullNotUndoneText, processedMessageID, jobID)
+	mh.sendNotice(pullNotUndoneNotice(), processedMessageID, jobID)
 }
 
 // tellTurnWaits tells the thread once per message that its turn waits for a folder nairid could not
@@ -44,7 +60,7 @@ func (mh *MessageHandler) tellTurnWaits(jobID, processedMessageID string) {
 	if _, told := mh.waitingTold.LoadOrStore(processedMessageID, true); told {
 		return
 	}
-	mh.sendNotice(turnWaitsText, processedMessageID, jobID)
+	mh.sendNotice(turnWaitsNotice(), processedMessageID, jobID)
 }
 
 // errFolderNotSafe: work of another job, or a person's files, could not be moved out of the folder,
@@ -193,7 +209,7 @@ func textSafeBranch(branch string) string {
 }
 
 func workSavedNotice(branch string, tellSecureMode bool) string {
-	text := fmt.Sprintf(workSavedText, textSafeBranch(branch))
+	text := fmt.Sprintf(workSavedText, branchPhrase(branch))
 	if tellSecureMode {
 		text += " " + fmt.Sprintf(secureModeText, secureModeDocsURL)
 	}
@@ -247,7 +263,8 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 
 // undoStoppedPull runs before a turn on a folder that is on no branch, which a pull nairid could not
 // undo leaves behind. Such a pull is undone now and the work read again. clients.ErrPullNotUndone means
-// it still cannot be undone, and the folder is not touched.
+// it still cannot be undone, and the folder is not touched, or that the folder could not be read after
+// the undo. Either way the turn waits and git's text goes to the log only.
 func (mh *MessageHandler) undoStoppedPull(dir string, work clients.FolderWork) (clients.FolderWork, error) {
 	err := mh.gitUseCase.UndoStoppedPull(dir)
 	if errors.Is(err, clients.ErrPullNotUndone) {
@@ -259,7 +276,8 @@ func (mh *MessageHandler) undoStoppedPull(dir string, work clients.FolderWork) (
 	log.Info("↩️ Undid a pull that had stopped in %q", dir)
 	again, readErr := mh.gitUseCase.FolderWork(dir)
 	if readErr != nil {
-		return work, fmt.Errorf("failed to read the folder after undoing a stopped pull: %w", readErr)
+		log.Error("❌ Failed to read the folder %q after undoing a stopped pull: %v", dir, readErr)
+		return work, clients.ErrPullNotUndone
 	}
 	return again, nil
 }

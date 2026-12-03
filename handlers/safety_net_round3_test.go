@@ -214,7 +214,7 @@ func TestAWaitingTurnIsToldOnce(t *testing.T) {
 		})
 	}
 
-	want := "Nairi cannot start this turn: the agent's folder holds files of another task that could not be moved aside. Ask your admin to check the agent's folder."
+	want := "Nairi cannot start this turn: the agent's folder holds files of another job that could not be moved aside. Ask your admin to check the agent's folder."
 	if notices := r.noticesOf("cmsg_2"); len(notices) != 1 || notices[0] != want {
 		t.Errorf("notices %q, want once %q", notices, want)
 	}

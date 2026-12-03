@@ -559,15 +559,17 @@ func TestAnAgentWithNoRepositoryGetsNoSaveAndNoNotice(t *testing.T) {
 	}
 }
 
-func TestABranchNameInATextHasOnlyThePlainCharactersOfAGitName(t *testing.T) {
+func TestABranchNameInATextIsShownOnlyWhenItIsAPlainGitName(t *testing.T) {
 	cases := map[string]string{
-		"nairid/fix-login_2.0": "nairid/fix-login_2.0",
-		"fix/<!here>`x`|y":     "fix/herexy",
-		"a@b\nc":               "abc",
+		"nairid/fix-login_2.0": "Work saved on branch nairid/fix-login_2.0. No PR is open.",
+		"fix/<!here>`x`|y":     "Work saved on another branch. No PR is open.",
+		"a@b\nc":               "Work saved on another branch. No PR is open.",
+		"@@@.":                 "Work saved on another branch. No PR is open.",
+		"":                     "Work saved on another branch. No PR is open.",
 	}
-	for name, shown := range cases {
-		if got := workSavedNotice(name, false); got != "Work saved on branch "+shown+". No PR is open." {
-			t.Errorf("%q gave %q", name, got)
+	for name, want := range cases {
+		if got := workSavedNotice(name, false); got != want {
+			t.Errorf("%q gave %q, want %q", name, got, want)
 		}
 	}
 }

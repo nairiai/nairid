@@ -271,8 +271,8 @@ func TestAPullThatCannotBeUndoneMakesTheJobWaitAndIsToldOnce(t *testing.T) {
 
 			for turn, id := range []string{"cmsg_2", "cmsg_3", "cmsg_4"} {
 				notices := runTurn(id)
-				if turn == 0 && (len(notices) != 1 || notices[0] != pullNotUndoneText) {
-					t.Errorf("turn 2 notices %q, want once %q", notices, pullNotUndoneText)
+				if turn == 0 && (len(notices) != 1 || notices[0] != pullNotUndoneNotice()) {
+					t.Errorf("turn 2 notices %q, want once %q", notices, pullNotUndoneNotice())
 				}
 				if turn > 0 && len(notices) != 0 {
 					t.Errorf("turn %d notices %q, want none", turn+2, notices)

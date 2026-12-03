@@ -303,7 +303,7 @@ func TestNoGitTextReachesAThread(t *testing.T) {
 		r.refuseEveryPush(refuse)
 		for _, notice := range r.start("j1", "cmsg_1", models.AgentModeExecute) {
 			if strings.ContainsAny(notice, "<>`|") || strings.Contains(notice, "!here") ||
-				(strings.HasPrefix(notice, "Work saved on") && !strings.HasPrefix(notice, "Work saved on branch ")) {
+				(strings.HasPrefix(notice, "Work saved on") && !strings.HasPrefix(notice, "Work saved on branch ") && notice != "Work saved on another branch. No PR is open.") {
 				t.Errorf("push refused %v: notice %q", refuse, notice)
 			}
 		}
