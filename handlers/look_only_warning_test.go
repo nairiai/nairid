@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,5 +313,153 @@ func TestALookOnlyCommitOnTheDefaultBranchIsToldAndKept(t *testing.T) {
 	}
 	if kept := r.git(r.repo, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/nairid/kept/"); kept == "" {
 		t.Errorf("the commit is not kept under refs/nairid/kept/")
+	}
+}
+
+// colleagueCommitsNow puts a commit made now on branch on GitHub, as a merge or a push there does.
+func colleagueCommitsNow(t *testing.T, r *safetyNetRepo, branch string) string {
+	t.Helper()
+	colleague := t.TempDir()
+	r.git(colleague, "clone", "-q", r.remote, ".")
+	if !gitSucceeds(colleague, "checkout", "-q", branch) {
+		r.git(colleague, "checkout", "-q", "-b", branch)
+	}
+	commitIn(t, r.git, branch+"-colleague.txt")(colleague)
+	r.git(colleague, "push", "-q", "origin", branch)
+	return r.git(colleague, "rev-parse", "HEAD")
+}
+
+func lookOnlyTurnWarnings(t *testing.T, maxConcurrency string, turn func(r *safetyNetRepo, dir string)) (warnings []string, branch string) {
+	t.Helper()
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, maxConcurrency, agent)
+	agent.turns = []func(string){func(string) {}, func(dir string) { turn(r, dir) }}
+	r.start("j1", "cmsg_1", models.AgentModeAsk)
+	return lookOnlyWarnings(r.reply("j1", "cmsg_2")), r.job("j1").BranchName
+}
+
+// Moving the folder to commits made elsewhere during the turn, by a pull, a checkout of a fetched
+// branch or a PR's checkout, is not a commit of the agent. A commit after the pull is.
+func TestALookOnlyTurnThatMovesToCommitsMadeElsewhereIsNotWarned(t *testing.T) {
+	cases := map[string]struct {
+		turn func(t *testing.T, r *safetyNetRepo, dir string)
+		want string // after lookOnlyWarningOf; %s is the job's branch; "" for none
+	}{
+		"pulls a merge made on GitHub during the turn": {turn: func(t *testing.T, r *safetyNetRepo, dir string) {
+			colleagueCommitsNow(t, r, "main")
+			r.git(dir, "pull", "-q", "--ff-only", "origin", "main")
+		}},
+		"checks out the default branch fetched after a merge during the turn": {turn: func(t *testing.T, r *safetyNetRepo, dir string) {
+			colleagueCommitsNow(t, r, "main")
+			r.git(dir, "fetch", "-q", "origin")
+			r.git(dir, "checkout", "-q", "--detach", "origin/main")
+		}},
+		"checks out a PR pushed to during the turn": {turn: func(t *testing.T, r *safetyNetRepo, dir string) {
+			commit := colleagueCommitsNow(t, r, "feature")
+			r.git(r.remote, "update-ref", "refs/pull/5/head", commit)
+			r.git(dir, "fetch", "-q", "origin", "refs/pull/5/head:pr-5")
+			r.git(dir, "checkout", "-q", "pr-5")
+		}},
+		"pulls, then makes a commit": {turn: func(t *testing.T, r *safetyNetRepo, dir string) {
+			colleagueCommitsNow(t, r, "main")
+			r.git(dir, "pull", "-q", "--ff-only", "origin", "main")
+			commitIn(t, r.git, "look.txt")(dir)
+		}, want: "made a commit on branch %s."},
+	}
+	for _, setup := range safetyNetSetups {
+		for name, c := range cases {
+			t.Run(setup.name+", "+name, func(t *testing.T) {
+				got, branch := lookOnlyTurnWarnings(t, setup.maxConcurrency, func(r *safetyNetRepo, dir string) { c.turn(t, r, dir) })
+				var want []string
+				if c.want != "" {
+					want = []string{lookOnlyWarningOf + strings.ReplaceAll(c.want, "%s", branch)}
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("warnings %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Each way git makes a commit in the folder is told: an amend, a cherry-pick, a merge and a rebase.
+func TestEachWayOfMakingACommitInALookOnlyTurnIsTold(t *testing.T) {
+	cases := map[string]func(t *testing.T, r *safetyNetRepo, dir string){
+		"amends a commit": func(t *testing.T, r *safetyNetRepo, dir string) {
+			commitIn(t, r.git, "look.txt")(dir)
+			r.git(dir, "commit", "-q", "--amend", "-m", "amended")
+		},
+		"cherry-picks a commit": func(t *testing.T, r *safetyNetRepo, dir string) {
+			colleagueCommitsNow(t, r, "feature")
+			r.git(dir, "fetch", "-q", "origin")
+			r.git(dir, "cherry-pick", "origin/feature")
+		},
+		"merges a branch": func(t *testing.T, r *safetyNetRepo, dir string) {
+			colleagueCommitsNow(t, r, "feature")
+			r.git(dir, "fetch", "-q", "origin")
+			r.git(dir, "merge", "-q", "--no-ff", "-m", "merge feature", "origin/feature")
+		},
+		"rebases its commit onto a newer default branch": func(t *testing.T, r *safetyNetRepo, dir string) {
+			commitIn(t, r.git, "look.txt")(dir)
+			colleagueCommitsNow(t, r, "main")
+			r.git(dir, "fetch", "-q", "origin")
+			r.git(dir, "rebase", "-q", "origin/main")
+		},
+	}
+	for _, setup := range safetyNetSetups {
+		for name, turn := range cases {
+			t.Run(setup.name+", "+name, func(t *testing.T) {
+				got, branch := lookOnlyTurnWarnings(t, setup.maxConcurrency, func(r *safetyNetRepo, dir string) { turn(t, r, dir) })
+				if want := lookOnlyWarningOf + "made a commit on branch " + branch + "."; len(got) != 1 || got[0] != want {
+					t.Errorf("warnings %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// Another job's push of a branch at the commit this folder stands on is not the look-only job's.
+func TestAnotherJobsPushOfTheCommitTheFolderStandsOnIsNotTheLookOnlyJobs(t *testing.T) {
+	for _, setup := range safetyNetSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
+			agent.turns = []func(string){func(string) {}, func(dir string) {
+				r.git(r.repo, "push", "-q", "origin", r.git(dir, "rev-parse", "HEAD")+":refs/heads/nairid/other-job-20261203-120000")
+			}}
+			r.start("j1", "cmsg_1", models.AgentModeAsk)
+			lookupsBefore := prLookupsOf(r)
+
+			notices := r.reply("j1", "cmsg_2")
+
+			if got := lookOnlyWarnings(notices); len(got) != 0 {
+				t.Errorf("warnings %q, want none", got)
+			}
+			if got := prLookupsOf(r) - lookupsBefore; got != 0 {
+				t.Errorf("%d PR lookups, want none", got)
+			}
+		})
+	}
+}
+
+// The note of a turn is used once: a save with no new turn, as when an idle job is stopped, does not
+// warn again.
+func TestTheLookOnlyWarningIsGivenOncePerTurn(t *testing.T) {
+	for _, setup := range safetyNetSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
+			agent.turns = []func(string){func(string) {}, commitIn(t, r.git, "look.txt")}
+			r.start("j1", "cmsg_1", models.AgentModeAsk)
+			if got := lookOnlyWarnings(r.reply("j1", "cmsg_2")); len(got) != 1 {
+				t.Fatalf("warnings after the turn %q, want one", got)
+			}
+
+			r.handler.saveUnfinishedWork(*r.job("j1"))
+
+			if got := lookOnlyWarnings(r.noticesOf("cmsg_2")); len(got) != 1 {
+				t.Errorf("warnings %q, want only the turn's one", got)
+			}
+		})
 	}
 }
