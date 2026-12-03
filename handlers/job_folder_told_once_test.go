@@ -98,9 +98,7 @@ func TestACouldNotSaveLineIsToldAgainForNewFilesWhileTheCommitIsRefused(t *testi
 	f.newTexts(t, &told)
 	web := filepath.Join(f.folderOf("j1"), "acme", "web")
 	hooks := filepath.Join(f.git(web, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n")
 	refused := []string{"Nairi could not save the work in acme/web to GitHub: the commit was refused. " +
 		"It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."}
 	for _, turn := range []struct {

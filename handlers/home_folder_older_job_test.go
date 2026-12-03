@@ -50,6 +50,7 @@ func TestAPersonsBranchInTheHomeFolderIsNotSavedForAJobAnOlderVersionLeftInProgr
 	f.handler.SetJobEvictor(dispatcher)
 	RecoverJobs(f.handler.appState, f.handler.gitUseCase, dispatcher, f.handler)
 	pool.StopWait()
+	waitForRecoveryPosts()
 
 	remote := f.remoteOf(t, f.api)
 	if refs := f.git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/mine"); refs != "" {

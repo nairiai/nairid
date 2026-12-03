@@ -65,6 +65,7 @@ func recoverAtStart(t *testing.T, r *safetyNetRepo) time.Duration {
 	RecoverJobs(r.handler.appState, r.handler.gitUseCase, dispatcher, r.handler)
 	took := time.Since(began)
 	pool.StopWait()
+	waitForRecoveryPosts()
 	return took
 }
 
