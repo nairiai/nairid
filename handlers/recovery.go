@@ -24,6 +24,10 @@ func RecoverJobs(
 ) {
 	log.Info("🔄 Starting job and message recovery process")
 
+	if messageHandler != nil {
+		messageHandler.beforeSender.Store(true)
+		defer messageHandler.beforeSender.Store(false)
+	}
 	allJobs := appState.GetAllJobs()
 	allQueuedMessages := appState.GetAllQueuedMessages()
 
@@ -53,6 +57,9 @@ func RecoverJobs(
 		jobAge := now.Sub(jobData.UpdatedAt)
 		if jobAge > 24*time.Hour {
 			log.Info("🗑️ Removing stale job %s (age: %v)", jobID, jobAge)
+			if messageHandler != nil {
+				messageHandler.saveBeforeJobEnds(jobData)
+			}
 			// Clean up worktree if present for stale jobs
 			if jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {

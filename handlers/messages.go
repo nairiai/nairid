@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"nairid/clients"
@@ -44,6 +45,8 @@ type MessageHandler struct {
 	waitingTold sync.Map
 	// Jobs whose thread was told that a pull in their folder could not be undone.
 	pullNotUndoneTold sync.Map
+	// Set while startup recovery runs, before the sender does: thread posts wait in the outbox.
+	beforeSender atomic.Bool
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -267,15 +270,22 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		})
 	}
 
-	// A job that starts over keeps what its thread was already told.
-	previous, _ := mh.appState.GetJobData(payload.JobID)
-	secureModeTold := previous != nil && previous.SecureModeTold
-
 	// Send processing message notification that agent is starting to process
 	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
 		return fmt.Errorf("failed to send processing message notification: %w", err)
 	}
+
+	// A start run again with several jobs at a time makes the job a new folder: the work its cut turn left
+	// in the old one is saved first.
+	if previous, _ := mh.appState.GetJobData(payload.JobID); previous != nil && previous.WorktreePath != "" &&
+		mh.gitUseCase.ShouldUseWorktrees() && mh.gitUseCase.WorktreeExists(previous.WorktreePath) {
+		mh.saveBeforeJobEnds(*previous)
+	}
+
+	// A job that starts over keeps what its thread was already told.
+	previous, _ := mh.appState.GetJobData(payload.JobID)
+	secureModeTold := previous != nil && previous.SecureModeTold
 
 	log.Info("🚀 Starting new conversation for job %s (message %d chars)", payload.JobID, len(payload.Message))
 
@@ -1198,7 +1208,11 @@ func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID strin
 		Type:    models.MessageTypeSystemMessage,
 		Payload: payload,
 	}
-	mh.messageSender.QueueMessage("cc_message", sysMsg)
+	if mh.beforeSender.Load() {
+		mh.messageSender.QueueMessageLater("cc_message", sysMsg)
+	} else {
+		mh.messageSender.QueueMessage("cc_message", sysMsg)
+	}
 	log.Info("⚙️ Queued system message: %s (message ID: %s)", message, sysMsg.ID)
 
 	return nil
