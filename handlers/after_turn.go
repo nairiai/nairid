@@ -250,7 +250,7 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 	if !work.Unsaved() {
 		return false, nil
 	}
-	jobsWork := job.UnsavedWork && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
+	jobsWork := job.MayHoldUnsavedWork() && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
 	if work.Dirty && (!jobsWork || job.FilesPutAway) {
 		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
 			log.Error("❌ Failed to set aside the files in the folder of job %s: %v", job.JobID, err)
@@ -356,16 +356,16 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 }
 
 // ownerOfSharedClone is the job whose turn was the last in the repository that all jobs share, while
-// that turn may have left work that is not on GitHub. That holds across a restart.
+// that turn may have left work that is not on GitHub. That holds across a restart and an update.
 func (mh *MessageHandler) ownerOfSharedClone() *models.JobData {
 	var last *models.JobData
 	for _, job := range mh.appState.GetAllJobs() {
-		if job.WorktreePath == "" && (last == nil || job.LastTurnAt.After(last.LastTurnAt)) {
+		if job.WorktreePath == "" && (last == nil || job.TurnBeganAt().After(last.TurnBeganAt())) {
 			found := job
 			last = &found
 		}
 	}
-	if last == nil || !last.UnsavedWork {
+	if last == nil || !last.MayHoldUnsavedWork() {
 		return nil
 	}
 	return last
@@ -408,7 +408,7 @@ func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 		mh.saveJobFolderBeforeItEnds(job, mh.sendNotice)
 		return
 	}
-	if usesJobFolder(&job) || !job.UnsavedWork || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
+	if usesJobFolder(&job) || !job.MayHoldUnsavedWork() || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
 	if job.WorktreePath == "" {

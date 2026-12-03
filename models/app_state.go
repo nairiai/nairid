@@ -103,6 +103,27 @@ type JobRepo struct {
 	FilesPutAway bool `json:"files_put_away,omitempty"`
 }
 
+// TurnCutShortOnAnOlderVersion: 0.0.143 and earlier saved a running turn as in progress and knew no
+// last_turn_at, which this version writes with every turn. Such a turn was cut short, for example by the
+// restart of the update, and the edits it left in the job's folder are the job's.
+func (job JobData) TurnCutShortOnAnOlderVersion() bool {
+	return job.Status == JobStatusInProgress && job.LastTurnAt.IsZero()
+}
+
+// MayHoldUnsavedWork: the job's last turn may have left work in its folder that is not on GitHub.
+func (job JobData) MayHoldUnsavedWork() bool {
+	return job.UnsavedWork || job.TurnCutShortOnAnOlderVersion()
+}
+
+// TurnBeganAt orders the turns in the repository that all jobs share. A turn an older version left in
+// progress began when that version last wrote it: after every turn it finished, before any of this version.
+func (job JobData) TurnBeganAt() time.Time {
+	if job.TurnCutShortOnAnOlderVersion() {
+		return job.UpdatedAt
+	}
+	return job.LastTurnAt
+}
+
 type JobPullRequest struct {
 	Number int    `json:"number"`
 	URL    string `json:"url,omitempty"`
