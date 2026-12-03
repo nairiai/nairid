@@ -68,6 +68,38 @@ type JobData struct {
 	// Whether the job's Claude Code session began with Nairi's rules in its system prompt. Claude Code keeps
 	// the system prompt of a session's first turn, so a session begun without them gets them in front of each message.
 	SessionHasRules bool `json:"session_has_rules,omitempty"`
+	// Whether the job's last turn ended with work that is not on GitHub yet. Work found in a folder before
+	// a turn is this job's to save only then. An older version pushed at the end of every turn.
+	UnsavedWork bool `json:"unsaved_work,omitempty"`
+	// When the job's last turn began or ended. In the repository that all jobs share, the job with the
+	// latest one owns the work found there while its UnsavedWork is true, also after a restart.
+	LastTurnAt time.Time `json:"last_turn_at,omitzero"`
+	// Whether the job's last save that failed left none of its files in its folder: they were committed,
+	// or set aside under its id. Files found in its folder later are then not its own.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
+	// Whether the job's thread was told once that the agent runs in secure mode.
+	SecureModeTold bool `json:"secure_mode_told,omitempty"`
+}
+
+// TurnCutShortOnAnOlderVersion: 0.0.143 and earlier saved a running turn as in progress and knew no
+// last_turn_at, which this version writes with every turn. Such a turn was cut short, for example by the
+// restart of the update, and the edits it left in the job's folder are the job's.
+func (job JobData) TurnCutShortOnAnOlderVersion() bool {
+	return job.Status == JobStatusInProgress && job.LastTurnAt.IsZero()
+}
+
+// MayHoldUnsavedWork: the job's last turn may have left work in its folder that is not on GitHub.
+func (job JobData) MayHoldUnsavedWork() bool {
+	return job.UnsavedWork || job.TurnCutShortOnAnOlderVersion()
+}
+
+// TurnBeganAt orders the turns in the repository that all jobs share. A turn an older version left in
+// progress began when that version last wrote it: after every turn it finished, before any of this version.
+func (job JobData) TurnBeganAt() time.Time {
+	if job.TurnCutShortOnAnOlderVersion() {
+		return job.UpdatedAt
+	}
+	return job.LastTurnAt
 }
 
 type JobPullRequest struct {
@@ -250,6 +282,43 @@ func (a *AppState) SetJobPullRequestID(jobID string, prID string) (bool, error) 
 		return false, nil
 	}
 	data.PullRequestID = prID
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
+// SetJobBranchName updates only the branch of an existing job under the lock, like SetJobPullRequestID.
+// Returns false if the job no longer exists.
+func (a *AppState) SetJobBranchName(jobID, branchName string) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	data.BranchName = branchName
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
+// ChangeJob changes an existing job under the lock, for callers whose copy of the job may be older
+// than what is stored. Returns false if the job no longer exists.
+func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	change(data)
+	data.PullRequests = storedPullRequests(data.PullRequests)
 
 	if err := a.persistStateLocked(); err != nil {
 		return true, fmt.Errorf("failed to persist state: %w", err)

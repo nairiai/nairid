@@ -167,9 +167,9 @@ func TestReleasedStop_PushesNothingOfATurnThatTimedOutAsItLanded(t *testing.T) {
 
 	turn := handler.turns.Begin("j1")
 	handler.turns.releaseAfterTurn("j1")
-	handler.saveTimedOutWork(models.JobData{
+	handler.saveUnfinishedWork(models.JobData{
 		JobID: "j1", Mode: models.AgentModeExecute, WorktreePath: worktree, BranchName: "agent-branch", ClaudeSessionID: "session-1",
-	}, &core.ErrSessionTimeout{Timeout: time.Hour, SessionID: "session-1", Err: errors.New("signal: killed")})
+	})
 	handler.turns.End("j1", turn)
 
 	if pushed := git(repo, "ls-remote", "--heads", "origin", "agent-branch"); pushed != "" {

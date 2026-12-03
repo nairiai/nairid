@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,28 @@ import (
 	"nairid/models"
 	"nairid/usecases"
 )
+
+// startSavingTime is the one time a start has for saving the work of jobs too old to recover. Recovery runs
+// before nairid answers any message. A healthy save takes about a second; a push to a remote that does not
+// answer never ends by itself, so it is stopped when the time is up. Asking the remote for its default
+// branch keeps its own 10 seconds, so a start waits for these saves at most about 75 seconds. A var so
+// tests can shorten it.
+var startSavingTime = time.Minute
+
+// saveWorkOfDroppedJob saves the work of a job too old to recover before it is dropped, while the start's
+// saving time lasts. After it, or when the save fails, the work stays on the agent: its commits on its
+// branch and its files set aside. Nobody can mention the agent for a dropped job, so no thread is told.
+func (mh *MessageHandler) saveWorkOfDroppedJob(saving context.Context, job models.JobData) {
+	if !mh.jobsWorkBeforeItEnds(job) {
+		return
+	}
+	if saving.Err() != nil {
+		log.Warn("⏱️ The start's time for saving work is up; the work of job %s stays on the agent, not on GitHub", job.JobID)
+	} else if !mh.saveWork(saving, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false) {
+		return
+	}
+	mh.keepBeforeJobEnds(job)
+}
 
 // RecoverJobs recovers both in-progress jobs and queued messages after agent restart
 // Phase 1: Recovers jobs that were in_progress when the agent restarted
@@ -24,6 +47,10 @@ func RecoverJobs(
 ) {
 	log.Info("🔄 Starting job and message recovery process")
 
+	if messageHandler != nil {
+		messageHandler.beforeSender.Store(true)
+		defer messageHandler.beforeSender.Store(false)
+	}
 	allJobs := appState.GetAllJobs()
 	allQueuedMessages := appState.GetAllQueuedMessages()
 
@@ -37,6 +64,8 @@ func RecoverJobs(
 	recoveredQueuedCount := 0
 	removedQueuedCount := 0
 	now := time.Now()
+	saving, savingDone := context.WithDeadline(context.Background(), now.Add(startSavingTime))
+	defer savingDone()
 
 	// Phase 1: Recover in-progress jobs
 
@@ -53,6 +82,9 @@ func RecoverJobs(
 		jobAge := now.Sub(jobData.UpdatedAt)
 		if jobAge > 24*time.Hour {
 			log.Info("🗑️ Removing stale job %s (age: %v)", jobID, jobAge)
+			if messageHandler != nil {
+				messageHandler.saveWorkOfDroppedJob(saving, jobData)
+			}
 			// Clean up worktree if present for stale jobs
 			if jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
