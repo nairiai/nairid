@@ -223,7 +223,7 @@ func runSafetyNetCase(t *testing.T, names []string, unsaved string, end turnEnd,
 			}
 			continue
 		}
-		savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branch, name))
+		savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, name)))
 		wantLookups++
 		if end == restartRecovery {
 			wantLookups++ // the recovered save, then the end of the recovered turn
