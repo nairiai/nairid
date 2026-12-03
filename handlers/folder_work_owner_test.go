@@ -180,12 +180,19 @@ func TestWorkOffTheJobsOwnBranchIsNotSavedForAJobAnOlderVersionLeftInProgress(t 
 	}
 }
 
+// cutTurnUnfinished makes j1's last message one whose turn never finished, as after a turn cut short: a start
+// recovery runs again is not taken for one already done.
+func cutTurnUnfinished(job *models.JobData) {
+	job.ProcessedMessageID, job.StartPayload, job.LastMessage = "cmsg_cut", nil, "do it"
+}
+
 // arrangeCutTurnOnDefaultBranch leaves j1 as nairid leaves a turn cut short by a stop, with its folder on the
 // default branch, a commit and a file on it. olderVersion saves the job as 0.0.143 did instead.
 func arrangeCutTurnOnDefaultBranch(t *testing.T, r *safetyNetRepo, sessionLess, olderVersion bool, updatedAt time.Time) *models.JobData {
 	t.Helper()
 	if _, err := r.handler.appState.ChangeJob("j1", func(job *models.JobData) {
 		job.Status, job.UnsavedWork, job.LastTurnAt, job.UpdatedAt = models.JobStatusInProgress, true, time.Now(), updatedAt
+		cutTurnUnfinished(job)
 		if sessionLess {
 			job.ClaudeSessionID = ""
 		}
@@ -278,6 +285,9 @@ func TestAStartRunAgainWhoseSaveFailsTellsTheThreadOnceAndKeepsTheWork(t *testin
 	r := newSafetyNetRepo(t, "2", agent)
 	r.start("j1", "cmsg_1", models.AgentModeExecute)
 	leaveCutShortTurn(t, r, true, time.Now())
+	if _, err := r.handler.appState.ChangeJob("j1", cutTurnUnfinished); err != nil {
+		t.Fatal(err)
+	}
 	r.refuseEveryPush(true)
 	told := len(noticesForJob(r, "j1"))
 
@@ -340,6 +350,7 @@ func TestALookOnlyJobsFilesAreKeptWhenItsFolderGoesAtStart(t *testing.T) {
 			}
 			if _, err := r.handler.appState.ChangeJob("j1", func(job *models.JobData) {
 				job.Status, job.LastTurnAt, job.UpdatedAt = models.JobStatusInProgress, time.Now(), updatedAt
+				cutTurnUnfinished(job)
 				if !tooOld {
 					job.ClaudeSessionID = ""
 				}
