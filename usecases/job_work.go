@@ -2,6 +2,9 @@ package usecases
 
 import (
 	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -41,6 +44,12 @@ type SavedWork struct {
 // the branch nairid made for the job. released is asked right before the commit and the push. Nothing
 // is forced, and whatever fails leaves the work in the folder. With nothing to save, nothing moves.
 func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
+	return g.SaveJobWorkWithin(context.Background(), dir, jobBranch, commitMessage, released)
+}
+
+// SaveJobWorkWithin is SaveJobWork whose push is stopped once ctx ends. The work then stays in the
+// folder, committed on its branch. Once ctx has ended, nothing in the folder is changed.
+func (g *GitUseCase) SaveJobWorkWithin(ctx context.Context, dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
 		return SavedWork{Branch: jobBranch}, nil
@@ -59,6 +68,9 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		return SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}, ErrJobReleased
 	}
 	saved := SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}
+	if err := ctx.Err(); err != nil {
+		return saved, fmt.Errorf("no time was left to save the work: %w", err)
+	}
 	var target *clients.PushTarget
 	if work.Branch != "" {
 		branch, pushTarget, err := g.branchToPush(dir, work.Branch, jobBranch)
@@ -89,7 +101,7 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 	if released != nil && released() {
 		return saved, ErrJobReleased
 	}
-	if err := g.gitClient.PushBranchFromWorktree(dir, saved.Branch, jobBranch, target); err != nil {
+	if err := g.gitClient.PushBranchFromWorktreeWithin(ctx, dir, saved.Branch, jobBranch, target); err != nil {
 		return saved, fmt.Errorf("%w: %w", ErrPushRefused, err)
 	}
 	saved.Pushed = true
@@ -147,13 +159,20 @@ func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {
 	return branch, nil
 }
 
-// CommitOf is the commit dir ("" for the repository itself) is on, "" when git cannot tell.
-func (g *GitUseCase) CommitOf(dir string) string {
-	commit, err := g.gitClient.GetLatestCommitHashInWorktree(g.folder(dir))
+// WorkStateOf names what dir ("" for the repository itself) holds: the commit it is on and a hash of its files
+// that are not committed, as git status lists them. "" when git cannot tell.
+func (g *GitUseCase) WorkStateOf(dir string) string {
+	dir = g.folder(dir)
+	commit, err := g.gitClient.GetLatestCommitHashInWorktree(dir)
 	if err != nil {
 		return ""
 	}
-	return commit
+	status, err := g.gitClient.ExecInDir(dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
+	if err != nil {
+		return ""
+	}
+	files := sha256.Sum256([]byte(status))
+	return commit + " " + hex.EncodeToString(files[:8])
 }
 
 // FolderWork says what dir ("" for the repository itself) holds that is not on GitHub.
@@ -164,6 +183,24 @@ func (g *GitUseCase) FolderWork(dir string) (clients.FolderWork, error) {
 // SetWorkAside moves the files dir has that are not committed under nairid's set-aside refs for owner.
 func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 	return g.gitClient.SetAsideIn(g.folder(dir), owner)
+}
+
+// LeaveForDefaultBranch checks out the default branch in the repository itself, the branch a new job starts
+// from, without pulling and without moving any branch: the branch it leaves keeps its commits. The default
+// branch is the one the clone knows, or else the one origin names.
+func (g *GitUseCase) LeaveForDefaultBranch() error {
+	dir := g.folder("")
+	name := cmp.Or(g.gitClient.DefaultBranchKnownLocally(dir), g.gitClient.LearnPushTarget(dir).DefaultBranch())
+	if name == "" {
+		return errors.New("the default branch is not known")
+	}
+	return g.gitClient.CheckoutBranch(name)
+}
+
+// KeepCommitsOnNoBranch keeps the commit dir is on under nairid's kept refs, for a folder on no branch
+// that is about to be removed.
+func (g *GitUseCase) KeepCommitsOnNoBranch(dir string) error {
+	return g.gitClient.KeepHeadIn(g.folder(dir))
 }
 
 // BringWorkBack puts owner's set-aside work back into dir, oldest first, only while dir holds nothing
@@ -232,7 +269,12 @@ func (g *GitUseCase) SaveSetAsideOnNewBranch(dir string, piece clients.SetAsideW
 
 // OpenPullRequestOfBranch asks GitHub for the open PR of branch, from dir.
 func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenPullRequest, error) {
-	return g.gitClient.OpenPullRequestOfBranch(g.folder(dir), branch)
+	return g.OpenPullRequestOfBranchWithin(context.Background(), dir, branch)
+}
+
+// OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends.
+func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*clients.OpenPullRequest, error) {
+	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.

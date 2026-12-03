@@ -198,7 +198,7 @@ func TestAJobFolderJobEndingWithWorkItCannotSaveKeepsItsFolderAndIsToldOnce(t *t
 	}
 
 	job := f.job(t, "j1")
-	f.handler.saveBeforeJobEnds(*job)
+	f.handler.saveBeforeJobEnds(context.Background(), *job, false)
 	want := []string{fmt.Sprintf(jobEndedUnsavedText, "branch "+branch+" in acme/web")}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Errorf("the job's end told %q, want %q", got, want)
@@ -217,7 +217,7 @@ func TestAJobFolderJobEndingWithWorkItCannotSaveKeepsItsFolderAndIsToldOnce(t *t
 func TestAJobFolderJobThatEndsSavesItsWorkFirst(t *testing.T) {
 	for name, ends := range map[string]func(f *jobFolderFixture, t *testing.T) []string{
 		"when it is idle": func(f *jobFolderFixture, t *testing.T) []string {
-			f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+			f.handler.saveBeforeJobEnds(context.Background(), *f.job(t, "j1"), false)
 			texts, _ := f.sent(t)
 			return texts
 		},
@@ -550,7 +550,7 @@ func TestARepositoryInsideARepoFolderIsToldOnceAndKeepsItsJobFolder(t *testing.T
 				}
 
 				if path == "job end idle and clean-up" {
-					f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+					f.handler.saveBeforeJobEnds(context.Background(), *f.job(t, "j1"), false)
 					if err := f.handler.appState.RemoveJob("j1"); err != nil {
 						t.Fatal(err)
 					}
@@ -618,7 +618,7 @@ func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *t
 			f.newTexts(t, &told)
 
 			job := f.job(t, "j1")
-			f.handler.saveBeforeJobEnds(*job)
+			f.handler.saveBeforeJobEnds(context.Background(), *job, false)
 			branch := f.job(t, "j1").Repos[1].BranchName
 			text, at := jobEndedUnsavedText, "the folder"
 			if tc.folderGone {
@@ -749,7 +749,7 @@ func TestTheSaveBeforeAJobEndsStoresItsResultForTheRepoItSaved(t *testing.T) {
 	before := f.job(t, "j1").Repos[0]
 	f.refusePushes(t, f.web, false)
 
-	f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+	f.handler.saveBeforeJobEnds(context.Background(), *f.job(t, "j1"), false)
 
 	job := f.job(t, "j1")
 	if job.UnsavedWork || !job.Repos[1].WorkOnGitHub || job.Repos[1].FilesPutAway {

@@ -86,3 +86,38 @@ func TestACouldNotSaveLineOfAJobFolderRepoIsToldOncePerState(t *testing.T) {
 	f.reply(t, "j1", "cmsg_10")
 	expect("turn 10, nothing new", nil)
 }
+
+// While acme/web's commit is refused, the agent leaves a new file in each of two turns. Each new file is new work
+// that is not on GitHub, so each is told; a turn that leaves nothing new is not.
+func TestACouldNotSaveLineIsToldAgainForNewFilesWhileTheCommitIsRefused(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.agent.duringRun = func(string) { f.leave(t, "j1", "acme/web", "first.txt") }
+	f.start(t, "j1", "cmsg_1")
+	f.agent.duringRun = nil
+	f.newTexts(t, &told)
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	hooks := filepath.Join(f.git(web, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
+	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	refused := []string{"Nairi could not save the work in acme/web to GitHub: the commit was refused. " +
+		"It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."}
+	for _, turn := range []struct {
+		name, message, file string
+		want                []string
+	}{
+		{"turn 2, a new file", "cmsg_2", "acme/web/a.txt", refused},
+		{"turn 3, another new file", "cmsg_3", "acme/web/b.txt", refused},
+		{"turn 4, nothing new", "cmsg_4", "", nil},
+	} {
+		if turn.file == "" {
+			f.reply(t, "j1", turn.message)
+		} else {
+			f.turnLeaving(t, "j1", turn.message, turn.file)
+		}
+		if got := f.newTexts(t, &told); strings.Join(got, "|") != strings.Join(turn.want, "|") {
+			t.Errorf("%s told %q, want %q", turn.name, got, turn.want)
+		}
+	}
+}

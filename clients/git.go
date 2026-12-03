@@ -1381,9 +1381,14 @@ func (g *GitClient) CommitInWorktree(worktreePath, message string) error {
 // job; when the default branch cannot be checked, only that one is pushed. target, when not nil, is
 // what LearnPushTarget said for this folder after the coding tool last ran.
 func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName, jobBranch string, target *PushTarget) error {
+	return g.PushBranchFromWorktreeWithin(context.Background(), worktreePath, branchName, jobBranch, target)
+}
+
+// PushBranchFromWorktreeWithin is PushBranchFromWorktree whose push is stopped once ctx ends.
+func (g *GitClient) PushBranchFromWorktreeWithin(ctx context.Context, worktreePath, branchName, jobBranch string, target *PushTarget) error {
 	log.Info("📋 Starting to push branch %s from worktree: %s", branchName, worktreePath)
 
-	output, err := g.pushBranch(worktreePath, branchName, jobBranch, target)
+	output, err := g.pushBranch(ctx, worktreePath, branchName, jobBranch, target)
 
 	if err != nil {
 		log.Error("❌ Git push failed in worktree: %v\nOutput: %s", err, string(output))
@@ -1409,8 +1414,8 @@ var PushTimeout = 5 * time.Minute
 // setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
 // and push options the clone's config adds are not sent. When the default branch could not be
 // checked, origin is asked once more right before the push, and nothing is pushed unless it names
-// a default branch other than this one.
-func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
+// a default branch other than this one. The push is stopped after PushTimeout, or once ctx ends.
+func (g *GitClient) pushBranch(ctx context.Context, dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
 	if target == nil {
 		target = g.LearnPushTarget(dir)
 	}
@@ -1422,7 +1427,7 @@ func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTa
 		log.Error("🛑 Not pushing: %v", err)
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), PushTimeout)
+	ctx, cancel := context.WithTimeout(ctx, PushTimeout)
 	defer cancel()
 	ref := "refs/heads/" + branchName
 	cmd := newRepoCommandContext(ctx, nil, "git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
@@ -1430,7 +1435,7 @@ func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTa
 	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
 	output, err := cmd.CombinedOutput()
 	if ctx.Err() != nil {
-		return output, fmt.Errorf("the push did not end within %s: %w", PushTimeout, ctx.Err())
+		return output, fmt.Errorf("the push did not end in time: %w", ctx.Err())
 	}
 	return output, err
 }

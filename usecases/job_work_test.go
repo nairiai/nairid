@@ -1,6 +1,7 @@
 package usecases
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -433,5 +434,39 @@ func TestBringWorkBackIsAllOrNothing(t *testing.T) {
 	}
 	if status := r.git(dir, "status", "--porcelain"); status != "" {
 		t.Errorf("the folder holds %q, want what it held before", status)
+	}
+}
+
+// A save whose time is already up leaves the folder as it is: nothing is committed, moved or pushed, and the
+// work is reported as not saved, with its files still in the folder.
+func TestSaveJobWorkWithin_NoTimeLeftLeavesTheWorkAsItIs(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.write(dir, "fix.txt", "fix\n")
+			before, head := r.remoteBranches(), r.git(dir, "rev-parse", "HEAD")
+			worktree := ""
+			if dir != r.repo {
+				worktree = dir
+			}
+			ended, cancel := context.WithCancel(context.Background())
+			cancel()
+
+			saved, err := r.uc.SaveJobWorkWithin(ended, worktree, r.job, SavedWorkCommitMessage, nil)
+
+			if err == nil || saved.Pushed || !saved.FilesLeft || saved.Branch != branch {
+				t.Fatalf("saved %+v, %v; want the work left unsaved in the folder on %s", saved, err, branch)
+			}
+			if after := r.git(dir, "rev-parse", "HEAD"); after != head {
+				t.Errorf("HEAD moved from %s to %s", head, after)
+			}
+			if after := r.remoteBranches(); after != before {
+				t.Errorf("remote branches changed from %q to %q", before, after)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "fix.txt")); err != nil {
+				t.Errorf("the file is not in the folder: %v", err)
+			}
+		})
 	}
 }

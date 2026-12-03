@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -54,10 +55,10 @@ type repoSaved struct {
 	pullRequest *clients.OpenPullRequest
 	isNew       bool
 	openPRURL   string
-	notSavedAt  string // the commit the work that could not be saved is on
+	notSavedAt  string // the commit and the files of the work that could not be saved
 }
 
-// couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's commit.
+// couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's state.
 func (result repoSaved) couldNotSaveTold() string {
 	return saveFailureReason(result.saveErr) + " " + result.notSavedAt
 }
@@ -71,14 +72,14 @@ var (
 // lookup, run for each of its repos. One repo that fails stops no other. A repo with nothing to save gets no
 // line, and a repo whose branch is not on GitHub is not looked up. It reports whether work that is not on
 // GitHub is still in a repo folder.
-func (mh *MessageHandler) saveJobFolderWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
+func (mh *MessageHandler) saveJobFolderWork(ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if job.Mode == models.AgentModeAsk {
 		for _, repo := range job.Repos {
 			mh.lookOnlyTurnEndedIn(job, repo)
 		}
 		return false
 	}
-	workLeft, _ = mh.saveRepos(job, processedMessageID, commitMessage, tellFailure, nil, mh.sendNotice)
+	workLeft, _ = mh.saveRepos(ctx, job, processedMessageID, commitMessage, tellFailure, nil, mh.sendNotice)
 	return workLeft
 }
 
@@ -96,9 +97,10 @@ func (mh *MessageHandler) lookOnlyTurnEndedIn(job models.JobData, repo models.Jo
 }
 
 // saveRepos saves the repos of a job that may change code, all of them or the ones only names, stores what it
-// did for each, and posts into the thread. It gives what it did for each repo it saved.
+// did for each, and posts into the thread. It gives what it did for each repo it saved. Its pushes and PR
+// lookups stop once ctx ends.
 func (mh *MessageHandler) saveRepos(
-	job models.JobData, processedMessageID, commitMessage string, tellFailure bool, only map[string]bool, post threadPoster,
+	ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool, only map[string]bool, post threadPoster,
 ) (workLeft bool, results []repoSaved) {
 	released := func() bool { return mh.turns.isReleased(job.JobID) }
 	if released() {
@@ -124,7 +126,7 @@ func (mh *MessageHandler) saveRepos(
 		}
 		repo.PullRequests = known[repo.Repo]
 		repo.CouldNotSaveTold = told[repo.Repo]
-		result, err := mh.saveRepoWork(job, repo, commitMessage, released)
+		result, err := mh.saveRepoWork(ctx, job, repo, commitMessage, released)
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work in %s was pushed; nothing more is pushed for it", job.JobID, repo.Repo)
 			return true, nil
@@ -195,7 +197,7 @@ func (mh *MessageHandler) saveRepos(
 }
 
 // saveRepoWork is the safety net and the PR lookup of saveWork in one repo folder of a job.
-func (mh *MessageHandler) saveRepoWork(job models.JobData, repo models.JobRepo, commitMessage string, released func() bool) (repoSaved, error) {
+func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, repo models.JobRepo, commitMessage string, released func() bool) (repoSaved, error) {
 	result := repoSaved{repo: repo}
 	result.repo.WorkOnGitHub = false
 	if err := usecases.CheckJobRepoFolder(job.WorktreePath, repo); err != nil {
@@ -204,13 +206,13 @@ func (mh *MessageHandler) saveRepoWork(job models.JobData, repo models.JobRepo, 
 		return result, nil
 	}
 	jobBranch := cmp.Or(repo.BranchName, job.BranchName)
-	saved, saveErr := mh.gitUseCase.SaveJobWork(repo.WorktreePath, jobBranch, commitMessage, released)
+	saved, saveErr := mh.gitUseCase.SaveJobWorkWithin(ctx, repo.WorktreePath, jobBranch, commitMessage, released)
 	if errors.Is(saveErr, usecases.ErrJobReleased) {
 		return result, saveErr
 	}
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s in %s: %v", job.JobID, repo.Repo, saveErr)
-		result.notSavedAt = mh.gitUseCase.CommitOf(repo.WorktreePath)
+		result.notSavedAt = mh.gitUseCase.WorkStateOf(repo.WorktreePath)
 	} else {
 		result.repo.CouldNotSaveTold = ""
 	}
@@ -218,7 +220,7 @@ func (mh *MessageHandler) saveRepoWork(job models.JobData, repo models.JobRepo, 
 
 	lookupErr := errBranchNotOnGitHub
 	if saved.Branch != "" && (saved.Pushed || mh.gitUseCase.BranchIsOnGitHub(repo.WorktreePath, saved.Branch)) {
-		result.pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(repo.WorktreePath, saved.Branch)
+		result.pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchWithin(ctx, repo.WorktreePath, saved.Branch)
 		if lookupErr != nil {
 			log.Warn("⚠️ Failed to look up the open PR of job %s in %s: %v", job.JobID, repo.Repo, lookupErr)
 		}
@@ -356,7 +358,7 @@ func (mh *MessageHandler) keepWorkInJobFolderRepos(job models.JobData) error {
 		}
 	}
 	if len(retry) > 0 {
-		mh.saveRepos(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false, retry, mh.sendNotice)
+		mh.saveRepos(context.Background(), job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false, retry, mh.sendNotice)
 	}
 	return nil
 }
@@ -364,8 +366,9 @@ func (mh *MessageHandler) keepWorkInJobFolderRepos(job models.JobData) error {
 // saveJobFolderBeforeItEnds runs the safety net once more before a job laid out in a job folder ends, so the
 // clean-up can remove its folder. Work it still cannot save keeps the folder, and the thread is told once on
 // which branches it is. Where the agent removed a repo folder itself, only that repo's commits are left, on its
-// branch in the agent's clone, so the text then does not say the work is in the agent's folder.
-func (mh *MessageHandler) saveJobFolderBeforeItEnds(job models.JobData, post threadPoster) {
+// branch in the agent's clone, so the text then does not say the work is in the agent's folder. Once ctx has
+// ended nothing is sent: the work stays where it is, and is told the same way.
+func (mh *MessageHandler) saveJobFolderBeforeItEnds(ctx context.Context, job models.JobData, post threadPoster) {
 	if job.Mode == models.AgentModeAsk || !job.UnsavedWork {
 		return
 	}
@@ -375,7 +378,7 @@ func (mh *MessageHandler) saveJobFolderBeforeItEnds(job models.JobData, post thr
 			unsaved[repo.Repo] = true
 		}
 	}
-	_, results := mh.saveRepos(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false, unsaved, post)
+	_, results := mh.saveRepos(ctx, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false, unsaved, post)
 	var where []string
 	text := jobEndedUnsavedText
 	for _, result := range results {

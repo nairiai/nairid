@@ -219,9 +219,22 @@ type OpenPullRequest struct {
 // A PR from a fork with a branch of the same name is not this repository's. It returns nil when there
 // is none.
 func (g *GitClient) OpenPullRequestOfBranch(dir, branch string) (*OpenPullRequest, error) {
-	cmd := newRepoCommand("gh", "pr", "list", "--head="+branch, "--state=open", "--json=number,url,createdAt,isCrossRepository")
+	return g.OpenPullRequestOfBranchWithin(context.Background(), dir, branch)
+}
+
+// OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends. A ctx that can end
+// gets one try, with no retries after it.
+func (g *GitClient) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*OpenPullRequest, error) {
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=open", "--json=number,url,createdAt,isCrossRepository")
 	cmd.Dir = dir
-	output, err := g.executeWithRetryInDir(cmd, dir, "look up the open PR of the job's branch")
+	var output []byte
+	var err error
+	if ctx.Done() == nil {
+		output, err = g.executeWithRetryInDir(cmd, dir, "look up the open PR of the job's branch")
+	} else {
+		configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+		output, err = cmd.CombinedOutput()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the open PR of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}
@@ -352,6 +365,20 @@ func (g *GitClient) KeepCommitsNotOnOrigin(branch string) {
 		return
 	}
 	log.Warn("📌 Commits on %s that are not on GitHub are kept under %s", branch, ref)
+}
+
+// KeepHeadIn keeps the commit dir is on under KeptRefs, so commits on no branch outlive the folder.
+func (g *GitClient) KeepHeadIn(dir string) error {
+	commit, err := repoGitOutput(dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return fmt.Errorf("failed to read the commit of %s: %w", dir, err)
+	}
+	ref := KeptRefs + time.Now().UTC().Format("20060102-150405") + "-" + commit[:min(7, len(commit))]
+	if _, err := repoGitOutput(dir, "update-ref", ref, commit); err != nil {
+		return fmt.Errorf("failed to keep the commit of %s: %w", dir, err)
+	}
+	log.Warn("📌 Commits on no branch in %s that are not on GitHub are kept under %s", dir, ref)
+	return nil
 }
 
 // refInFiles reads a ref of the repository at repo from its files, without running git. found is false
