@@ -67,6 +67,10 @@ func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
 }
 
 func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
+	if usesJobFolder(&job) {
+		// The work stays in the job folder's repos, which the clean-up keeps while any of it is not on GitHub.
+		return job.Mode != models.AgentModeAsk
+	}
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return false
 	}
@@ -354,7 +358,7 @@ func (mh *MessageHandler) ownerOfSharedClone() *models.JobData {
 // The job owns the repository's work from here on. Files that do not go back cleanly are saved on a new
 // branch instead, and the thread is told where they are.
 func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageID string) {
-	if job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
+	if usesJobFolder(&job) || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
@@ -383,7 +387,7 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 // that still cannot be committed are set aside under the job's id, which outlives the folder. The
 // shared repository of one job at a time is saved only while this job owns its work and no turn runs.
 func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
-	if !job.UnsavedWork || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
+	if usesJobFolder(&job) || !job.UnsavedWork || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
 	if job.WorktreePath == "" {
@@ -407,7 +411,7 @@ func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 // setAsideBeforeRemoval sets aside the files of a job folder that is about to be removed, under the
 // job's id.
 func (mh *MessageHandler) setAsideBeforeRemoval(job models.JobData) {
-	if job.WorktreePath == "" {
+	if usesJobFolder(&job) || job.WorktreePath == "" {
 		return
 	}
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)

@@ -79,6 +79,17 @@ type JobData struct {
 	FilesPutAway bool `json:"files_put_away,omitempty"`
 	// Whether the job's thread was told once that the agent runs in secure mode.
 	SecureModeTold bool `json:"secure_mode_told,omitempty"`
+	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
+	Repos []JobRepo `json:"repos,omitempty"`
+}
+
+// JobRepo is one repo of a job in a job folder.
+type JobRepo struct {
+	Repo         string           `json:"repo"` // as in acme/api
+	ClonePath    string           `json:"clone_path"`
+	WorktreePath string           `json:"worktree_path"`
+	BranchName   string           `json:"branch_name"`
+	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
 }
 
 type JobPullRequest struct {
@@ -133,7 +144,36 @@ func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
 func copyOfJob(job *JobData) JobData {
 	copied := *job
 	copied.PullRequests = slices.Clone(job.PullRequests)
+	copied.Repos = copyOfRepos(job.Repos)
 	return copied
+}
+
+func copyOfRepos(repos []JobRepo) []JobRepo {
+	copied := slices.Clone(repos)
+	for i := range copied {
+		copied[i].PullRequests = slices.Clone(copied[i].PullRequests)
+	}
+	return copied
+}
+
+// An older version reads only the job's own branch and folder. With the branch name and the job folder there,
+// it ends the job with an error at its next turn: an empty branch name would crash it, and the folder of one
+// repo would let it go on in that repo alone.
+func checkJobFolderJob(job JobData) error {
+	if len(job.Repos) == 0 {
+		return nil
+	}
+	if job.BranchName == "" {
+		return fmt.Errorf("job %s has repos but no branch name", job.JobID)
+	}
+	for _, repo := range job.Repos {
+		inside, err := filepath.Rel(job.WorktreePath, repo.WorktreePath)
+		if job.WorktreePath == "" || err != nil || inside == "." || !filepath.IsLocal(inside) {
+			return fmt.Errorf("job %s has repos, so its folder must be the job folder that holds them, not %q",
+				job.JobID, job.WorktreePath)
+		}
+	}
+	return nil
 }
 
 // QueuedMessage represents a message that has been queued for processing but not yet started
@@ -168,6 +208,14 @@ type PersistedState struct {
 	// ProcessedMessageID → when its turn finished. Redeliveries of these are acked, not rerun.
 	DoneMessages map[string]time.Time      `json:"done_messages,omitempty"`
 	Outbox       map[string]*OutboxMessage `json:"outbox,omitempty"`
+	// ProcessedMessageID → a start that waits for its job folder. Written only while one waits.
+	WaitingStarts map[string]WaitingStart `json:"waiting_starts,omitempty"`
+}
+
+// WaitingStart is a start that waits for its job folder: since when, and whether its thread was told.
+type WaitingStart struct {
+	Since time.Time `json:"since"`
+	Told  bool      `json:"told,omitempty"`
 }
 
 // LoadedState represents the result of loading persisted state from disk
@@ -178,6 +226,7 @@ type LoadedState struct {
 	SeenMessages   map[string]time.Time
 	DoneMessages   map[string]time.Time
 	Outbox         map[string]*OutboxMessage
+	WaitingStarts  map[string]WaitingStart
 	Loaded         bool // Indicates whether state was successfully loaded from disk
 }
 
@@ -188,6 +237,7 @@ type AppState struct {
 	queuedMessages map[string]*QueuedMessage
 	doneMessages   map[string]time.Time
 	outbox         map[string]*OutboxMessage
+	waitingStarts  map[string]WaitingStart
 	statePath      string
 	repoContext    *RepositoryContext
 	mutex          sync.RWMutex
@@ -201,6 +251,7 @@ func NewAppState(agentID string, statePath string) *AppState {
 		queuedMessages: make(map[string]*QueuedMessage),
 		doneMessages:   make(map[string]time.Time),
 		outbox:         make(map[string]*OutboxMessage),
+		waitingStarts:  make(map[string]WaitingStart),
 		statePath:      statePath,
 		repoContext:    &RepositoryContext{}, // Initialize with empty context
 	}
@@ -236,9 +287,13 @@ func (a *AppState) GetAgentID() string {
 
 // UpdateJobData updates or creates job data for a given JobID
 func (a *AppState) UpdateJobData(jobID string, data JobData) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -415,6 +470,9 @@ func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error 
 // be sent, and the message as done. Written apart, a crash between them gives a second reply:
 // a job still in progress is run again, and a message not yet done is delivered again.
 func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[data.JobID]
@@ -422,6 +480,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
 		a.outbox[reply.ID] = reply
@@ -459,6 +518,7 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	for jobID, jobData := range jobs {
 		copied := *jobData
 		copied.PullRequests = storedPullRequests(jobData.PullRequests)
+		copied.Repos = copyOfRepos(jobData.Repos)
 		a.jobs[jobID] = &copied
 	}
 	for msgID, queuedMsg := range queued {
@@ -508,6 +568,63 @@ func (a *AppState) CleanupDoneMessages(cutoff time.Time) error {
 	}
 
 	return nil
+}
+
+// GetWaitingStart gives the saved wait of a start, if it waits.
+func (a *AppState) GetWaitingStart(processedMessageID string) (WaitingStart, bool) {
+	a.mutex.RLock()
+	defer a.mutex.RUnlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	return start, waits
+}
+
+// TellWaitingStart saves that a start waits since since, unless it waits already, and that its thread is
+// told. It says whether the thread was told before, and writes only when that changes. Waits that began before
+// forgetBefore are forgotten.
+func (a *AppState) TellWaitingStart(processedMessageID string, since, forgetBefore time.Time) (toldBefore bool, err error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	if waits && start.Told {
+		return true, nil
+	}
+	if !waits {
+		start.Since = since
+	}
+	for id, other := range a.waitingStarts {
+		if other.Since.Before(forgetBefore) {
+			delete(a.waitingStarts, id)
+		}
+	}
+	start.Told = true
+	a.waitingStarts[processedMessageID] = start
+	if err := a.persistStateLocked(); err != nil {
+		return false, fmt.Errorf("failed to persist state: %w", err)
+	}
+	return false, nil
+}
+
+// ForgetWaitingStart forgets the wait of a start that runs or gave up.
+func (a *AppState) ForgetWaitingStart(processedMessageID string) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	if _, waits := a.waitingStarts[processedMessageID]; !waits {
+		return nil
+	}
+	delete(a.waitingStarts, processedMessageID)
+	if err := a.persistStateLocked(); err != nil {
+		return fmt.Errorf("failed to persist state: %w", err)
+	}
+	return nil
+}
+
+// RestoreWaitingStarts puts back the waits a state file held. The Restore that follows writes them.
+func (a *AppState) RestoreWaitingStarts(starts map[string]WaitingStart) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	for id, start := range starts {
+		a.waitingStarts[id] = start
+	}
 }
 
 func (a *AppState) AddOutboxMessage(msg OutboxMessage) error {
@@ -563,6 +680,7 @@ func (a *AppState) persistStateLocked() error {
 		QueuedMessages: a.queuedMessages,
 		DoneMessages:   a.doneMessages,
 		Outbox:         a.outbox,
+		WaitingStarts:  a.waitingStarts,
 	}
 
 	// Marshal to JSON with pretty printing
@@ -707,6 +825,7 @@ func LoadState(statePath string) (*LoadedState, error) {
 		SeenMessages:   state.SeenMessages,
 		DoneMessages:   state.DoneMessages,
 		Outbox:         state.Outbox,
+		WaitingStarts:  state.WaitingStarts,
 		Loaded:         true,
 	}, nil
 }

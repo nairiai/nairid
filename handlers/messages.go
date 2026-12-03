@@ -38,6 +38,7 @@ type MessageHandler struct {
 	agentsApiClient *clients.AgentsApiClient
 	jobEvictor      JobEvictor
 	turns           *turnRegistry
+	onNewJob        func()
 	// The agent asks before it runs a command, so it cannot push or open PRs by itself.
 	secureMode bool
 	// Messages whose thread was told that their turn waits, so a retry does not tell again.
@@ -46,6 +47,10 @@ type MessageHandler struct {
 	lookOnlyMarks sync.Map
 	// Jobs whose thread was told that a pull in their folder could not be undone.
 	pullNotUndoneTold sync.Map
+	// Set for an agent with two or more repos: its new jobs get a job folder.
+	jobFolders JobFolderMaker
+	// When each message of an agent with job folders first came.
+	messagesSeen sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -76,6 +81,12 @@ func NewMessageHandler(
 // This must be called after both the MessageHandler and JobDispatcher are created.
 func (mh *MessageHandler) SetJobEvictor(evictor JobEvictor) {
 	mh.jobEvictor = evictor
+}
+
+// SetOnNewJob sets what runs when a new job starts, before its folder is made. It must not wait. Call it
+// before the first message.
+func (mh *MessageHandler) SetOnNewJob(onNewJob func()) {
+	mh.onNewJob = onNewJob
 }
 
 // processAttachmentsForPrompt fetches attachments from API and returns file paths and formatted text
@@ -273,6 +284,15 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	previous, _ := mh.appState.GetJobData(payload.JobID)
 	secureModeTold := previous != nil && previous.SecureModeTold
 
+	var inJobFolder *jobFolderStart
+	if mh.startsInJobFolder(previous) {
+		var err error
+		if inJobFolder, err = mh.startInJobFolder(payload, previous); inJobFolder == nil {
+			return err
+		}
+		defer inJobFolder.done()
+	}
+
 	// Send processing message notification that agent is starting to process
 	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
@@ -280,13 +300,20 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	log.Info("🚀 Starting new conversation for job %s (message %d chars)", payload.JobID, len(payload.Message))
+	if mh.onNewJob != nil && inJobFolder == nil {
+		mh.onNewJob()
+	}
 
 	// Prepare Git environment for new conversation - FAIL if this doesn't work
 	// Use worktrees if MAX_CONCURRENCY > 1 for concurrent job processing
 	var branchName, worktreePath string
+	var jobRepos []models.JobRepo
 	var err error
 
-	if mh.gitUseCase.ShouldUseWorktrees() {
+	if inJobFolder != nil {
+		log.Info("📁 Job %s works in its job folder %s", payload.JobID, inJobFolder.folder)
+		branchName, worktreePath, jobRepos = inJobFolder.branchName, inJobFolder.folder, inJobFolder.repos
+	} else if mh.gitUseCase.ShouldUseWorktrees() {
 		log.Info("🌳 Using worktree mode for concurrent job processing")
 		branchName, worktreePath, err = mh.gitUseCase.PrepareForNewConversationWithWorktree(payload.JobID, payload.Message)
 	} else if keepErr := mh.keepWorkInSharedClone(); keepErr != nil {
@@ -337,6 +364,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(earlier),
+		Repos:         jobRepos,
 	})
 	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
@@ -363,6 +391,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}); err != nil {
@@ -389,13 +418,13 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Otherwise, fall back to the built-in defaults
 	var systemPrompt string
 	if payload.SystemPrompt != "" {
-		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath)
+		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath, jobRepos)
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 		systemPrompt = AppendModeInstructions(systemPrompt, payload.Mode)
 	} else {
-		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath)
+		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		if mh.claudeService.AgentName() == "cursor" {
-			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath)
+			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		}
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 	}
@@ -442,8 +471,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if worktreePath != "" {
 		log.Info("🌳 Starting Claude session in worktree: %s", worktreePath)
 	}
-	mh.markLookOnlyFolder(payload.JobID, payload.Mode, worktreePath)
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	if inJobFolder == nil {
+		mh.markLookOnlyFolder(payload.JobID, payload.Mode, worktreePath)
+	}
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
@@ -453,6 +484,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SecureModeTold = secureModeTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
+		stoppedJob.Repos = jobRepos
 		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
 		stoppedJob.LastTurnAt = time.Now()
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
@@ -487,6 +519,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			UpdatedAt:          time.Now(),
 			StartedAt:          startedAt,
 			PullRequests:       pullRequests,
+			Repos:              jobRepos,
 			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 			LastTurnAt:         time.Now(),
 		}
@@ -555,6 +588,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}
@@ -582,6 +616,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 // jobWorkspaceExists reports whether a reply could run in the job's worktree or branch. It checks what
 // recovery checks, so a job swept from disk is not continued.
 func (mh *MessageHandler) jobWorkspaceExists(job *models.JobData) bool {
+	if usesJobFolder(job) {
+		return usecases.JobReposExist(job.Repos)
+	}
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return true
 	}
@@ -606,6 +643,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if !exists {
 		log.Info("⚠️ JobID %s not found in AppState, leaving message %s to the poller", payload.JobID, payload.ProcessedMessageID)
 		return errLeftForPoller
+	}
+	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
+		return mh.endJobFolderJob(payload.JobID)
 	}
 
 	// Send processing message notification that agent is starting to process
@@ -643,7 +683,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	keepFolder := false
 	branchDeleted := false
 	movedOffBranchNote := ""
-	if repoContext.IsRepoMode {
+	if repoContext.IsRepoMode && usesJobFolder(jobData) {
+		// Each repo folder stays as the agent left it: nothing in the job folder is reset, pulled or set aside.
+		keepFolder = true
+	} else if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
 		// Handle worktree mode vs regular branch mode
@@ -749,6 +792,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		Repos:              jobData.Repos,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}); err != nil {
@@ -796,6 +840,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(jobData),
 		FreshBranch:   freshBranch,
+		Repos:         jobData.Repos,
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
@@ -822,8 +867,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
 	toolFolder := mh.folderForFollowUp(jobData, repoContext)
-	mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	if !usesJobFolder(jobData) {
+		mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
+	}
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
@@ -858,6 +905,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			UpdatedAt:          time.Now(),
 			StartedAt:          jobData.StartedAt,
 			PullRequests:       jobData.PullRequests,
+			Repos:              jobData.Repos,
 			UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 			LastTurnAt:         time.Now(),
 		}
@@ -924,6 +972,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		Repos:              jobData.Repos,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}
@@ -1229,6 +1278,7 @@ func (mh *MessageHandler) PersistQueuedMessage(msg models.BaseMessage) error {
 		if err := unmarshalPayload(msg.Payload, &payload); err != nil {
 			return fmt.Errorf("failed to unmarshal StartConversation payload: %w", err)
 		}
+		mh.noteMessageSeen(payload.ProcessedMessageID)
 
 		queuedMsg := models.QueuedMessage{
 			ProcessedMessageID: payload.ProcessedMessageID,

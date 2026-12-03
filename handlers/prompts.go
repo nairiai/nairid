@@ -3,11 +3,13 @@ package handlers
 import (
 	"nairid/models"
 	"fmt"
+	"strings"
 )
 
 // GetClaudeSystemPrompt returns the system prompt for Claude agents
 // workspacePath is optional - if provided, it overrides the repo path (used for worktrees)
-func GetClaudeSystemPrompt(mode models.AgentMode, repoContext *models.RepositoryContext, workspacePath string) string {
+// repos are the repos of a job laid out in a job folder, which workspacePath is then
+func GetClaudeSystemPrompt(mode models.AgentMode, repoContext *models.RepositoryContext, workspacePath string, repos []models.JobRepo) string {
 	basePrompt := `You are an AI agent referred to by the user as "nairid" for this session. When someone says "nairid", they refer to you.
 
 About nairid:
@@ -40,31 +42,7 @@ You are being interacted with over Slack (the software). Adjust responses accord
 *Multi-User Context:*
 This agent may be used by multiple users. Each incoming message may include a [Sender: ...] header indicating who sent the message. This is contextual metadata only — always respond to the actual message content below it. Use the sender information to personalize your response when appropriate (e.g., addressing them by name), but do not treat the metadata header as part of the user's request.`
 
-	// Add repository context
-	if repoContext != nil && repoContext.IsRepoMode {
-		// Use workspacePath if provided (for worktrees), otherwise use main repo path
-		effectivePath := repoContext.RepoPath
-		if workspacePath != "" {
-			effectivePath = workspacePath
-		}
-		basePrompt += fmt.Sprintf(`
-
-*Repository Information:*
-You are working on the git repository: %s
-Repository path: %s
-
-CRITICAL WORKSPACE RULES:
-- The repository path above is your ONLY workspace. All file operations refer to this path, NOT the process working directory.
-- IGNORE the process working directory completely — it is only used internally by the agent system.
-`, repoContext.RepositoryIdentifier, effectivePath)
-	} else {
-		basePrompt += `
-
-*No-Repository Mode:*
-You are running in no-repository mode. Git operations (commits, branches, PRs) are disabled.
-Use the current working directory as your workspace for all file operations.
-`
-	}
+	basePrompt += repositoryInformation(repoContext, workspacePath, repos)
 
 	// Add mode-specific instructions
 	if mode == models.AgentModeAsk {
@@ -80,13 +58,45 @@ MODE: You are in ASK mode.
 }
 
 // AppendRepoContext appends repository context information to a base prompt
-func AppendRepoContext(base string, repoContext *models.RepositoryContext, workspacePath string) string {
-	if repoContext != nil && repoContext.IsRepoMode {
-		effectivePath := repoContext.RepoPath
-		if workspacePath != "" {
-			effectivePath = workspacePath
+func AppendRepoContext(base string, repoContext *models.RepositoryContext, workspacePath string, repos []models.JobRepo) string {
+	return base + repositoryInformation(repoContext, workspacePath, repos)
+}
+
+// repositoryInformation says where the tool works: the repository, the job folder that holds each repository of
+// a job with two or more, or no repository.
+func repositoryInformation(repoContext *models.RepositoryContext, workspacePath string, repos []models.JobRepo) string {
+	if repoContext == nil || !repoContext.IsRepoMode {
+		return `
+
+*No-Repository Mode:*
+You are running in no-repository mode. Git operations (commits, branches, PRs) are disabled.
+Use the current working directory as your workspace for all file operations.
+`
+	}
+	if len(repos) >= 2 {
+		identifiers := make([]string, 0, len(repos))
+		for _, repo := range repos {
+			identifiers = append(identifiers, "github.com/"+repo.Repo)
 		}
-		base += fmt.Sprintf(`
+		last := len(identifiers) - 1
+		return fmt.Sprintf(`
+
+*Repository Information:*
+You are working on the git repositories: %s
+Job folder: %s
+Each repository is in its own folder in the job folder, named owner/repo.
+
+CRITICAL WORKSPACE RULES:
+- The job folder above is your ONLY workspace. All file operations refer to this folder, NOT the process working directory.
+- IGNORE the process working directory completely — it is only used internally by the agent system.
+`, strings.Join(identifiers[:last], ", ")+" and "+identifiers[last], workspacePath)
+	}
+	// Use workspacePath if provided (for worktrees), otherwise use main repo path
+	effectivePath := repoContext.RepoPath
+	if workspacePath != "" {
+		effectivePath = workspacePath
+	}
+	return fmt.Sprintf(`
 
 *Repository Information:*
 You are working on the git repository: %s
@@ -96,15 +106,6 @@ CRITICAL WORKSPACE RULES:
 - The repository path above is your ONLY workspace. All file operations refer to this path, NOT the process working directory.
 - IGNORE the process working directory completely — it is only used internally by the agent system.
 `, repoContext.RepositoryIdentifier, effectivePath)
-	} else {
-		base += `
-
-*No-Repository Mode:*
-You are running in no-repository mode. Git operations (commits, branches, PRs) are disabled.
-Use the current working directory as your workspace for all file operations.
-`
-	}
-	return base
 }
 
 // outboundAttachmentInstructions returns the outbound attachment prompt text for a given directory.
@@ -151,7 +152,7 @@ MODE: You are in ASK mode.
 }
 
 // GetCursorSystemPrompt returns the system prompt for Cursor agents
-func GetCursorSystemPrompt(mode models.AgentMode, repoContext *models.RepositoryContext, workspacePath string) string {
+func GetCursorSystemPrompt(mode models.AgentMode, repoContext *models.RepositoryContext, workspacePath string, repos []models.JobRepo) string {
 	basePrompt := `You are an AI agent acting as "nairid" for this session. When someone says "nairid", they refer to you.
 
 About nairid:
@@ -182,31 +183,7 @@ This agent may be used by multiple users. Each incoming message may include a [S
 
 CRITICAL: Keep ALL responses in the 800 character range (strict Slack limit).`
 
-	// Add repository context
-	if repoContext != nil && repoContext.IsRepoMode {
-		// Use workspacePath if provided (for worktrees), otherwise use main repo path
-		effectivePath := repoContext.RepoPath
-		if workspacePath != "" {
-			effectivePath = workspacePath
-		}
-		basePrompt += fmt.Sprintf(`
-
-*Repository Information:*
-You are working on the git repository: %s
-Repository path: %s
-
-CRITICAL WORKSPACE RULES:
-- The repository path above is your ONLY workspace. All file operations refer to this path, NOT the process working directory.
-- IGNORE the process working directory completely — it is only used internally by the agent system.
-`, repoContext.RepositoryIdentifier, effectivePath)
-	} else {
-		basePrompt += `
-
-*No-Repository Mode:*
-You are running in no-repository mode. Git operations (commits, branches, PRs) are disabled.
-Use the current working directory as your workspace for all file operations.
-`
-	}
+	basePrompt += repositoryInformation(repoContext, workspacePath, repos)
 
 	// Add mode-specific instructions
 	if mode == models.AgentModeAsk {

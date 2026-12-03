@@ -32,7 +32,7 @@ func stashTestRepo(t *testing.T) (git func(args ...string) string, repo string) 
 	return git, repo
 }
 
-func writeTestFile(t *testing.T, dir, name, content string) {
+func writeFileIn(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
@@ -44,13 +44,13 @@ func writeTestFile(t *testing.T, dir, name, content string) {
 func TestSetAsideWorkIsFoundByItsOwnerAndNotOnTheStashList(t *testing.T) {
 	git, repo := stashTestRepo(t)
 	client := NewGitClient()
-	writeTestFile(t, repo, "own.txt", "the agent's own stash")
+	writeFileIn(t, repo, "own.txt", "the agent's own stash")
 	git("stash", "push", "-q", "--include-untracked", "-m", "the agent's own")
-	writeTestFile(t, repo, "job-a.txt", "a")
+	writeFileIn(t, repo, "job-a.txt", "a")
 	if moved, err := client.SetAsideIn(repo, "job-a"); err != nil || !moved {
 		t.Fatalf("moved %v, %v", moved, err)
 	}
-	writeTestFile(t, repo, "job-b.txt", "b")
+	writeFileIn(t, repo, "job-b.txt", "b")
 	if _, err := client.SetAsideIn(repo, "job-b"); err != nil {
 		t.Fatal(err)
 	}
@@ -100,11 +100,11 @@ func TestSetAsideWithNothingToMove(t *testing.T) {
 func TestSetAsideWorkThatDoesNotGoBackCleanlyKeepsItsRef(t *testing.T) {
 	_, repo := stashTestRepo(t)
 	client := NewGitClient()
-	writeTestFile(t, repo, "notes.txt", "from the job")
+	writeFileIn(t, repo, "notes.txt", "from the job")
 	if _, err := client.SetAsideIn(repo, "job-a"); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, repo, "notes.txt", "in the way")
+	writeFileIn(t, repo, "notes.txt", "in the way")
 	pieces, _ := client.SetAsideWorkOf(repo, "job-a")
 
 	if err := client.PutBackIn(repo, pieces[0]); err == nil {
@@ -129,7 +129,7 @@ func TestFolderWorkSaysWhatIsNotOnGitHub(t *testing.T) {
 	if work, err := client.FolderWorkIn(repo); err != nil || work.Unsaved() || work.Branch != "main" {
 		t.Fatalf("clean folder: %+v, %v", work, err)
 	}
-	writeTestFile(t, repo, "fix.txt", "fix")
+	writeFileIn(t, repo, "fix.txt", "fix")
 	if work, _ := client.FolderWorkIn(repo); !work.Dirty || work.Unpushed {
 		t.Errorf("a new file: %+v, want dirty only", work)
 	}
@@ -185,8 +185,8 @@ func TestSetAsideThatCannotWriteItsRefLeavesTheFilesInTheFolder(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(blocker), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	writeTestFile(t, filepath.Dir(blocker), "job-a", head+"\n")
-	writeTestFile(t, repo, "draft.txt", "the job's draft")
+	writeFileIn(t, filepath.Dir(blocker), "job-a", head+"\n")
+	writeFileIn(t, repo, "draft.txt", "the job's draft")
 
 	if _, err := NewGitClient().SetAsideIn(repo, "job-a"); err == nil {
 		t.Fatalf("want an error")

@@ -19,6 +19,14 @@ import (
 // agentHomesDir is a var so tests can stand in for /home.
 var agentHomesDir = "/home"
 
+// SetAgentHomesDirForTest stands dir in for /home, for tests in other packages, and returns a function that
+// puts /home back.
+func SetAgentHomesDirForTest(dir string) (restore func()) {
+	original := agentHomesDir
+	agentHomesDir = dir
+	return func() { agentHomesDir = original }
+}
+
 // newRepoCommand builds a command that runs in the repo or a job worktree (git, gh, cat).
 // The agent can write there, hooks and config included, so in managed mode the command runs
 // as the agent user with the agent's env, never as nairid's user.
@@ -35,9 +43,16 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 		}
 		return cmd
 	}
+	return newAgentUserCommand(ctx, execUser, os.Environ(), extraEnv, name, args...)
+}
 
+// newAgentUserCommand runs name as execUser with environ, cleaned for the agent, as its env. The env goes into
+// the command line, so every process list shows it.
+func newAgentUserCommand(
+	ctx context.Context, execUser string, environ, extraEnv []string, name string, args ...string,
+) *exec.Cmd {
 	// The GitHub token here can be a placeholder that only the secret proxy fills in.
-	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(os.Environ()), execUser))
+	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(environ), execUser))
 	env = append(env, managedGitEnv()...)
 	env = append(env, extraEnv...)
 	quoted := make([]string, 0, len(env))
@@ -156,6 +171,18 @@ func MakeRepoDir(path string) error {
 	return nil
 }
 
+// MakeNewRepoDir creates a folder in an agent-writable tree as MakeRepoDir does, but fails when anything is at
+// path already, so the folder it makes is new.
+func MakeNewRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		return os.Mkdir(path, 0o777)
+	}
+	if output, err := newRepoCommand("mkdir", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
 // RemoveRepoFile removes a file in an agent-writable tree as the agent user. A file that is gone is fine.
 func RemoveRepoFile(path string) error {
 	if AgentExecUser() == "" {
@@ -166,6 +193,27 @@ func RemoveRepoFile(path string) error {
 	}
 	if output, err := newRepoCommand("rm", "-f", "--", path).CombinedOutput(); err != nil {
 		return fmt.Errorf("rm %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
+// removeDirInScript: $1 is a folder with no link in its path, $2 one name in it. cd -P and pwd -P refuse $1
+// when a link was put on its path since, and rm never follows a link.
+const removeDirInScript = `cd -P -- "$1" || exit 1
+if [ "$(pwd -P)" != "$1" ]; then echo "$1 is now reached through a link" >&2; exit 1; fi
+rm -rf -- "./$2"`
+
+// RemoveRepoDirIn removes the entry name in dir and all in it, as the agent user, the way RemoveRepoFile
+// removes a file. dir must have no link in its path. Nothing outside dir is removed.
+func RemoveRepoDirIn(dir, name string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("refusing to remove in %q: not a clean absolute folder", dir)
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("refusing to remove %q: not one name in %s", name, dir)
+	}
+	if output, err := newRepoCommand("sh", "-c", removeDirInScript, "sh", dir, name).CombinedOutput(); err != nil {
+		return fmt.Errorf("remove %s in %s: %w\nOutput: %s", name, dir, err, string(output))
 	}
 	return nil
 }

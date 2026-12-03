@@ -53,6 +53,9 @@ type CmdRunner struct {
 	agentID         string
 	agentsApiClient *clients.AgentsApiClient
 	mcpConfig       *agentMCPConfig
+	agentRepos      []usecases.RepoName // from --repo or the backend, home first; nil while it has only its start repo
+	repoFolders     []repoFolder        // from two or more --repo, home first
+	jobFolders      *usecases.AgentJobFolders
 	// configRefreshMu runs one refresh at a time, so a slow env response can't overwrite a newer one.
 	configRefreshMu   sync.Mutex
 	wsURL             string
@@ -665,15 +668,9 @@ func resolveRepositoryContext(repoPath string, gitClient *clients.GitClient) (*m
 }
 
 func resolveExplicitRepoPath(repoPath string) (*models.RepositoryContext, error) {
-	var absRepoPath string
-	if filepath.IsAbs(repoPath) {
-		absRepoPath = repoPath
-	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get current working directory: %w", err)
-		}
-		absRepoPath = filepath.Join(cwd, repoPath)
+	absRepoPath, err := absoluteRepoPath(repoPath)
+	if err != nil {
+		return nil, err
 	}
 
 	if _, err := os.Stat(absRepoPath); os.IsNotExist(err) {
@@ -707,6 +704,133 @@ func resolveAutoDetectedRepoContext(gitClient *clients.GitClient) (*models.Repos
 	}, nil
 }
 
+// agentReposTryTimeout bounds each try at the repo list, which runs at every start of a hosted agent.
+var agentReposTryTimeout = 10 * time.Second
+
+// agentReposRetryDelays are the waits between the three tries at the repo list.
+var agentReposRetryDelays = []time.Duration{time.Second, 2 * time.Second}
+
+// agentReposRetrySleep is swapped out in tests.
+var agentReposRetrySleep = time.Sleep
+
+// resolveAgentRepos asks the backend for the repos of a hosted agent started with one --repo, whose
+// identifier is startRepo. It returns them with the start repo first, or nil while the agent keeps only the
+// repo it was started with: without a hosted agent's key, with an older backend, after three failed tries,
+// or when the list does not add to the start repo. It never fails, so the agent always starts.
+func resolveAgentRepos(agentsApiClient *clients.AgentsApiClient, repoPath, startRepo string) []usecases.RepoName {
+	if repoPath == "" || !agentsApiClient.HasHostedKey() {
+		return nil
+	}
+	start, err := usecases.ParseRepoName(startRepo)
+	if err != nil {
+		log.Info("📦 Not asking the backend for this agent's repos, it keeps the one it was started with: %v", err)
+		return nil
+	}
+
+	log.Info("📦 Asking the backend for this agent's repos")
+	listed, err := fetchAgentRepos(agentsApiClient)
+	if errors.Is(err, clients.ErrAgentReposNotFound) {
+		log.Info("📦 The backend has no repo list, an older version: this agent keeps its one repo, %s", start)
+		return nil
+	}
+	if err != nil {
+		log.Warn("📦 Failed to get this agent's repos from the backend in %d tries, it keeps its one repo, %s: %v",
+			len(agentReposRetryDelays)+1, start, err)
+		return nil
+	}
+
+	repos, err := addedAgentRepos(start, listed)
+	if err != nil {
+		log.Info("📦 This agent keeps its one repo, %s: %v", start, err)
+		return nil
+	}
+	names := make([]string, 0, len(repos))
+	for _, repo := range repos {
+		names = append(names, repo.String())
+	}
+	log.Info("📦 The backend lists %d repos for this agent: %s", len(repos), strings.Join(names, ", "))
+	return repos
+}
+
+// fetchAgentRepos tries three times. An older backend's 404 is not tried again.
+func fetchAgentRepos(agentsApiClient *clients.AgentsApiClient) ([]string, error) {
+	for try := 0; ; try++ {
+		ctx, cancel := context.WithTimeout(context.Background(), agentReposTryTimeout)
+		repos, err := agentsApiClient.FetchAgentRepos(ctx)
+		cancel()
+		if err == nil || errors.Is(err, clients.ErrAgentReposNotFound) || try == len(agentReposRetryDelays) {
+			return repos, err
+		}
+		log.Info("📦 Asking the backend for this agent's repos failed, retrying in %s: %v", agentReposRetryDelays[try], err)
+		agentReposRetrySleep(agentReposRetryDelays[try])
+	}
+}
+
+// addedAgentRepos is the start repo followed by the other repos the backend lists, when the list holds the
+// start repo and adds to it. Otherwise its error says why the agent keeps only the start repo, and names a
+// refused repo only by its place in the list.
+func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoName, error) {
+	if len(listed) == 0 {
+		return nil, errors.New("the backend lists no repos")
+	}
+	names, err := usecases.ParseAgentRepos(listed)
+	if err != nil {
+		return nil, fmt.Errorf("the backend's list is refused: %w", err)
+	}
+	repos := []usecases.RepoName{start}
+	startListed := false
+	for i, name := range names {
+		if !strings.EqualFold(name.Owner(), start.Owner()) {
+			return nil, fmt.Errorf("the backend's list is refused: its repo number %d has another owner", i+1)
+		}
+		if !startListed && strings.EqualFold(name.String(), start.String()) {
+			startListed = true
+			continue
+		}
+		repos = append(repos, name)
+	}
+	switch {
+	case !startListed:
+		return nil, errors.New("the backend's list does not hold it")
+	case len(repos) == 1:
+		return nil, errors.New("the backend lists only this one")
+	}
+	if err := usecases.CheckAgentRepos(repos); err != nil {
+		return nil, fmt.Errorf("the backend's list with this repo first is refused: %w", err)
+	}
+	return repos, nil
+}
+
+// startExtraRepoClones has a hosted agent with two or more repos clone repos 2 to 5 in the background, now and
+// at each new job while one is missing. An agent with one repo gets nothing, and so does nairid on a customer's
+// own machine, whatever repos it is given: its key says so.
+func startExtraRepoClones(
+	agentsApiClient *clients.AgentsApiClient, setOnNewJob func(func()), homeClone string, agentRepos []usecases.RepoName,
+) *usecases.ExtraRepoClones {
+	if !agentsApiClient.HasHostedKey() {
+		return nil
+	}
+	extraClones := usecases.NewExtraRepoClones(homeClone, agentRepos)
+	if extraClones == nil {
+		return nil
+	}
+	setOnNewJob(extraClones.TryInBackground)
+	extraClones.TryInBackground()
+	return extraClones
+}
+
+// startJobFolders gives every new job of an agent whose other repos nairid clones a job folder.
+func startJobFolders(
+	gitUseCase *usecases.GitUseCase, messageHandler *handlers.MessageHandler, homeClone string, extraClones *usecases.ExtraRepoClones,
+) *usecases.AgentJobFolders {
+	if extraClones == nil {
+		return nil
+	}
+	jobFolders := gitUseCase.NewAgentJobFolders(extraClones.AgentRepos(homeClone), extraClones.State)
+	messageHandler.SetJobFolders(jobFolders)
+	return jobFolders
+}
+
 // inSecureMode says whether the agent cannot push or open PRs by itself: Claude Code asks before each
 // command and Codex runs in a sandbox without network unless the permissions are bypassed. Cursor
 // always runs with --force, and OpenCode only runs with the permissions bypassed.
@@ -714,8 +838,9 @@ func inSecureMode(agentType, permissionMode string) bool {
 	return permissionMode != "bypassPermissions" && agentType != "cursor"
 }
 
-func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
+func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
+	repoPath := homeRepoFlag(repoFlags)
 
 	// Validate model compatibility with agent
 	if err := validateModelForAgent(agentType, model); err != nil {
@@ -765,6 +890,11 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	}
 	agentsApiClient := clients.NewAgentsApiClient(nairiAPIKey, apiBaseURL, agentIDForAPI)
 	log.Info("🔗 Configured agents API client with base URL: %s", apiBaseURL)
+
+	repoFolders, err := checkRepoFolders(repoFlags, agentsApiClient.HasHostedKey())
+	if err != nil {
+		return nil, err
+	}
 
 	// Fetch and set Anthropic token BEFORE initializing anything else
 	if err := fetchAndSetToken(agentsApiClient, envManager); err != nil {
@@ -863,6 +993,10 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	if repoContext.IsRepoMode {
 		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
 	}
+	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+	if repoFolders != nil {
+		agentRepos = repoFolderNames(repoFolders)
+	}
 	instanceNamespace, err := env.ResolveInstanceNamespace(envManager, repoIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve instance namespace: %w", err)
@@ -914,6 +1048,8 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		agentID:           agentID,
 		agentsApiClient:   agentsApiClient,
 		mcpConfig:         mcpConfig,
+		agentRepos:        agentRepos,
+		repoFolders:       repoFolders,
 		wsURL:             wsURL,
 		nairiAPIKey:       nairiAPIKey,
 		instanceNamespace: instanceNamespace,
@@ -1016,20 +1152,33 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		worktreePool.WaitForInitialFill()
 	}
 
-	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
-	// This enables crash recovery - we only want to recover jobs once when the program starts
-	handlers.RecoverJobs(
-		appState,
-		gitUseCase,
-		cr.dispatcher,
-		messageHandler,
-	)
+	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
+	cr.jobFolders = startJobFolders(gitUseCase, messageHandler, repoContext.RepoPath, extraClones)
+	if repoFolders != nil {
+		cr.jobFolders = startJobFoldersInRepoFolders(gitUseCase, messageHandler.SetJobFolders, repoFolders)
+	}
+
+	cr.recoverJobs(false)
 
 	// Started last: it downloads the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)
 	return cr, nil
+}
+
+// recoverJobsAtStart is handlers.RecoverJobs. Tests stand in for it.
+var recoverJobsAtStart = handlers.RecoverJobs
+
+// recoverJobs recovers in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
+// This enables crash recovery - we only want to recover jobs once when the program starts. A recovered job can
+// write into its repo folders, so a start with two or more --repo recovers only once main has locked and checked
+// every folder; checked says whether it has.
+func (cr *CmdRunner) recoverJobs(checked bool) {
+	if checked != (cr.repoFolders != nil) {
+		return
+	}
+	recoverJobsAtStart(cr.appState, cr.gitUseCase, cr.dispatcher, cr.messageHandler)
 }
 
 // createCLIAgent creates the appropriate CLI agent based on the agent type
@@ -1070,11 +1219,11 @@ func createCLIAgent(
 
 type Options struct {
 	//nolint
-	Agent             string `long:"agent" description:"CLI agent to use (claude, cursor, codex, or opencode)" choice:"claude" choice:"cursor" choice:"codex" choice:"opencode" default:"claude"`
-	BypassPermissions bool   `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
-	Model             string `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, cursor: gpt-5/sonnet-4/sonnet-4-thinking, codex: any model string, opencode: provider/model format)"`
-	Repo              string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled"`
-	Version           bool   `long:"version" short:"v" description:"Show version information"`
+	Agent             string   `long:"agent" description:"CLI agent to use (claude, cursor, codex, or opencode)" choice:"claude" choice:"cursor" choice:"codex" choice:"opencode" default:"claude"`
+	BypassPermissions bool     `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
+	Model             string   `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, cursor: gpt-5/sonnet-4/sonnet-4-thinking, codex: any model string, opencode: provider/model format)"`
+	Repo              []string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled. Give it up to 5 times for an agent with several GitHub repositories of one owner: the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set"`
+	Version           bool     `long:"version" short:"v" description:"Show version information"`
 }
 
 func main() {
@@ -1195,6 +1344,12 @@ func main() {
 			}
 		}()
 	}
+	otherRepoLocks, err := lockOtherRepoFolders(cmdRunner.repoFolders, cwd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer unlockRepoFolders(otherRepoLocks)
 
 	// Acquire namespace lock to prevent two instances with the same namespace from
 	// corrupting shared state. Fails loudly if another instance is already running.
@@ -1227,8 +1382,17 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Git environment validation failed: %v\n", err)
 			os.Exit(1)
 		}
+		if err := checkOtherReposReadable(cmdRunner.repoFolders); err != nil {
+			fmt.Fprintf(os.Stderr, "Git environment validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := guardRepoFolders(cmdRunner.gitUseCase, cmdRunner.repoFolders); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 
 		cmdRunner.gitUseCase.InstallPushGuard()
+		cmdRunner.recoverJobs(true)
 
 		// Cleanup orphaned worktrees first (must happen before branch cleanup)
 		// Worktrees lock branches, so we must remove worktrees before deleting their branches
@@ -1242,6 +1406,12 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to cleanup stale branches: %v\n", err)
 			// Don't exit - this is not critical for agent operation
+		}
+
+		if cmdRunner.jobFolders != nil {
+			if err := cmdRunner.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+				log.Warn("⚠️ Failed to clean up job folders: %v", err)
+			}
 		}
 	}
 
@@ -1691,6 +1861,11 @@ func (cr *CmdRunner) startCleanupRoutine(ctx context.Context) {
 				}
 				if err := cr.gitUseCase.CleanupStaleBranches(); err != nil {
 					log.Warn("⚠️ Periodic branch cleanup failed: %v", err)
+				}
+				if cr.jobFolders != nil {
+					if err := cr.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+						log.Warn("⚠️ Periodic job folder cleanup failed: %v", err)
+					}
 				}
 			}
 		}

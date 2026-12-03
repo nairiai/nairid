@@ -38,7 +38,9 @@ func (mh *MessageHandler) handleStopTurn(msg models.BaseMessage) error {
 }
 
 func (mh *MessageHandler) forgetJob(jobID string) {
-	if jobData, exists := mh.appState.GetJobData(jobID); exists && jobData.WorktreePath != "" {
+	if jobData, exists := mh.appState.GetJobData(jobID); exists && usesJobFolder(jobData) {
+		log.Info("📁 The folder of job %s stays until all its work is on GitHub", jobID)
+	} else if exists && jobData.WorktreePath != "" {
 		if err := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 			log.Warn("⚠️ Failed to clean up the worktree of job %s: %v", jobID, err)
 		}
@@ -96,6 +98,9 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
 				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+				if usesJobFolder(earlier) {
+					kept.BranchName, kept.WorktreePath, kept.Repos = earlier.BranchName, earlier.WorktreePath, earlier.Repos
+				}
 			}
 			if err := mh.keepJobWithoutSession(kept); err != nil {
 				log.Error("❌ %v", err)
@@ -129,6 +134,9 @@ func (mh *MessageHandler) finishStoppedTurn(
 	if jobData.ClaudeSessionID == "" {
 		if err := mh.keepJobWithoutSession(jobData); err != nil {
 			return err
+		}
+		if usesJobFolder(&jobData) {
+			return &core.ErrTurnStopped{}
 		}
 		if mh.saveUnfinishedWork(jobData) {
 			mh.setAsideBeforeRemoval(jobData)
@@ -170,10 +178,13 @@ func sessionIDAfterStop(known string, result *services.CLIAgentResult, runErr er
 
 // A turn stopped before its CLI printed a session id has nothing to resume. The job stays,
 // without a session or worktree, so the next message starts it over in the same mode and
-// with the same instructions.
+// with the same instructions. A job folder stays the job's, with what is in it: an open job keeps its layout.
 func (mh *MessageHandler) keepJobWithoutSession(jobData models.JobData) error {
-	jobData.BranchName = ""
-	jobData.WorktreePath = ""
+	if !usesJobFolder(&jobData) {
+		jobData.BranchName = ""
+		jobData.WorktreePath = ""
+		jobData.Repos = nil
+	}
 	jobData.ClaudeSessionID = ""
 	jobData.PullRequestID = "none"
 	jobData.LastMessage = ""
@@ -238,7 +249,7 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 		mh.tellPullNotUndone(jobID, processedMessageID)
 		return
 	}
-	if errors.Is(err, errLeftForPoller) {
+	if errors.Is(err, errLeftForPoller) || errors.Is(err, errJobStartWaits) {
 		return
 	}
 	if err != nil && IsShuttingDown() {

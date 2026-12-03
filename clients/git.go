@@ -464,6 +464,28 @@ func (g *GitClient) GetDefaultBranch() (string, error) {
 	return "", fmt.Errorf("could not determine default branch from remote show output")
 }
 
+// GetDefaultBranchWithTimeout asks the remote for its default branch, within the time a fetch has.
+func (g *GitClient) GetDefaultBranchWithTimeout() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), FetchOriginTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "remote", "show", "origin")
+	g.setWorkDir(cmd)
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("git remote show origin timed out after %s: %w", FetchOriginTimeout, err)
+		}
+		return "", fmt.Errorf("failed to get remote information: %w\nOutput: %s", err, string(output))
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if branchName, found := strings.CutPrefix(strings.TrimSpace(line), "HEAD branch:"); found {
+			return strings.TrimSpace(branchName), nil
+		}
+	}
+	return "", fmt.Errorf("could not determine default branch from remote show output")
+}
+
 func (g *GitClient) CreateAndCheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to create and checkout branch: %s", branchName)
 
@@ -1014,6 +1036,25 @@ func (g *GitClient) FetchOrigin() error {
 		return fmt.Errorf("git fetch failed: %w\nOutput: %s", err, string(output))
 	}
 	log.Info("✅ Successfully fetched from origin")
+	return nil
+}
+
+// FetchOriginBranch fetches only the branch from origin into its remote-tracking branch, with no tags and no
+// pruning, so no other ref of the clone changes.
+func (g *GitClient) FetchOriginBranch(branch string) error {
+	log.Info("📋 Starting to fetch %s from origin", branch)
+	ctx, cancel := context.WithTimeout(context.Background(), FetchOriginTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "fetch", "--no-tags", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	g.setWorkDir(cmd)
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("git fetch of %s timed out after %s: %w\nOutput: %s", branch, FetchOriginTimeout, err, string(output))
+		}
+		return fmt.Errorf("git fetch of %s failed: %w\nOutput: %s", branch, err, string(output))
+	}
 	return nil
 }
 
