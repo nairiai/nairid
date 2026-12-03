@@ -24,6 +24,20 @@ const secureModeDocsURL = "https://nairi.ai/docs/help/secure-mode-pull-requests"
 
 const turnWaitsText = "Nairi cannot start this turn: the agent's folder holds files of another task that could not be moved aside. Ask your admin to check the agent's folder."
 
+const pullNotUndoneText = "Nairi cannot start this turn: a git pull in the agent's folder stopped halfway and could not be undone. Ask your admin to check the agent's folder."
+
+// pullConflictNote tells the agent, once, why its turn starts on a new branch. It is not posted.
+const pullConflictNote = "The old branch got new commits on GitHub that conflict with your work, so your work, with all its commits and files, moved to a fresh branch. You are on a fresh branch. The old branch was %s. Its PR, if it has one, does not get these commits."
+
+// tellPullNotUndone tells the thread once per job that its turns wait for a folder in the middle of a
+// pull nairid could not undo. Its messages come again until the folder is fixed.
+func (mh *MessageHandler) tellPullNotUndone(jobID, processedMessageID string) {
+	if _, told := mh.pullNotUndoneTold.LoadOrStore(jobID, true); told {
+		return
+	}
+	mh.sendNotice(pullNotUndoneText, processedMessageID, jobID)
+}
+
 // tellTurnWaits tells the thread once per message that its turn waits for a folder nairid could not
 // make safe. The message comes again until the folder is fixed.
 func (mh *MessageHandler) tellTurnWaits(jobID, processedMessageID string) {
@@ -79,7 +93,9 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 	filesPutAway := !saved.FilesLeft
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
-		if saved.FilesLeft {
+		// A job folder that cannot be read is not pulled, so its files can stay where the thread is told
+		// they are. In the shared clone they are set aside, as another job's turn resets it.
+		if saved.FilesLeft && (job.WorktreePath == "" || !errors.Is(saveErr, usecases.ErrFolderNotRead)) {
 			filesPutAway = mh.setAsideJobFiles(job)
 		}
 	}
@@ -206,6 +222,11 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 		log.Warn("⚠️ Failed to read the work in the folder of job %s; it stays as it is: %v", job.JobID, err)
 		return true, nil
 	}
+	if work.Branch == "" {
+		if work, err = mh.undoStoppedPull(job.WorktreePath, work); err != nil {
+			return false, err
+		}
+	}
 	if !work.Unsaved() {
 		return false, nil
 	}
@@ -224,25 +245,46 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 	return false, nil
 }
 
+// undoStoppedPull runs before a turn on a folder that is on no branch, which a pull nairid could not
+// undo leaves behind. Such a pull is undone now and the work read again. clients.ErrPullNotUndone means
+// it still cannot be undone, and the folder is not touched.
+func (mh *MessageHandler) undoStoppedPull(dir string, work clients.FolderWork) (clients.FolderWork, error) {
+	err := mh.gitUseCase.UndoStoppedPull(dir)
+	if errors.Is(err, clients.ErrPullNotUndone) {
+		return work, err
+	}
+	if err == nil {
+		return work, nil
+	}
+	log.Info("↩️ Undid a pull that had stopped in %q", dir)
+	again, readErr := mh.gitUseCase.FolderWork(dir)
+	if readErr != nil {
+		return work, fmt.Errorf("failed to read the folder after undoing a stopped pull: %w", readErr)
+	}
+	return again, nil
+}
+
 // moveWorkOffConflictingBranch runs when the pull of the job's branch stopped on a conflict with new
 // commits on GitHub and was undone. The job keeps its commits on a new branch in its folder, stored as
-// its branch right away, which the end-of-turn save pushes and names in the thread. It reports false
-// when the work could not move, so the turn runs in the folder as it is.
-func (mh *MessageHandler) moveWorkOffConflictingBranch(job *models.JobData) bool {
+// its branch right away, which the end-of-turn save pushes and names in the thread. The PR of the old
+// branch is no longer the job's open PR; it stays known, so it never gets a second card. It returns the
+// note for the agent, "" when the work could not move and the turn runs in the folder as it is.
+func (mh *MessageHandler) moveWorkOffConflictingBranch(job *models.JobData) string {
+	oldBranch := job.BranchName
 	branch, err := mh.gitUseCase.MoveWorkOffConflictingBranch(job.WorktreePath)
 	if err != nil {
-		log.Error("❌ Failed to move the work of job %s off branch %s: %v", job.JobID, job.BranchName, err)
-		return false
+		log.Error("❌ Failed to move the work of job %s off branch %s: %v", job.JobID, oldBranch, err)
+		return ""
 	}
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
-		stored.BranchName = branch
+		stored.BranchName, stored.PullRequestID = branch, ""
 		stored.UnsavedWork = true
 	}); err != nil {
 		log.Error("❌ Failed to store branch %s of job %s: %v", branch, job.JobID, err)
 	}
-	job.BranchName = branch
+	job.BranchName, job.PullRequestID = branch, ""
 	job.UnsavedWork = true
-	return true
+	return fmt.Sprintf(pullConflictNote, textSafeBranch(oldBranch))
 }
 
 // keepWorkInSharedClone runs before a turn changes the repository that all jobs share when the agent
@@ -258,6 +300,11 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 	if err != nil {
 		log.Warn("⚠️ Failed to read the work in the repository: %v", err)
 		return nil
+	}
+	if work.Branch == "" {
+		if work, err = mh.undoStoppedPull("", work); err != nil {
+			return err
+		}
 	}
 	if !work.Unsaved() {
 		return nil

@@ -177,9 +177,6 @@ func (g *GitClient) PullLatest() error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
-		if conflictErr := undoStoppedRebase(g.getRepoPath(), output); conflictErr != nil {
-			return conflictErr
-		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
@@ -211,6 +208,10 @@ func (g *GitClient) PullLatest() error {
 			// Branch was pushed but now deleted on remote
 			log.Warn("⚠️ Remote branch has been deleted - this may indicate the PR was merged or branch was manually removed")
 			return fmt.Errorf("remote branch deleted: %w", err)
+		}
+
+		if conflictErr := undoStoppedRebase(g.getRepoPath(), output); conflictErr != nil {
+			return conflictErr
 		}
 
 		log.Error("❌ Git pull failed: %v\nOutput: %s", err, string(output))
@@ -352,9 +353,19 @@ func pullArgs(dir string) ([]string, error) {
 // and new commits of its branch on GitHub. The rebase was undone, so the folder is as before the pull.
 var ErrPullConflict = errors.New("the job's commits conflict with new commits on its branch on GitHub")
 
+// ErrPullNotUndone: a pull in the folder stopped on a conflict, and undoing it failed, so the folder is
+// still in the middle of a rebase. No turn runs there until the undo works.
+var ErrPullNotUndone = errors.New("a pull in the folder stopped and could not be undone")
+
+// UndoStoppedPullIn undoes a pull in dir that stopped, for example one whose undo failed before. It
+// returns nil when no pull stopped there, ErrPullConflict when it was undone, ErrPullNotUndone otherwise.
+func (g *GitClient) UndoStoppedPullIn(dir string) error {
+	return undoStoppedRebase(dir, nil)
+}
+
 // undoStoppedRebase runs after a failed pull in dir. A rebase it left stopped is undone, so no folder
-// stays in the middle of one, and ErrPullConflict is returned. When the undo fails, the error is not
-// ErrPullConflict, so no turn runs in that folder. Git's output goes to the log only. It returns nil
+// stays in the middle of one, and ErrPullConflict is returned. When the undo fails, ErrPullNotUndone is
+// returned instead, so no turn runs in that folder. Git's output goes to the log only. It returns nil
 // when no rebase was left.
 func undoStoppedRebase(dir string, pullOutput []byte) error {
 	paths, err := repoGitOutput(dir, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
@@ -378,7 +389,7 @@ func undoStoppedRebase(dir string, pullOutput []byte) error {
 	abort.Dir = dir
 	if output, err := abort.CombinedOutput(); err != nil {
 		log.Error("❌ Failed to undo the stopped pull in %s: %v\nOutput: %s", dir, err, string(output))
-		return errors.New("the job's commits conflict with new commits on its branch on GitHub, and undoing the pull failed")
+		return ErrPullNotUndone
 	}
 	return ErrPullConflict
 }
@@ -1437,9 +1448,6 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
-		if conflictErr := undoStoppedRebase(worktreePath, output); conflictErr != nil {
-			return conflictErr
-		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
@@ -1468,6 +1476,10 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 			// Branch was pushed but now deleted on remote
 			log.Warn("⚠️ Remote branch has been deleted for worktree")
 			return fmt.Errorf("remote branch deleted: %w", err)
+		}
+
+		if conflictErr := undoStoppedRebase(worktreePath, output); conflictErr != nil {
+			return conflictErr
 		}
 
 		log.Error("❌ Git pull failed in worktree: %v\nOutput: %s", err, string(output))

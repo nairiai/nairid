@@ -194,7 +194,14 @@ func (g *GitUseCase) SwitchToJobBranch(branchName string) error {
 	}
 
 	// Step 4: Pull latest changes (this should always succeed on default branch)
-	if err := g.gitClient.PullLatest(); err != nil {
+	err = g.gitClient.PullLatest()
+	if errors.Is(err, clients.ErrPullConflict) {
+		// Local commits on the default branch conflict with GitHub's: they are kept under nairid's
+		// refs, and the local default branch becomes GitHub's, as when a new job starts.
+		g.gitClient.KeepCommitsNotOnOrigin(defaultBranch)
+		err = g.gitClient.ResetHardToRef("origin/" + defaultBranch)
+	}
+	if err != nil {
 		log.Error("❌ Failed to pull latest changes: %v", err)
 		return fmt.Errorf("failed to pull latest changes: %w", err)
 	}

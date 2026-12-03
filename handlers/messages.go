@@ -42,6 +42,8 @@ type MessageHandler struct {
 	secureMode bool
 	// Messages whose thread was told that their turn waits, so a retry does not tell again.
 	waitingTold sync.Map
+	// Jobs whose thread was told that a pull in their folder could not be undone.
+	pullNotUndoneTold sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -636,6 +638,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Assert that BranchName is never empty (only in repo mode)
 	keepFolder := false
+	movedOffBranchNote := ""
 	if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
@@ -660,7 +663,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
 			err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName)
 			if errors.Is(err, clients.ErrPullConflict) {
-				keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+				movedOffBranchNote = mh.moveWorkOffConflictingBranch(jobData)
+				keepFolder = movedOffBranchNote == ""
 				err = nil
 			}
 			if err != nil {
@@ -706,7 +710,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if jobData.WorktreePath == "" {
 		err := mh.gitUseCase.PullLatestChanges()
 		if errors.Is(err, clients.ErrPullConflict) {
-			keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+			movedOffBranchNote = mh.moveWorkOffConflictingBranch(jobData)
+			keepFolder = movedOffBranchNote == ""
 			err = nil
 		}
 		if err != nil {
@@ -826,8 +831,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(jobData),
+		FreshBranch:   movedOffBranchNote,
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
+	if movedOffBranchNote != "" && jobData.SessionHasRules {
+		// Claude Code keeps the system prompt of a session's first turn.
+		finalPrompt = movedOffBranchNote + "\n\n" + finalPrompt
+	}
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
