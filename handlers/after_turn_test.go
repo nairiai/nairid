@@ -27,6 +27,8 @@ type turnScriptAgent struct {
 	mu    sync.Mutex
 	turns []func(dir string)
 	done  int
+	// failFirstTurn ends the first turn with this error before the tool has a session.
+	failFirstTurn error
 }
 
 func (a *turnScriptAgent) turn(workDir string) (*services.CLIAgentResult, error) {
@@ -36,9 +38,13 @@ func (a *turnScriptAgent) turn(workDir string) (*services.CLIAgentResult, error)
 		act = a.turns[a.done]
 	}
 	a.done++
+	first := a.done == 1
 	a.mu.Unlock()
 	if act != nil {
 		act(cmp.Or(workDir, a.repo))
+	}
+	if first && a.failFirstTurn != nil {
+		return nil, a.failFirstTurn
 	}
 	return &services.CLIAgentResult{Output: "done", SessionID: "session-1"}, nil
 }

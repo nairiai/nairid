@@ -65,6 +65,12 @@ func TestSetAsideWorkIsFoundByItsOwnerAndNotOnTheStashList(t *testing.T) {
 	if err := client.PutBackIn(repo, pieces[0]); err != nil {
 		t.Fatal(err)
 	}
+	if left, _ := client.SetAsideWorkOf(repo, "job-a"); len(left) != 1 {
+		t.Errorf("the ref was dropped by the put-back itself: %v", left)
+	}
+	if err := client.ForgetSetAside(repo, pieces[0]); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := os.Stat(filepath.Join(repo, "job-a.txt")); err != nil {
 		t.Errorf("job a's file did not come back: %v", err)
@@ -73,7 +79,7 @@ func TestSetAsideWorkIsFoundByItsOwnerAndNotOnTheStashList(t *testing.T) {
 		t.Errorf("job b's file came back too")
 	}
 	if left, _ := client.SetAsideWorkOf(repo, "job-a"); len(left) != 0 {
-		t.Errorf("job a's ref is still there after a clean put-back: %v", left)
+		t.Errorf("job a's ref is still there after it was forgotten: %v", left)
 	}
 	if left, _ := client.SetAsideWorkOf(repo, "job-b"); len(left) != 1 {
 		t.Errorf("job b's work is gone: %v", left)
@@ -167,5 +173,29 @@ func TestTheOpenPullRequestOfTheBranch(t *testing.T) {
 	pullRequest, err := NewGitClient().OpenPullRequestOfBranch(t.TempDir(), "nairid/fix-login")
 	if err != nil || pullRequest == nil || pullRequest.Number != 41 || pullRequest.URL != "https://github.com/acme/api/pull/41" {
 		t.Fatalf("got %+v, %v; want #41", pullRequest, err)
+	}
+}
+
+// The set-aside ref is written before anything leaves the folder: when it cannot be written, the
+// files are still in the folder, and the stash list is not used.
+func TestSetAsideThatCannotWriteItsRefLeavesTheFilesInTheFolder(t *testing.T) {
+	git, repo := stashTestRepo(t)
+	head := git("rev-parse", "HEAD")
+	blocker := filepath.Join(repo, ".git", "refs", "nairid", "set-aside", "job-a")
+	if err := os.MkdirAll(filepath.Dir(blocker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Dir(blocker), "job-a", head+"\n")
+	writeTestFile(t, repo, "draft.txt", "the job's draft")
+
+	if _, err := NewGitClient().SetAsideIn(repo, "job-a"); err == nil {
+		t.Fatalf("want an error")
+	}
+
+	if content, err := os.ReadFile(filepath.Join(repo, "draft.txt")); err != nil || string(content) != "the job's draft" {
+		t.Errorf("the file left the folder: %q, %v", content, err)
+	}
+	if list := git("stash", "list"); list != "" {
+		t.Errorf("stash list %q, want it untouched", list)
 	}
 }

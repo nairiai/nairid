@@ -3,6 +3,7 @@ package usecases
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -309,5 +310,94 @@ func TestSaveJobWork_AReleasedJobsFilesAreNotCommitted(t *testing.T) {
 				t.Errorf("a commit was made for a released job")
 			}
 		})
+	}
+}
+
+// Commits on the local default branch that are not on GitHub are kept under a ref of nairid's own
+// before the branch is reset to origin's.
+func TestCommitsOnTheLocalDefaultBranchAreKeptBeforeItIsReset(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	r.git(r.repo, "checkout", "-q", "main")
+	if err := os.WriteFile(filepath.Join(r.repo, "m.txt"), []byte("on main only\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.repo, "add", "m.txt")
+	r.git(r.repo, "commit", "-q", "-m", "not on GitHub")
+	commit := r.git(r.repo, "rev-parse", "HEAD")
+
+	if _, err := r.uc.resetAndPullDefaultBranch(); err != nil {
+		t.Fatal(err)
+	}
+
+	if kept := r.git(r.repo, "for-each-ref", "--contains", commit, "--format=%(refname)", "refs/nairid/kept/"); kept == "" {
+		t.Errorf("the commit is kept under no ref")
+	}
+}
+
+// A default branch that matches origin's costs no git call to check.
+func TestAResetOfACleanDefaultBranchRunsNoGitCallToKeepCommits(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	r.git(r.repo, "checkout", "-q", "main")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapper := t.TempDir()
+	calls := filepath.Join(wrapper, "calls")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	if _, err := r.uc.resetAndPullDefaultBranch(); err != nil {
+		t.Fatal(err)
+	}
+
+	logged, err := os.ReadFile(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, call := range strings.Split(string(logged), "\n") {
+		if strings.HasPrefix(call, "rev-list") || strings.HasPrefix(call, "update-ref") || strings.HasPrefix(call, "rev-parse --verify refs/heads/") {
+			t.Errorf("git call to keep commits on a clean default branch: %q", call)
+		}
+	}
+	if kept := r.git(r.repo, "for-each-ref", "refs/nairid/kept/"); kept != "" {
+		t.Errorf("refs %q, want none", kept)
+	}
+}
+
+// Two set-aside pieces of one job, the newer one does not go back cleanly: no piece is lost, every
+// piece stays set aside, and the folder holds what it held before.
+func TestBringWorkBackIsAllOrNothing(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	_, dir := r.jobDir("one job at a time")
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("f.txt", "piece one\n")
+	write("unique1.txt", "only in piece one")
+	if _, err := r.uc.SetWorkAside(dir, "j1"); err != nil {
+		t.Fatal(err)
+	}
+	write("f.txt", "piece two\n")
+	write("unique2.txt", "only in piece two")
+	if _, err := r.uc.SetWorkAside(dir, "j1"); err != nil {
+		t.Fatal(err)
+	}
+
+	stuck, err := r.uc.BringWorkBack(dir, "j1")
+
+	if err != nil || len(stuck) != 2 {
+		t.Fatalf("stuck %v, %v; want both pieces kept", stuck, err)
+	}
+	if left := r.git(dir, "for-each-ref", "--format=%(refname)", "refs/nairid/set-aside/j1/"); strings.Count(left, "\n") != 1 {
+		t.Errorf("set-aside refs %q, want both", left)
+	}
+	if status := r.git(dir, "status", "--porcelain"); status != "" {
+		t.Errorf("the folder holds %q, want what it held before", status)
 	}
 }
