@@ -321,6 +321,8 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 	}{
 		{"the disk is almost full", usecases.ErrDiskAlmostFull, diskFullWaitsText, diskFullGaveUpText},
 		{"the clones are being made", usecases.ErrReposBeingCloned, reposBeingClonedText, reposNotReadyText},
+		{"a folder from a start that did not finish holds work", usecases.ErrJobFolderKept, reposBeingClonedText, reposNotReadyText},
+		{"git fails", errors.New("repo acme/web: git fetch failed in /home/agentrunner/repos/acme/web"), reposBeingClonedText, reposNotReadyText},
 	} {
 		t.Run(tc.why, func(t *testing.T) {
 			f := newJobFolderFixture(t)
@@ -386,7 +388,7 @@ func TestAStartMakesNoFolderUntilEveryCloneIsThere(t *testing.T) {
 }
 
 // nairid stopped after it made a job's folder and before it saved the job: the message comes again and the
-// job gets a new folder. A folder with work in it that is not on GitHub stays, and the job does not start.
+// job gets a new folder. A folder with work in it that is not on GitHub stays, and the job waits.
 func TestAStartAfterARestartWhileItsFolderWasMadeMakesItAgain(t *testing.T) {
 	f := newJobFolderFixture(t)
 	_, repos, done, err := f.jobFolders.MakeJobFolder("j1")
@@ -409,8 +411,8 @@ func TestAStartAfterARestartWhileItsFolderWasMadeMakesItAgain(t *testing.T) {
 	if err := os.WriteFile(work, []byte("work"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.handler.handleStartConversation(context.Background(), startOf("j2", "cmsg_2")); err == nil {
-		t.Error("the job started over a folder with work that is not on GitHub")
+	if err := f.handler.handleStartConversation(context.Background(), startOf("j2", "cmsg_2")); !errors.Is(err, errJobStartWaits) {
+		t.Errorf("the start over a folder with work that is not on GitHub gave %v, want it to wait", err)
 	}
 	if _, err := os.Stat(work); err != nil {
 		t.Errorf("the work in the old folder is gone: %v", err)
