@@ -42,16 +42,20 @@ func TestEveryWriteOfAFollowUpKeepsTheRepos(t *testing.T) {
 	f.start(t, "j1", "cmsg_0")
 	seeded := *f.job(t, "j1")
 	handler := f.handler
-	assertKept := func(when string) {
+	// While a turn runs, each repo is saved as maybe holding work that is not on GitHub; the safety net after it
+	// says otherwise.
+	duringTurn := reposForTurn(seeded.Repos)
+	assertKeptAs := func(when string, repos []models.JobRepo) {
 		t.Helper()
 		job, _ := handler.appState.GetJobData("j1")
-		if !reflect.DeepEqual(job.Repos, seeded.Repos) || job.BranchName != seeded.BranchName ||
+		if !reflect.DeepEqual(job.Repos, repos) || job.BranchName != seeded.BranchName ||
 			job.WorktreePath != seeded.WorktreePath {
 			t.Errorf("%s the job has repos %+v, branch %q and folder %q, want %+v, %q and %q", when,
-				job.Repos, job.BranchName, job.WorktreePath, seeded.Repos, seeded.BranchName, seeded.WorktreePath)
+				job.Repos, job.BranchName, job.WorktreePath, repos, seeded.BranchName, seeded.WorktreePath)
 		}
 	}
-	f.agent.duringRun = func(string) { assertKept("while a follow-up runs,") }
+	assertKept := func(when string) { t.Helper(); assertKeptAs(when, seeded.Repos) }
+	f.agent.duringRun = func(string) { assertKeptAs("while a follow-up runs,", duringTurn) }
 
 	if err := handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_1")); err != nil {
 		t.Fatalf("follow-up: %v", err)

@@ -83,6 +83,7 @@ func (a *folderAgent) lastWorkDir() string {
 type jobFolderFixture struct {
 	git         func(dir string, args ...string) string
 	home        string
+	ghDir       string
 	api, web    string
 	handler     *MessageHandler
 	outbox      *outbox
@@ -108,6 +109,7 @@ func newJobFolderFixture(t *testing.T) *jobFolderFixture {
 		return repo
 	}
 	f := &jobFolderFixture{git: git, home: home, api: clone(), web: clone(), agent: &folderAgent{session: "session-1"}}
+	f.fakeGitHubCLI(t)
 	gitClient := clients.NewGitClient()
 	gitClient.SetRepoPathProvider(func() string { return f.api })
 	f.handler, f.outbox = handlerWithOutbox(t, f.agent, gitClient)
@@ -118,6 +120,42 @@ func newJobFolderFixture(t *testing.T) *jobFolderFixture {
 		func() usecases.ClonesState { return f.clonesState })
 	f.handler.SetJobFolders(f.jobFolders)
 	return f
+}
+
+// fakeGitHubCLI puts a gh first on PATH that writes down each call with the name of the folder it ran in, as
+// "web pr list ...", and answers a PR lookup in a folder named web from prs-web.json, or with no PR.
+func (f *jobFolderFixture) fakeGitHubCLI(t *testing.T) {
+	t.Helper()
+	f.ghDir = t.TempDir()
+	script := "#!/bin/sh\nrepo=$(basename \"$(pwd)\")\necho \"$repo $*\" >> '" + filepath.Join(f.ghDir, "calls") + "'\n" +
+		"case \"$1 $2\" in \"pr list\") cat '" + f.ghDir + "'/prs-\"$repo\".json 2>/dev/null || echo '[]' ;; *) exit 1 ;; esac\n"
+	if err := os.WriteFile(filepath.Join(f.ghDir, "gh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", f.ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// openPRs is what gh answers to a PR lookup in the folder named repo, as web.
+func (f *jobFolderFixture) openPRs(t *testing.T, repo, answer string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(f.ghDir, "prs-"+repo+".json"), []byte(answer), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// remoteOf is the bare remote a clone of the fixture pushes to.
+func (f *jobFolderFixture) remoteOf(t *testing.T, clone string) string {
+	t.Helper()
+	return f.git(clone, "remote", "get-url", "origin")
+}
+
+// ghCalls are the calls of gh so far, one per line.
+func (f *jobFolderFixture) ghCalls() []string {
+	calls, _ := os.ReadFile(filepath.Join(f.ghDir, "calls"))
+	if len(calls) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(string(calls), "\n"), "\n")
 }
 
 func (f *jobFolderFixture) agentRepos(t *testing.T, names ...string) []usecases.AgentRepo {
@@ -222,26 +260,35 @@ func TestANewJobOfAnAgentWithTwoReposWorksInItsJobFolder(t *testing.T) {
 	}
 }
 
-// Until each repo's work is saved after a turn, the work stays in its repo folder and the thread is told nothing.
-func TestATurnInAJobFolderLeavesTheWorkWhereTheAgentLeftIt(t *testing.T) {
+// The safety net saves the work of each repo the turn changed on the job's branch, pushes it and says so once; a
+// repo the turn did not change gets no push, no PR lookup and no line.
+func TestATurnInAJobFolderSavesTheWorkOfTheRepoItChanged(t *testing.T) {
 	f := newJobFolderFixture(t)
 	f.agent.writeTo = "acme/web"
 
 	f.start(t, "j1", "cmsg_1")
+	f.agent.writeTo = ""
 	f.reply(t, "j1", "cmsg_2")
 
-	work := filepath.Join(f.folderOf("j1"), "acme", "web", "change.txt")
-	if _, err := os.Stat(work); err != nil {
-		t.Errorf("the agent's work is gone: %v", err)
+	job := f.job(t, "j1")
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	if status := f.git(web, "status", "--porcelain"); status != "" {
+		t.Errorf("the repo folder has status %q, want its work committed", status)
 	}
-	if status := f.git(filepath.Dir(work), "status", "--porcelain"); status != "?? change.txt" {
-		t.Errorf("the repo folder has status %q, want the agent's file as it left it", status)
+	f.git(f.remoteOf(t, f.web), "cat-file", "-e", "refs/heads/"+job.BranchName+":change.txt")
+	if branch := remoteBranch(f.remoteOf(t, f.api), job.BranchName); branch != "" {
+		t.Errorf("acme/api got the job's branch at %.7s, want no push from a repo the turn did not change", branch)
 	}
-	if job := f.job(t, "j1"); !job.UnsavedWork {
-		t.Error("the job is saved as having no unsaved work")
+	if job.UnsavedWork {
+		t.Error("the job is saved as having unsaved work")
 	}
-	if texts, reasons := f.sent(t); len(texts) != 0 || len(reasons) != 0 {
-		t.Errorf("the thread got %q and the job ended with %q, want neither", texts, reasons)
+	want := []string{"Work saved on branch " + job.BranchName + " in acme/web. No PR is open."}
+	if texts, reasons := f.sent(t); strings.Join(texts, "|") != strings.Join(want, "|") || len(reasons) != 0 {
+		t.Errorf("the thread got %q and the job ended with %q, want only %q", texts, reasons, want)
+	}
+	if calls := f.ghCalls(); len(calls) != 2 || !strings.HasPrefix(calls[0], "web pr list --head="+job.BranchName) ||
+		calls[1] != calls[0] {
+		t.Errorf("gh was called %q, want one PR lookup in acme/web after each turn", calls)
 	}
 }
 
@@ -286,10 +333,12 @@ func TestAJobFolderJobEndsWithOneMessageWhenTheAgentLacksOneOfItsRepos(t *testin
 			f.start(t, "j1", "cmsg_1")
 			f.handler.jobFolders = agentNow(f, t)
 			turns := len(f.agent.workDirs)
+			toldBefore, _ := f.sent(t)
 
 			f.handler.HandleMessage(followUpTo("j1", "cmsg_2"))
 
 			texts, reasons := f.sent(t)
+			texts = texts[len(toldBefore):]
 			if len(reasons) != 1 || reasons[0] != jobFolderJobEndsText || len(texts) != 0 {
 				t.Errorf("the job ended with %q and the thread got %q, want one message %q", reasons, texts, jobFolderJobEndsText)
 			}
