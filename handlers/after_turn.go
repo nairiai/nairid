@@ -32,6 +32,16 @@ var errFolderNotSafe = errors.New("the folder holds work that could not be set a
 // is told what happened. nairid opens no PR. Nothing here fails the turn. It reports whether work that is
 // not on GitHub is still in the folder.
 func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessageID, commitMessage string) (workLeft bool) {
+	return mh.saveWork(job, processedMessageID, commitMessage, true)
+}
+
+// retrySave tries once more to save work whose turn already told its thread that it could not be
+// saved. A failure again is not told again, so a turn that waits and comes back does not repeat it.
+func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
+	return mh.saveWork(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false)
+}
+
+func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return false
 	}
@@ -95,7 +105,9 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 	}
 	switch {
 	case saveErr != nil:
-		mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
+		if tellFailure {
+			mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
+		}
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)
@@ -156,7 +168,7 @@ func couldNotSaveNotice(err error) string {
 // not the job's, such as a file put there by hand, are set aside under nairid's own refs and never
 // pushed. It reports true when the folder still holds the job's files that could not be saved, so the
 // turn leaves the folder as it is, and errFolderNotSafe when files could not be set aside.
-func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData, processedMessageID string) (keepFolder bool, err error) {
+func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bool, err error) {
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 	if err != nil {
 		log.Warn("⚠️ Failed to read the work in the folder of job %s: %v", job.JobID, err)
@@ -173,7 +185,7 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData, processedMessa
 		}
 		log.Info("📦 Set aside files in the folder of job %s that are no job's work to save", job.JobID)
 	}
-	if jobsWork && mh.saveWorkAndLookUpPR(job, processedMessageID, usecases.SavedWorkCommitMessage) {
+	if jobsWork && mh.retrySave(job) {
 		left, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 		return err != nil || left.Dirty, nil
 	}
@@ -206,7 +218,7 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 			return errFolderNotSafe
 		}
 	}
-	if !ownersWork || !mh.saveWorkAndLookUpPR(*owner, owner.ProcessedMessageID, usecases.SavedWorkCommitMessage) {
+	if !ownersWork || !mh.retrySave(*owner) {
 		return nil
 	}
 	left, err := mh.gitUseCase.FolderWork("")
@@ -287,7 +299,7 @@ func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 			}
 		}
 	}
-	if mh.saveWorkAndLookUpPR(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage) {
+	if mh.retrySave(job) {
 		mh.setAsideBeforeRemoval(job)
 	}
 }

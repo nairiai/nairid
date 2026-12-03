@@ -629,7 +629,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		// Handle worktree mode vs regular branch mode
 		keepFolder, keepErr := false, error(nil)
 		if jobData.WorktreePath != "" {
-			keepFolder, keepErr = mh.keepWorkInJobFolder(*jobData, payload.ProcessedMessageID)
+			keepFolder, keepErr = mh.keepWorkInJobFolder(*jobData)
 		} else {
 			keepErr = mh.keepWorkInSharedClone()
 		}
