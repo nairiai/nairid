@@ -63,7 +63,7 @@ func endedPullRequestOf(job models.JobData, pullRequests []clients.BranchPullReq
 
 // branchForText is branch when it is a plain git name, and "another branch" otherwise.
 func branchForText(branch string) string {
-	if branch != "" && textSafeBranch(branch) == branch {
+	if plainGitName(branch) {
 		return branch
 	}
 	return "another branch"

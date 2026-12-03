@@ -184,8 +184,8 @@ func TestALookOnlyFollowUpInAFolderWithAStoppedPull(t *testing.T) {
 				if undoFails {
 					for turn, id := range []string{"cmsg_2", "cmsg_3"} {
 						notices := runTurn(id)
-						if turn == 0 && (len(notices) != 1 || notices[0] != pullNotUndoneText) {
-							t.Errorf("turn 2 notices %q, want once %q", notices, pullNotUndoneText)
+						if turn == 0 && (len(notices) != 1 || notices[0] != pullNotUndoneNotice()) {
+							t.Errorf("turn 2 notices %q, want once %q", notices, pullNotUndoneNotice())
 						}
 						if turn > 0 && len(notices) != 0 {
 							t.Errorf("turn 3 notices %q, want none", notices)
@@ -223,27 +223,5 @@ func TestALookOnlyFollowUpInAFolderWithAStoppedPull(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// stopAPullHalfway leaves dir in the middle of a rebase that stopped on a conflict in f.txt, on no
-// branch, as a pull of an older version could.
-func stopAPullHalfway(t *testing.T, r *safetyNetRepo, dir string) {
-	t.Helper()
-	writeText(t, dir, "f.txt", "mine")
-	r.git(dir, "add", "f.txt")
-	r.git(dir, "commit", "-q", "-m", "the job's commit")
-	other := t.TempDir()
-	r.git(other, "clone", "-q", r.remote, ".")
-	writeText(t, other, "f.txt", "theirs")
-	r.git(other, "add", "f.txt")
-	r.git(other, "commit", "-q", "-m", "a person's commit")
-	r.git(other, "push", "-q", "origin", "HEAD:refs/heads/theirs")
-	r.git(dir, "fetch", "-q", "origin", "theirs")
-	if err := exec.Command("git", "-C", dir, "rebase", "FETCH_HEAD").Run(); err == nil {
-		t.Fatal("the rebase did not stop")
-	}
-	if current := r.git(dir, "branch", "--show-current"); current != "" {
-		t.Fatalf("the folder is on %s, want no branch", current)
 	}
 }
