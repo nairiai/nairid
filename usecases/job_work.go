@@ -185,6 +185,18 @@ func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 	return g.gitClient.SetAsideIn(g.folder(dir), owner)
 }
 
+// LeaveForDefaultBranch checks out the default branch in the repository itself, the branch a new job starts
+// from, without pulling and without moving any branch: the branch it leaves keeps its commits. The default
+// branch is the one the clone knows, or else the one origin names.
+func (g *GitUseCase) LeaveForDefaultBranch() error {
+	dir := g.folder("")
+	name := cmp.Or(g.gitClient.DefaultBranchKnownLocally(dir), g.gitClient.LearnPushTarget(dir).DefaultBranch())
+	if name == "" {
+		return errors.New("the default branch is not known")
+	}
+	return g.gitClient.CheckoutBranch(name)
+}
+
 // KeepCommitsOnNoBranch keeps the commit dir is on under nairid's kept refs, for a folder on no branch
 // that is about to be removed.
 func (g *GitUseCase) KeepCommitsOnNoBranch(dir string) error {

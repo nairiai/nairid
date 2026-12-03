@@ -505,3 +505,69 @@ func unansweringRemote(t *testing.T) string {
 	})
 	return "http://" + listener.Addr().String() + "/acme/api.git"
 }
+
+// One job at a time. Job jz, too old to recover, last ran in the shared clone and left a commit and a file on its
+// branch. Its save at the start fails, or the start's saving time is up. Job ja's last save failed, so ja may hold
+// work that is not on GitHub. At ja's next turn nothing of jz reaches GitHub or ja's thread, and jz's commit and
+// file are still on the agent: the commit on jz's branch, the file on that branch or set aside under jz's id.
+func TestADroppedJobsBranchIsNotSavedByTheNextJobOfTheSharedClone(t *testing.T) {
+	for _, timeUp := range []bool{false, true} {
+		name := "its push is refused"
+		if timeUp {
+			name = "the saving time is up"
+		}
+		t.Run(name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, "1", agent)
+			r.start("ja", "cmsg_a1", models.AgentModeExecute)
+			if _, err := r.handler.appState.ChangeJob("ja", func(job *models.JobData) {
+				job.UnsavedWork, job.LastTurnAt = true, time.Now().Add(-time.Hour)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			r.start("jz", "cmsg_z1", models.AgentModeExecute)
+			droppedBranch := r.job("jz").BranchName
+			if _, err := r.handler.appState.ChangeJob("jz", func(job *models.JobData) {
+				job.Status, job.UnsavedWork, job.LastTurnAt = models.JobStatusInProgress, true, time.Now()
+				job.UpdatedAt = time.Now().Add(-25 * time.Hour)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			commitIn(t, r.git, "dropped-commit.txt")(r.repo)
+			writeIn(t, "dropped-file.txt")(r.repo)
+			if timeUp {
+				savingTime := startSavingTime
+				startSavingTime = 0
+				t.Cleanup(func() { startSavingTime = savingTime })
+			} else {
+				r.refuseEveryPush(true)
+			}
+			recoverAtStart(t, r)
+			r.refuseEveryPush(false)
+			told := len(noticesForJob(r, "ja"))
+
+			r.reply("ja", "cmsg_a2")
+
+			for _, file := range []string{"dropped-commit.txt", "dropped-file.txt"} {
+				if branches := remoteBranchesWith(r, file); len(branches) > 0 {
+					t.Errorf("%s reached GitHub on %v", file, branches)
+				}
+				if !keptLocally(r, file) {
+					t.Errorf("%s is not kept on the agent", file)
+				}
+			}
+			if notices := noticesForJob(r, "ja")[told:]; slices.ContainsFunc(notices, func(text string) bool { return strings.Contains(text, droppedBranch) }) {
+				t.Errorf("ja's thread was told %q", notices)
+			}
+			if got := r.job("ja").BranchName; got == droppedBranch {
+				t.Errorf("ja's branch became the dropped job's %s", got)
+			}
+			if !gitSucceeds(r.repo, "cat-file", "-e", droppedBranch+":dropped-commit.txt") {
+				t.Errorf("the dropped job's commit is not on its branch %s", droppedBranch)
+			}
+			if timeUp && r.setAside("jz") == "" {
+				t.Error("the dropped job's file is not set aside under its id")
+			}
+		})
+	}
+}
