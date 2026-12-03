@@ -821,3 +821,47 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 		})
 	}
 }
+
+// While the default branch cannot be checked, only the branch nairid made for this job is pushed.
+// Work on any other branch, whether it is named like a default, is the tool's own, or is the branch
+// another job stored, moves to a new branch of the job, which is pushed in the same turn. The branch
+// the work was on stays as it was, in the folder and on the remote.
+func TestNeverPushDefault_WhileTheDefaultIsUnknownOnlyThisJobsBranchIsPushed(t *testing.T) {
+	const otherJobsBranch = "nairid/other-job-20261202-101010"
+	for _, mode := range []string{"shared clone", "job folder"} {
+		for _, name := range []string{"main", "master", "develop", "trunk", "feature-x", otherJobsBranch} {
+			t.Run(mode+", "+name, func(t *testing.T) {
+				r := newPushRuleRepo(t, "main")
+				jobBranch, dir := r.jobDir(mode)
+				if name == otherJobsBranch {
+					r.git(dir, "push", "-q", "origin", "HEAD:refs/heads/"+otherJobsBranch)
+				}
+				r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/unborn")
+				if name == "main" {
+					checkoutInJob(r, mode, dir, "main")
+				} else {
+					r.git(dir, "checkout", "-q", "-b", name)
+				}
+				localBefore, remoteBefore := r.git(dir, "rev-parse", "HEAD"), r.remoteRef(name)
+				r.write(dir, "work.txt", "w\n")
+
+				res, err := r.endTurn(dir)
+
+				r.requireDefaultUntouched(r.base)
+				if got := r.remoteRef(name); got != remoteBefore {
+					t.Errorf("remote %s moved from %.7s to %.7s", name, remoteBefore, got)
+				}
+				if got := r.git(dir, "rev-parse", "refs/heads/"+name); got != localBefore {
+					t.Errorf("%s in the folder moved from %.7s to %.7s", name, localBefore, got)
+				}
+				if err != nil {
+					t.Fatalf("end of turn: %v", err)
+				}
+				r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+				if res.Branch == otherJobsBranch || r.job != res.Branch {
+					t.Errorf("the job stores %q, want the new branch %q", r.job, res.Branch)
+				}
+			})
+		}
+	}
+}
