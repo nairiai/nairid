@@ -35,9 +35,16 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 		}
 		return cmd
 	}
+	return newAgentUserCommand(ctx, execUser, os.Environ(), extraEnv, name, args...)
+}
 
+// newAgentUserCommand runs name as execUser with environ, cleaned for the agent, as its env. The env goes into
+// the command line, so every process list shows it.
+func newAgentUserCommand(
+	ctx context.Context, execUser string, environ, extraEnv []string, name string, args ...string,
+) *exec.Cmd {
 	// The GitHub token here can be a placeholder that only the secret proxy fills in.
-	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(os.Environ()), execUser))
+	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(environ), execUser))
 	env = append(env, managedGitEnv()...)
 	env = append(env, extraEnv...)
 	quoted := make([]string, 0, len(env))

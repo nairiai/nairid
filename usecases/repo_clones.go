@@ -1,0 +1,222 @@
+package usecases
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"nairid/clients"
+	"nairid/core/log"
+	"nairid/utils"
+)
+
+// agentHomesDir holds the agent user's home. A var so tests can stand in for /home.
+var agentHomesDir = "/home"
+
+// maxCloneFailures is how many failed clones of a repo in a row are tried before nairid waits for its restart.
+const maxCloneFailures = 3
+
+// ExtraRepoClones keeps a clone of each of a hosted agent's repos 2 to 5 next to its home clone, in
+// <home>/repos/<owner>/<repo>, where the hosted image clones the home repo. Nothing uses them yet. It never
+// deletes, changes or uses a folder it did not clone, and never touches the home clone.
+type ExtraRepoClones struct {
+	ownerDir        string
+	repos           []RepoName // the home repo first
+	diskUsedPercent func(path string) (int, error)
+
+	mu        sync.Mutex // one pass at a time; guards the fields below
+	done      map[string]bool
+	failures  map[string]int // failed clones in a row
+	listedOut bool
+}
+
+// NewExtraRepoClones returns nil for an agent with one repo, with no git call and no log line. For two or more
+// repos it returns nil, with one log line, when nairid may not clone: with no agent user to clone as, or with a
+// home clone that is not where the hosted image puts it.
+func NewExtraRepoClones(homeClone string, repos []RepoName) *ExtraRepoClones {
+	if len(repos) < 2 {
+		return nil
+	}
+	execUser := clients.AgentExecUser()
+	if execUser == "" {
+		log.Info("📦 Not cloning this agent's other %d repos: nairid clones only as the agent user, and none is set",
+			len(repos)-1)
+		return nil
+	}
+	if err := CheckAgentRepos(repos); err != nil {
+		log.Warn("⚠️ Not cloning this agent's other repos: %v", err)
+		return nil
+	}
+	home := repos[0]
+	ownerDir := filepath.Join(agentHomesDir, execUser, "repos", home.Owner())
+	if filepath.Clean(homeClone) != filepath.Join(ownerDir, home.Repo()) {
+		log.Warn("⚠️ Not cloning this agent's other repos: its home clone is not in %s", ownerDir)
+		return nil
+	}
+	for _, repo := range repos[1:] {
+		if repo.Owner() != home.Owner() {
+			log.Warn("⚠️ Not cloning this agent's other repos: one has another owner than %s", home.Owner())
+			return nil
+		}
+	}
+	return &ExtraRepoClones{
+		ownerDir:        ownerDir,
+		repos:           repos,
+		diskUsedPercent: utils.DiskUsedPercent,
+		done:            make(map[string]bool),
+		failures:        make(map[string]int),
+	}
+}
+
+// TryInBackground makes the missing clones in the background, unless a pass is running. It never waits.
+func (c *ExtraRepoClones) TryInBackground() {
+	go func() {
+		if !c.mu.TryLock() {
+			return
+		}
+		defer c.mu.Unlock()
+		c.makeMissing()
+	}()
+}
+
+// MakeMissing makes the missing clones, one at a time, after a pass that is running.
+func (c *ExtraRepoClones) MakeMissing() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.makeMissing()
+}
+
+func (c *ExtraRepoClones) makeMissing() {
+	if resolved, err := filepath.EvalSymlinks(c.ownerDir); err != nil || resolved != c.ownerDir {
+		c.logOnce(c.ownerDir, "⚠️ Not cloning this agent's other repos: %s is not a plain folder", c.ownerDir)
+		return
+	}
+	for _, repo := range c.repos[1:] {
+		if !c.done[repo.String()] && c.failures[repo.String()] < maxCloneFailures {
+			c.makeClone(repo)
+		}
+	}
+	c.logFoldersNotListed()
+}
+
+// makeClone clones repo unless its folder is there. A folder that is not the clone nairid makes is kept as it
+// is and the repo is skipped. A clone that is held back or fails is tried again at the next pass, up to
+// maxCloneFailures failures in a row. A clone left half-made is removed first, also on a full disk.
+func (c *ExtraRepoClones) makeClone(repo RepoName) {
+	path := filepath.Join(c.ownerDir, repo.Repo())
+	address := "https://github.com/" + repo.Owner() + "/" + repo.Repo() + ".git"
+	info, err := os.Lstat(path)
+	if err == nil {
+		c.done[repo.String()] = true
+		if why := notTheClone(path, info, address); why != "" {
+			log.Warn("⚠️ Not cloning %s: %s %s. nairid neither deletes nor uses it", repo, path, why)
+			return
+		}
+		log.Info("📦 %s has its clone, %s", repo, path)
+		return
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		log.Warn("⚠️ Not cloning %s now, %s could not be looked at: %v", repo, path, err)
+		return
+	}
+	tempName := cloneTempName(repo)
+	if _, err := os.Lstat(filepath.Join(c.ownerDir, tempName)); err == nil {
+		if err := clients.RemoveCloneLeftover(c.ownerDir, tempName); err != nil {
+			log.Warn("⚠️ Not cloning %s now, its half-made clone could not be removed: %v", repo, err)
+			return
+		}
+		log.Info("📦 Removed a half-made clone of %s", repo)
+	}
+	if c.diskAlmostFull(repo) {
+		return
+	}
+	err = clients.CloneRepoAsAgentUser(c.ownerDir, tempName, repo.Repo(), address, utils.DiskAlmostFullPercent)
+	if err != nil {
+		c.failures[repo.String()]++
+		if c.failures[repo.String()] >= maxCloneFailures {
+			log.Warn("⚠️ Failed to clone %s %d times in a row, it is tried again only after nairid restarts: %v",
+				repo, maxCloneFailures, err)
+			return
+		}
+		log.Warn("⚠️ Failed to clone %s, it is tried again at the next job: %v", repo, err)
+		return
+	}
+	c.done[repo.String()] = true
+	log.Info("📦 Cloned %s into %s", repo, path)
+}
+
+// notTheClone says why the folder at path is not the clone of address that nairid makes, or "" when it is.
+func notTheClone(path string, info fs.FileInfo, address string) string {
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return "is a link"
+	case !info.IsDir():
+		return "is not a folder"
+	}
+	if isClone, err := clients.IsCloneOf(path, address); err != nil || !isClone {
+		return "is not a clone with the address " + address
+	}
+	return ""
+}
+
+// cloneTempName is where a clone is made before it gets its folder. A '+' is in no repo's name.
+func cloneTempName(repo RepoName) string {
+	return "." + repo.Repo() + "+nairid-clone"
+}
+
+// diskAlmostFull holds back a clone from 95% full. A disk that cannot be read holds nothing back.
+func (c *ExtraRepoClones) diskAlmostFull(repo RepoName) bool {
+	usedPercent, err := c.diskUsedPercent(c.ownerDir)
+	if err != nil {
+		log.Warn("⚠️ Cloning %s as usual, the disk check failed: %v", repo, err)
+		return false
+	}
+	if usedPercent < utils.DiskAlmostFullPercent {
+		return false
+	}
+	log.Warn("⚠️ Not cloning %s now: the disk is %d%% full. It is tried again at the next job", repo, usedPercent)
+	return true
+}
+
+// logFoldersNotListed says once how many folders next to the clones are not repos of this agent now, such as
+// the clone of a repo taken off it. nairid deletes none of them. Their names are not logged: the agent can
+// name a folder.
+func (c *ExtraRepoClones) logFoldersNotListed() {
+	if c.listedOut {
+		return
+	}
+	c.listedOut = true
+	folders, err := clients.ListRepoFolders(c.ownerDir)
+	if err != nil {
+		log.Warn("⚠️ Could not list the folders next to this agent's clones: %v", err)
+		return
+	}
+	notListed := 0
+	for _, folder := range folders {
+		if checkRepoNamePart(folder, maxRepoNameLength) != nil {
+			continue
+		}
+		listed := false
+		for _, repo := range c.repos {
+			listed = listed || strings.EqualFold(folder, repo.Repo())
+		}
+		if !listed {
+			notListed++
+		}
+	}
+	if notListed > 0 {
+		log.Info("📦 %d folders in %s are not repos of this agent now. nairid deletes none of them",
+			notListed, c.ownerDir)
+	}
+}
+
+func (c *ExtraRepoClones) logOnce(key, format string, args ...any) {
+	if c.done[key] {
+		return
+	}
+	c.done[key] = true
+	log.Warn(format, args...)
+}
