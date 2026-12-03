@@ -1009,7 +1009,8 @@ func loggedText(text string) string {
 
 // When no job owns a job folder and all its work is on GitHub, the job folders' clean-up removes it, forgets its
 // worktree in each folder and deletes the job's branch there. A job folder with a commit that is not on GitHub
-// stays, and so does its branch in every folder.
+// stays, and so does its branch in every folder. A branch with a commit not on GitHub stays also when the agent
+// deleted its worktree, so the job folder went.
 func TestRepoFlags_AJobFolderGoesWithItsBranchesOnlyWhenAllItsWorkIsOnGitHub(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	api := g.clonedRepo(t, parent, "acme/api")
@@ -1029,6 +1030,15 @@ func TestRepoFlags_AJobFolderGoesWithItsBranchesOnlyWhenAllItsWorkIsOnGitHub(t *
 	}
 	done()
 	g.run(t, unpushedRepos[1].WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work not on GitHub")
+	deleted, deletedRepos, done, err := jobFolders.MakeJobFolder("job_3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	g.run(t, deletedRepos[1].WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work not on GitHub")
+	if err := os.RemoveAll(deletedRepos[1].WorktreePath); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
 		t.Fatal(err)
@@ -1039,6 +1049,19 @@ func TestRepoFlags_AJobFolderGoesWithItsBranchesOnlyWhenAllItsWorkIsOnGitHub(t *
 	}
 	if _, err := os.Lstat(unpushed); err != nil {
 		t.Errorf("the job folder with a commit not on GitHub is gone: %v", err)
+	}
+	if _, err := os.Lstat(deleted); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the job folder whose worktree the agent deleted is still there: %v", err)
+	}
+	for i, dir := range []string{api, web} {
+		state := folderState(t, g, dir)
+		if strings.Contains(state, deletedRepos[i].WorktreePath) {
+			t.Errorf("%s still has the worktree of the job folder that went:\n%s", dir, state)
+		}
+		if kept := strings.Contains(state, "refs/heads/"+deletedRepos[i].BranchName+"\n"); kept != (i == 1) {
+			t.Errorf("%s: the branch %s kept is %v, want it kept only where it has a commit not on GitHub:\n%s",
+				dir, deletedRepos[i].BranchName, kept, state)
+		}
 	}
 	for i, dir := range []string{api, web} {
 		state := folderState(t, g, dir)
@@ -1383,6 +1406,50 @@ func TestRepoFlags_TwentyJobsLeaveAllThatIsThePersonsInTheirFolders(t *testing.T
 		}
 		if args == "worktree prune" || strings.HasPrefix(args, "fetch") && args != "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" {
 			t.Errorf("nairid ran %q in the person's folder", call)
+		}
+	}
+}
+
+// A job folder that cannot be made whole, because the third folder's origin cannot be read, is undone: the
+// worktrees and nairid/ branches it made in the first two folders go, by path, and all that is the person's stays.
+// nairid never prunes there.
+func TestRepoFlags_AJobFolderThatCannotBeMadeWholeLeavesThePersonsFoldersAsTheyWere(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	var dirs []string
+	for _, name := range fiveRepoNames[:3] {
+		dirs = append(dirs, g.clonedRepo(t, parent, name))
+	}
+	jobFolders, err := severalReposStart(t, dirs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, dir := range dirs {
+		before[dir] = ownView(t, g, dir)
+	}
+	if err := os.RemoveAll(filepath.Join(g.remotes, "github.com", fiveRepoNames[2]+".git")); err != nil {
+		t.Fatal(err)
+	}
+	g.recorded(t)
+
+	if _, _, _, err := jobFolders.MakeJobFolder("job_1"); err == nil {
+		t.Fatal("the job folder was made without the third folder's origin")
+	}
+
+	for _, call := range g.recorded(t) {
+		if strings.HasSuffix(call, ": worktree prune") {
+			t.Errorf("nairid ran %q", call)
+		}
+	}
+	for _, dir := range dirs {
+		if after := ownView(t, g, dir); after != before[dir] {
+			t.Errorf("the job folder that could not be made changed %s:\nbefore:\n%s\nafter:\n%s", dir, before[dir], after)
+		}
+		if branches := nairidBranches(t, g, dir); len(branches) > 0 {
+			t.Errorf("%s keeps the branches %v of the job folder that could not be made", dir, branches)
+		}
+		if state := folderState(t, g, dir); strings.Contains(state, "job_1") {
+			t.Errorf("%s still has the worktree of the job folder that could not be made:\n%s", dir, state)
 		}
 	}
 }
