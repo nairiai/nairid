@@ -247,7 +247,8 @@ func TestAFileFoundAfterATurnAnOlderVersionFinishedIsNeverPushed(t *testing.T) {
 }
 
 // The shared clone's owner is the job whose turn began last. A job an older version left in progress began its
-// turn before every turn this version stored, and after every turn that version finished.
+// turn before every turn this version stored, and after every turn that version finished. Two turns that began
+// at the same time leave no owner.
 func TestTheOwnerOfTheSharedCloneAcrossAnUpdate(t *testing.T) {
 	now := time.Now()
 	older := func(id string, status models.JobStatus, updated time.Time) models.JobData {
@@ -274,6 +275,10 @@ func TestTheOwnerOfTheSharedCloneAcrossAnUpdate(t *testing.T) {
 		{"this version's turn after the update left nothing", []models.JobData{
 			older("a", models.JobStatusInProgress, now.Add(-time.Hour)), newer("b", now, false)}, ""},
 		{"this version's jobs only", []models.JobData{newer("a", now, true), newer("b", now.Add(-time.Minute), true)}, "a"},
+		{"two left in progress at the same time", []models.JobData{
+			older("a", models.JobStatusInProgress, now), older("b", models.JobStatusInProgress, now)}, ""},
+		{"this version's turns at the same time", []models.JobData{
+			newer("a", now, true), newer("b", now, true), newer("c", now.Add(-time.Minute), true)}, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
