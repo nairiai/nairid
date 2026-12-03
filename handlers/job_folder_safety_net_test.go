@@ -299,7 +299,7 @@ func runSafetyNetCase(t *testing.T, names []string, unsaved string, end turnEnd,
 		if repo.BranchName != branch {
 			t.Errorf("%s is saved on branch %q, want the job's %q", repo.Repo, repo.BranchName, branch)
 		}
-		if wantOnGitHub := !(remote == pushRefused && repo.Repo == odd && slices.Contains(withWork, odd)); repo.WorkOnGitHub != wantOnGitHub {
+		if wantOnGitHub := remote != pushRefused || repo.Repo != odd || !slices.Contains(withWork, odd); repo.WorkOnGitHub != wantOnGitHub {
 			t.Errorf("%s is saved with its work on GitHub %v, want %v", repo.Repo, repo.WorkOnGitHub, wantOnGitHub)
 		}
 	}
