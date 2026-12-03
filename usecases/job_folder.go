@@ -89,7 +89,7 @@ func withLock(lock sync.Locker, step func() error) error {
 // jobFoldersHome is the home the job folders go in: the agent user's in managed mode, as for worktrees.
 func jobFoldersHome() (string, error) {
 	if execUser := clients.AgentExecUser(); execUser != "" {
-		return filepath.Join("/home", execUser), nil
+		return filepath.Join(agentHomesDir, execUser), nil
 	}
 	return os.UserHomeDir()
 }
