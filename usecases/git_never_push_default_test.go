@@ -422,13 +422,19 @@ func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
 	r.requireWorkKeptOnNewBranch(dir, moved, "develop.txt")
 
 	r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/main")
+	stored := r.job
 	r.write(dir, "more.txt", "m\n")
 	again, err := r.endTurn(dir)
 	if err != nil {
 		t.Fatalf("turn once the remote names its default: %v", err)
 	}
+	if again.Branch != stored {
+		t.Errorf("the turn once the remote names its default saved on %q, want the job's stored branch %q", again.Branch, stored)
+	}
 	r.requireDefaultUntouched(r.base)
-	r.git(r.remote, "cat-file", "-e", "refs/heads/"+again.Branch+":more.txt")
+	for _, file := range []string{"work.txt", "develop.txt", "more.txt"} {
+		r.git(r.remote, "cat-file", "-e", "refs/heads/"+stored+":"+file)
+	}
 	if r.remoteRef("develop") != "" {
 		t.Error("develop was pushed")
 	}

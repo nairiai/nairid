@@ -147,6 +147,15 @@ func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {
 	return branch, nil
 }
 
+// CommitOf is the commit dir ("" for the repository itself) is on, "" when git cannot tell.
+func (g *GitUseCase) CommitOf(dir string) string {
+	commit, err := g.gitClient.GetLatestCommitHashInWorktree(g.folder(dir))
+	if err != nil {
+		return ""
+	}
+	return commit
+}
+
 // FolderWork says what dir ("" for the repository itself) holds that is not on GitHub.
 func (g *GitUseCase) FolderWork(dir string) (clients.FolderWork, error) {
 	return g.gitClient.FolderWorkIn(g.folder(dir))

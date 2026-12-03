@@ -101,6 +101,9 @@ type JobRepo struct {
 	// Whether the repo's last save that failed left none of its files in the folder: they were committed.
 	// Files found there later are then not the job's.
 	FilesPutAway bool `json:"files_put_away,omitempty"`
+	// The could-not-save line last told for the repo: its reason and the commit the work was on. The same
+	// failure of the same work is told once; new work or another reason is told again.
+	CouldNotSaveTold string `json:"could_not_save_told,omitempty"`
 }
 
 // TurnCutShortOnAnOlderVersion: 0.0.143 and earlier saved a running turn as in progress and knew no
