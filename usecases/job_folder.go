@@ -3,12 +3,14 @@ package usecases
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -26,8 +28,8 @@ const jobFoldersDirName = ".eksec_jobs"
 // worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
 const worktreesDirName = ".eksec_worktrees"
 
-// JobFolderFiles names the files and folders nairid itself puts at the top of a job folder, next to the owner
-// folders. The clean-up counts them as safe to lose.
+// JobFolderFiles names the files nairid itself puts at the top of a job folder, next to the owner folders. The
+// clean-up counts one as safe to lose only while it holds what nairid wrote.
 var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
 
 // The rules files in a job folder only point at each repo's own: Claude Code reads CLAUDE.md and follows its
@@ -554,9 +556,10 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 }
 
 // notSafeToLose walks what is on disk in the job folder name, without asking GitHub, and says why it is not
-// all safe to lose. Safe are only the names in JobFolderFiles, as a file or a plain folder, and the repo folders
-// of the agent's repos, each in its owner folder, with all their work on GitHub. A repo folder that is not there
-// holds nothing. Anything else, or anything that cannot be looked at, is not safe.
+// all safe to lose. Safe are only the rules files as nairid writes them for the agent's repos, plain files
+// that hold those bytes and nothing else, and the repo folders of the agent's repos, each in its owner folder,
+// with all their work on GitHub. A repo folder that is not there holds nothing. Anything else, or anything that
+// cannot be looked at, is not safe.
 func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
 	job, err := openDirIn(root, name)
 	if err != nil {
@@ -567,8 +570,12 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 	if err != nil {
 		return "it could not be listed"
 	}
+	written := rulesFiles(f.jobRepoNames())
 	for _, entry := range entries {
-		if slices.Contains(JobFolderFiles, entry.Name()) && (entry.Type().IsRegular() || entry.IsDir()) {
+		if content, isRulesFile := written[entry.Name()]; isRulesFile {
+			if !entry.Type().IsRegular() || !holdsOnly(job, entry.Name(), content) {
+				return "it holds a rules file that is not the one nairid wrote"
+			}
 			continue
 		}
 		if why := f.ownerNotSafeToLose(job, filepath.Join(rootPath, name), entry.Name()); why != "" {
@@ -576,6 +583,35 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 		}
 	}
 	return ""
+}
+
+// jobRepoNames are the repos of a job folder of the agent, as the rules files name them.
+func (f *JobFolders) jobRepoNames() []models.JobRepo {
+	repos := make([]models.JobRepo, 0, len(f.clones))
+	for _, clone := range f.clones {
+		repos = append(repos, models.JobRepo{Repo: clone.name.String()})
+	}
+	return repos
+}
+
+// holdsOnly says whether name in dir is a plain file that holds content and nothing else. It opens nothing but
+// a plain file of that size, and a FIFO put there since does not make it wait.
+func holdsOnly(dir *os.Root, name, content string) bool {
+	info, err := dir.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(content)) {
+		return false
+	}
+	file, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(content))+1))
+	return err == nil && string(data) == content
 }
 
 // ownerNotSafeToLose looks at the owner folder owner in the job folder job, whose path is jobPath. Only names

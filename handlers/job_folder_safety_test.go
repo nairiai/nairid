@@ -9,9 +9,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
 	"nairid/models"
+	"nairid/usecases"
 )
 
 // The job folder is no repository. With the home folder a git repo, git run by the tool in the job folder finds
@@ -87,6 +91,147 @@ func TestAPushToTheDefaultBranchFromEachRepoFolderOfAJobFolderIsRefused(t *testi
 		out, err := cmd.CombinedOutput()
 		if f.git(remote, "rev-parse", "main") != before || err == nil || !strings.Contains(string(out), "nairid refused this push") {
 			t.Errorf("the push to main from %s: err %v, output %q", repo.Repo, err, out)
+		}
+	}
+}
+
+// gitLog puts a git first on PATH that logs each call with its folder, then runs the real git.
+func gitLog(t *testing.T) (logPath string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	logPath = filepath.Join(t.TempDir(), "git.log")
+	script := "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return logPath
+}
+
+// gitCommands are the logged git calls whose command, after any -c or -C options, is verb.
+func gitCommands(t *testing.T, logPath, verb string) []string {
+	t.Helper()
+	logged, err := os.ReadFile(logPath)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var calls []string
+	for _, call := range strings.Split(strings.TrimSpace(string(logged)), "\n") {
+		_, args, _ := strings.Cut(call, "\t")
+		fields := strings.Fields(args)
+		for len(fields) > 1 && (fields[0] == "-c" || fields[0] == "-C") {
+			fields = fields[2:]
+		}
+		if len(fields) > 0 && fields[0] == verb {
+			calls = append(calls, call)
+		}
+	}
+	return calls
+}
+
+// jobFolderEnds are the ways a job laid out in a job folder stops being saved, which leave its folder to the
+// clean-up.
+func jobFolderEnds() map[string]func(t *testing.T, f *jobFolderFixture) {
+	return map[string]func(t *testing.T, f *jobFolderFixture){
+		"given to another agent": func(t *testing.T, f *jobFolderFixture) { f.handler.forgetJob("j1") },
+		"idle for 25 hours": func(t *testing.T, f *jobFolderFixture) {
+			job := f.job(t, "j1")
+			job.UpdatedAt = time.Now().Add(-26 * time.Hour)
+			if err := f.handler.appState.UpdateJobData("j1", *job); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.handler.checkJobIdleness("j1", *f.job(t, "j1")); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"too old to recover at start": func(t *testing.T, f *jobFolderFixture) {
+			job := f.job(t, "j1")
+			job.Status, job.UpdatedAt = models.JobStatusInProgress, time.Now().Add(-25*time.Hour)
+			if err := f.handler.appState.UpdateJobData("j1", *job); err != nil {
+				t.Fatal(err)
+			}
+			RecoverJobs(f.handler.appState, f.handler.gitUseCase,
+				NewJobDispatcher(f.handler, workerpool.New(1), f.handler.appState), f.handler)
+			f.sent(t)
+		},
+		"ended at its next turn, a repo no longer the agent's": func(t *testing.T, f *jobFolderFixture) {
+			f.handler.jobFolders = f.handler.gitUseCase.NewAgentJobFolders(f.agentRepos(t, "acme/api"),
+				func() usecases.ClonesState { return usecases.ClonesReady })
+			f.handler.HandleMessage(followUpTo("j1", "cmsg_end"))
+			f.handler.jobFolders = f.jobFolders
+		},
+		"its row lost": func(t *testing.T, f *jobFolderFixture) {
+			if err := f.handler.appState.RemoveJob("j1"); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}
+}
+
+// The reviewer's clean-up cases s11 and s12 on every end path: a rules file the agent wrote into, or a folder by
+// that name, keeps the job folder; the rules files as nairid wrote them do not. nairid pushes nothing.
+func TestARulesFileWithTheAgentsWorkKeepsItsJobFolderOnEveryEndPath(t *testing.T) {
+	for _, state := range []struct {
+		name, kept string
+		put        func(t *testing.T, folder string)
+	}{
+		{"the agent's notes in CLAUDE.md", "CLAUDE.md", func(t *testing.T, folder string) {
+			if err := os.WriteFile(filepath.Join(folder, "CLAUDE.md"), []byte("# My notes\nthe agent's own findings\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a folder AGENTS.md with the agent's file in it", "AGENTS.md/draft.md", func(t *testing.T, folder string) {
+			if err := os.Remove(filepath.Join(folder, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(folder, "AGENTS.md"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(folder, "AGENTS.md", "draft.md"), []byte("draft"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"the rules files as nairid wrote them", "", func(*testing.T, string) {}},
+	} {
+		for end, endJob := range jobFolderEnds() {
+			t.Run(end+"/"+state.name, func(t *testing.T) {
+				f := newJobFolderFixture(t)
+				f.start(t, "j1", "cmsg_1")
+				job := f.job(t, "j1")
+				for _, repo := range job.Repos {
+					f.git(repo.WorktreePath, "push", "-q", "-u", "origin", "HEAD")
+				}
+				state.put(t, job.WorktreePath)
+				logPath := gitLog(t)
+
+				endJob(t, f)
+				if _, saved := f.handler.appState.GetJobData("j1"); saved {
+					t.Fatal("the job is still saved")
+				}
+				for range 2 {
+					_ = f.handler.gitUseCase.CleanupOrphanedWorktrees()
+					_ = f.handler.gitUseCase.CleanupStaleBranches()
+					if err := f.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+						t.Errorf("the job folder clean-up: %v", err)
+					}
+				}
+
+				if state.kept == "" {
+					if _, err := os.Lstat(job.WorktreePath); err == nil {
+						t.Error("the folder with nothing to lose is still there")
+					}
+				} else if content, err := os.ReadFile(filepath.Join(job.WorktreePath, state.kept)); err != nil ||
+					!strings.Contains(string(content), "draft") && !strings.Contains(string(content), "own findings") {
+					t.Errorf("the agent's %s is gone: %v", state.kept, err)
+				}
+				for _, call := range gitCommands(t, logPath, "push") {
+					t.Errorf("nairid pushed: %s", call)
+				}
+			})
 		}
 	}
 }

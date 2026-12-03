@@ -7,7 +7,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"nairid/models"
 )
@@ -145,5 +147,82 @@ func TestMakeJobFolder_WritesNoRulesFileThroughALinkAHookPutThere(t *testing.T) 
 	}
 	if !strings.Contains(readFile(t, filepath.Join(folder, "AGENTS.md")), "acme/web/AGENTS.md") {
 		t.Error("the other rules file was not written")
+	}
+}
+
+// A rules file is safe to lose only while it is a plain file that holds what nairid wrote: the agent's own text
+// in it, or anything else by that name, keeps the folder.
+func TestCleanupOrphanedJobFolders_KeepsARulesFileNairidDidNotWrite(t *testing.T) {
+	replace := func(t *testing.T, path string, put func(path string) error) {
+		t.Helper()
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := put(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		why    string
+		change func(t *testing.T, folder string) (kept string)
+	}{
+		{"the agent's notes in CLAUDE.md", func(t *testing.T, folder string) string {
+			writeFileIn(t, filepath.Join(folder, "CLAUDE.md"), "# My notes\nthe agent's own findings\n")
+			return filepath.Join(folder, "CLAUDE.md")
+		}},
+		{"a line added to AGENTS.md", func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "AGENTS.md")
+			writeFileIn(t, path, readFile(t, path)+"- my own rule\n")
+			return path
+		}},
+		{"other bytes of the same size in CLAUDE.md", func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "CLAUDE.md")
+			writeFileIn(t, path, strings.Replace(readFile(t, path), "Follow both", "Follow none", 1))
+			return path
+		}},
+		{"an empty AGENTS.md", func(t *testing.T, folder string) string {
+			writeFileIn(t, filepath.Join(folder, "AGENTS.md"), "")
+			return filepath.Join(folder, "AGENTS.md")
+		}},
+		{"a folder named AGENTS.md with the agent's file in it", func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "AGENTS.md")
+			replace(t, path, func(path string) error { return os.Mkdir(path, 0o755) })
+			writeFileIn(t, filepath.Join(path, "draft.md"), "draft")
+			return filepath.Join(path, "draft.md")
+		}},
+		{"an empty folder named CLAUDE.md", func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "CLAUDE.md")
+			replace(t, path, func(path string) error { return os.Mkdir(path, 0o755) })
+			return path
+		}},
+		{"a FIFO named CLAUDE.md", func(t *testing.T, folder string) string {
+			path := filepath.Join(folder, "CLAUDE.md")
+			replace(t, path, func(path string) error { return syscall.Mkfifo(path, 0o644) })
+			return path
+		}},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			f := newJobFoldersFixture(t)
+			folders := f.jobFolders(t)
+			folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+			f.pushJobBranches(t, repos)
+			done()
+			kept := tc.change(t, folder)
+
+			finished := make(chan error, 1)
+			go func() { finished <- folders.CleanupOrphanedJobFolders() }()
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+				}
+			case <-time.After(time.Minute):
+				t.Fatal("the clean-up still waits after a minute")
+			}
+
+			if !pathExists(kept) {
+				t.Errorf("the clean-up removed %s", kept)
+			}
+		})
 	}
 }
