@@ -95,6 +95,12 @@ func (r *turnRegistry) Stop(jobID string) (running bool) {
 	return exists
 }
 
+func (r *turnRegistry) AnyRunning() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.turns) > 0
+}
+
 func (r *turnRegistry) IsRunning(jobID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

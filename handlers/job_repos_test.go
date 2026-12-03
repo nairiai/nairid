@@ -9,9 +9,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"nairid/core"
 	"nairid/models"
+	"nairid/services"
 )
 
 // jobFolderJobOf is a job of backend-bot, an agent with the repos acme/api and acme/web, laid out in a job folder.
@@ -36,13 +38,10 @@ func jobFolderJobOf(t *testing.T) models.JobData {
 }
 
 func TestEveryWriteOfAFollowUpKeepsTheRepos(t *testing.T) {
-	t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
-	agent := &effortRecordingAgent{}
-	handler := startHandlerLikeAFreshProcess(t, agent, filepath.Join(t.TempDir(), "state.json"), quietBackend(t))
-	seeded := jobFolderJobOf(t)
-	if err := handler.appState.UpdateJobData("j1", seeded); err != nil {
-		t.Fatal(err)
-	}
+	f := newJobFolderFixture(t)
+	f.start(t, "j1", "cmsg_0")
+	seeded := *f.job(t, "j1")
+	handler := f.handler
 	assertKept := func(when string) {
 		t.Helper()
 		job, _ := handler.appState.GetJobData("j1")
@@ -52,18 +51,21 @@ func TestEveryWriteOfAFollowUpKeepsTheRepos(t *testing.T) {
 				job.Repos, job.BranchName, job.WorktreePath, seeded.Repos, seeded.BranchName, seeded.WorktreePath)
 		}
 	}
-	agent.duringTurn = func() { assertKept("while a follow-up runs,") }
+	f.agent.duringRun = func(string) { assertKept("while a follow-up runs,") }
 
 	if err := handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_1")); err != nil {
 		t.Fatalf("follow-up: %v", err)
 	}
 	assertKept("after a follow-up,")
 
-	agent.nextTurnErr = errors.New("the CLI crashed")
+	f.agent.duringRun = func(string) {}
+	failing := &failingFolderAgent{folderAgent: f.agent}
+	handler.claudeService = failing
 	if err := handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2")); err == nil {
 		t.Fatal("the follow-up was meant to fail")
 	}
 	assertKept("after a follow-up that failed,")
+	handler.claudeService = f.agent
 
 	stopped, stop := context.WithCancel(context.Background())
 	stop()
@@ -74,8 +76,17 @@ func TestEveryWriteOfAFollowUpKeepsTheRepos(t *testing.T) {
 	assertKept("after a follow-up that was stopped,")
 }
 
-// A job stopped before it had a session starts over at its next message, which lays it out again.
-func TestAJobStoppedBeforeItsSessionKeepsNoRepos(t *testing.T) {
+type failingFolderAgent struct{ *folderAgent }
+
+func (a *failingFolderAgent) ContinueConversationWithProgress(
+	context.Context, string, string, string, string, string, time.Duration, services.ProgressEmitter,
+) (*services.CLIAgentResult, error) {
+	return nil, errors.New("the CLI crashed")
+}
+
+// A job stopped before it had a session starts over at its next message, in the job folder it has: an open
+// job keeps its layout, and the folder keeps what the stopped turn left in it.
+func TestAJobStoppedBeforeItsSessionKeepsItsJobFolder(t *testing.T) {
 	t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	handler := startHandlerLikeAFreshProcess(t, &effortRecordingAgent{}, statePath, quietBackend(t))
@@ -87,9 +98,12 @@ func TestAJobStoppedBeforeItsSessionKeepsNoRepos(t *testing.T) {
 	}
 
 	stored, _ := handler.appState.GetJobData("j1")
-	if stored.Repos != nil || stored.BranchName != "" || stored.WorktreePath != "" {
-		t.Errorf("the job is kept with repos %+v, branch %q and folder %q, want none of them",
-			stored.Repos, stored.BranchName, stored.WorktreePath)
+	if !reflect.DeepEqual(stored.Repos, job.Repos) || stored.BranchName != job.BranchName || stored.WorktreePath != job.WorktreePath {
+		t.Errorf("the job is kept with repos %+v, branch %q and folder %q, want its job folder %q",
+			stored.Repos, stored.BranchName, stored.WorktreePath, job.WorktreePath)
+	}
+	if stored.ClaudeSessionID != "" || stored.Status != models.JobStatusCompleted {
+		t.Errorf("the job is kept with session %q and status %q, want none and completed", stored.ClaudeSessionID, stored.Status)
 	}
 }
 

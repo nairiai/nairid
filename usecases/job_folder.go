@@ -3,12 +3,14 @@ package usecases
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -26,9 +28,16 @@ const jobFoldersDirName = ".eksec_jobs"
 // worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
 const worktreesDirName = ".eksec_worktrees"
 
-// JobFolderFiles names the files and folders nairid itself puts at the top of a job folder, next to the owner
-// folders. The clean-up counts them as safe to lose.
-var JobFolderFiles = []string{}
+// JobFolderFiles names the files nairid itself puts at the top of a job folder, next to the owner folders. The
+// clean-up counts one as safe to lose only while it holds what nairid wrote.
+var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
+
+// The rules files in a job folder only point at each repo's own: Claude Code reads CLAUDE.md and follows its
+// imports, Codex, OpenCode and Cursor read AGENTS.md.
+const (
+	claudeRulesFile = "CLAUDE.md"
+	agentsRulesFile = "AGENTS.md"
+)
 
 // AgentRepo is one repo of an agent and the clone nairid works in.
 type AgentRepo struct {
@@ -82,7 +91,7 @@ func withLock(lock sync.Locker, step func() error) error {
 // jobFoldersHome is the home the job folders go in: the agent user's in managed mode, as for worktrees.
 func jobFoldersHome() (string, error) {
 	if execUser := clients.AgentExecUser(); execUser != "" {
-		return filepath.Join("/home", execUser), nil
+		return filepath.Join(agentHomesDir, execUser), nil
 	}
 	return os.UserHomeDir()
 }
@@ -146,7 +155,16 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 		}
 		folders.clones = append(folders.clones, clone)
 	}
+	folders.installPushGuards()
 	return folders, nil
+}
+
+// installPushGuards puts nairid's pre-push hook into every clone a job folder holds a worktree of, by the
+// rules InstallPushGuard has for the home clone.
+func (f *JobFolders) installPushGuards() {
+	for _, clone := range f.clones {
+		installPushGuardIn(clone.git, clone.path)
+	}
 }
 
 // foldersNairidDeletesIn lists the folders in home that nairid's clean-ups delete in, also with links resolved.
@@ -311,12 +329,11 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 		return "", nil, ErrDiskAlmostFull
 	}
 	folder := filepath.Join(f.root, jobID)
-	if _, err := os.Lstat(folder); err == nil {
-		return "", nil, fmt.Errorf("job %s already has a folder at %s", jobID, folder)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", nil, fmt.Errorf("failed to check for a folder of job %s: %w", jobID, err)
+	if err := clients.MakeNewRepoDir(folder); err != nil {
+		return "", nil, fmt.Errorf("failed to make a new folder for job %s, it may have one: %w", jobID, err)
 	}
 
+	f.installPushGuards()
 	made := make([]models.JobRepo, 0, len(f.clones))
 	for _, clone := range f.clones {
 		repo, err := clone.addWorktree(folder, branchName)
@@ -329,8 +346,49 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 		}
 		return "", nil, fmt.Errorf("failed to make the folder of job %s: %w", jobID, err)
 	}
+	writeRulesFiles(folder, made)
 	log.Info("📁 Made the folder of job %s with %d repos: %s", jobID, len(made), folder)
 	return folder, made, nil
+}
+
+// writeRulesFiles puts the rules files in a new job folder, as the agent user. A name that is already taken,
+// which only a git hook of a repo can have done, is left as it is: the job runs without that file.
+func writeRulesFiles(folder string, repos []models.JobRepo) {
+	for name, content := range rulesFiles(repos) {
+		path := filepath.Join(folder, name)
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("⚠️ Not writing %s: something is already there", path)
+			continue
+		}
+		if err := utils.ReplaceRepoFile(path, []byte(content), 0o644); err != nil {
+			log.Warn("⚠️ Failed to write %s, the job runs without it: %v", path, err)
+		}
+	}
+}
+
+var repoCountWords = map[int]string{2: "two", 3: "three", 4: "four", 5: "five"}
+
+// rulesFileTexts holds every text nairid has written into the rules files of a job folder, the one it writes now
+// first. A text nairid stops writing stays in the list, so the clean-up still removes a folder an earlier version
+// made.
+var rulesFileTexts = []func(repos []models.JobRepo) map[string]string{rulesFiles}
+
+func rulesFiles(repos []models.JobRepo) map[string]string {
+	follow, read := "Follow all of them:", "Read all of them and follow them:"
+	if len(repos) == 2 {
+		follow, read = "Follow both:", "Read both and follow them:"
+	}
+	intro := "# Rules for this job folder\n\nThis folder holds " + repoCountWords[len(repos)] +
+		" repositories. Each has its own rules file. "
+	var imports, paths strings.Builder
+	for _, repo := range repos {
+		imports.WriteString("\n@" + repo.Repo + "/" + claudeRulesFile)
+		paths.WriteString("\n- " + repo.Repo + "/" + agentsRulesFile)
+	}
+	return map[string]string{
+		claudeRulesFile: intro + follow + "\n" + imports.String() + "\n",
+		agentsRulesFile: intro + read + "\n" + paths.String() + "\n",
+	}
 }
 
 // diskAlmostFull holds back a job's folders from 95% full. A disk that cannot be read holds nothing back.
@@ -370,8 +428,8 @@ func (c jobFolderClone) addWorktree(folder, branchName string) (models.JobRepo, 
 	return models.JobRepo{Repo: c.name.String(), ClonePath: c.path, WorktreePath: worktreePath, BranchName: branchName}, nil
 }
 
-// removeMadeFolder undoes a folder that could not be made whole. The branches were made from the default
-// branch a moment ago, so deleting them loses nothing.
+// removeMadeFolder undoes a folder that could not be made whole. This call made the folder new, and the
+// branches from the default branch a moment ago, so deleting them loses nothing.
 func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error {
 	errs := []error{f.removeJobFolder(jobID)}
 	for _, repo := range made {
@@ -501,9 +559,10 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 }
 
 // notSafeToLose walks what is on disk in the job folder name, without asking GitHub, and says why it is not
-// all safe to lose. Safe are only the names in JobFolderFiles, as a file or a plain folder, and the repo folders
-// of the agent's repos, each in its owner folder, with all their work on GitHub. A repo folder that is not there
-// holds nothing. Anything else, or anything that cannot be looked at, is not safe.
+// all safe to lose. Safe are only the rules files as nairid writes them for the agent's repos, plain files
+// that hold those bytes and nothing else, and the repo folders of the agent's repos, each in its owner folder,
+// with all their work on GitHub. A repo folder that is not there holds nothing. Anything else, or anything that
+// cannot be looked at, is not safe.
 func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
 	job, err := openDirIn(root, name)
 	if err != nil {
@@ -514,8 +573,12 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 	if err != nil {
 		return "it could not be listed"
 	}
+	repos := f.jobRepoNames()
 	for _, entry := range entries {
-		if slices.Contains(JobFolderFiles, entry.Name()) && (entry.Type().IsRegular() || entry.IsDir()) {
+		if slices.Contains(JobFolderFiles, entry.Name()) {
+			if !entry.Type().IsRegular() || !holdsATextNairidWrote(job, entry.Name(), repos) {
+				return "it holds a rules file that is not the one nairid wrote"
+			}
 			continue
 		}
 		if why := f.ownerNotSafeToLose(job, filepath.Join(rootPath, name), entry.Name()); why != "" {
@@ -523,6 +586,44 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 		}
 	}
 	return ""
+}
+
+// jobRepoNames are the repos of a job folder of the agent, as the rules files name them.
+func (f *JobFolders) jobRepoNames() []models.JobRepo {
+	repos := make([]models.JobRepo, 0, len(f.clones))
+	for _, clone := range f.clones {
+		repos = append(repos, models.JobRepo{Repo: clone.name.String()})
+	}
+	return repos
+}
+
+// holdsOnly says whether name in dir is a plain file that holds content and nothing else. It opens nothing but
+// a plain file of that size, and a FIFO put there since does not make it wait.
+func holdsATextNairidWrote(dir *os.Root, name string, repos []models.JobRepo) bool {
+	for _, text := range rulesFileTexts {
+		if holdsOnly(dir, name, text(repos)[name]) {
+			return true
+		}
+	}
+	return false
+}
+
+func holdsOnly(dir *os.Root, name, content string) bool {
+	info, err := dir.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(content)) {
+		return false
+	}
+	file, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	opened, err := file.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(content))+1))
+	return err == nil && string(data) == content
 }
 
 // ownerNotSafeToLose looks at the owner folder owner in the job folder job, whose path is jobPath. Only names

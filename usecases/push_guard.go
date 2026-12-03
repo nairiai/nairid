@@ -17,25 +17,32 @@ import (
 // pushGuardMarker is the hook's second line. nairid only ever replaces a pre-push hook that has it.
 const pushGuardMarker = "# nairid pre-push guard"
 
-// pushGuardHook reads the default branch when it runs: the remote's HEAD as the clone knows it, else
-// as the remote says. When neither is known it lets the push through.
+// pushGuardHook reads the default branch when it runs: it asks the remote, for at most 10 seconds, and also
+// takes the remote's HEAD as the clone knows it, so a push to either is refused. When neither is known it
+// lets the push through.
 const pushGuardHook = "#!/bin/sh\n" + pushGuardMarker + `
 # nairid writes this file and only ever replaces it. It refuses a push to the default branch, and a
 # delete of it, from a coding tool that nairid started. A person who pushes from here is not stopped.
 [ -n "${` + clients.PushGuardVariable + `:-}" ] || exit 0
-default_branch=$(git symbolic-ref --quiet "refs/remotes/$1/HEAD" 2>/dev/null)
-default_branch=${default_branch#"refs/remotes/$1/"}
-if [ -z "$default_branch" ]; then
-	default_branch=$(git ls-remote --symref -- "$1" HEAD </dev/null 2>/dev/null |
-		sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')
-fi
-[ -n "$default_branch" ] || exit 0
+known_default=$(git symbolic-ref --quiet "refs/remotes/$1/HEAD" 2>/dev/null)
+known_default=${known_default#"refs/remotes/$1/"}
+ask_remote() {
+	GIT_TERMINAL_PROMPT=0 git ls-remote --symref -- "$1" HEAD </dev/null 2>/dev/null &
+	asking=$!
+	(sleep 10 && kill "$asking") </dev/null >/dev/null 2>&1 &
+	watchdog=$!
+	wait "$asking"
+	kill "$watchdog" 2>/dev/null
+}
+remote_default=$(ask_remote "$1" | sed -n 's|^ref: refs/heads/\(.*\)[[:space:]]HEAD$|\1|p')
 while read -r local_ref local_oid remote_ref remote_oid; do
-	if [ "$remote_ref" = "refs/heads/$default_branch" ]; then
-		printf 'nairid refused this push: %s is the default branch of this repository.\n' "$default_branch" >&2
-		echo "Push your work to a branch of its own and open a pull request." >&2
-		exit 1
-	fi
+	for default_branch in "$remote_default" "$known_default"; do
+		if [ -n "$default_branch" ] && [ "$remote_ref" = "refs/heads/$default_branch" ]; then
+			printf 'nairid refused this push: %s is the default branch of this repository.\n' "$default_branch" >&2
+			echo "Push your work to a branch of its own and open a pull request." >&2
+			exit 1
+		fi
+	done
 done
 exit 0
 `
@@ -51,27 +58,36 @@ var (
 // none, and nairid logs a warning once.
 func (g *GitUseCase) InstallPushGuard() {
 	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode || !clients.IsRepoMode() {
+	if !repoContext.IsRepoMode {
 		return
 	}
-	err := g.installPushGuard(repoContext.RepoPath)
+	installPushGuardIn(g.gitClient, repoContext.RepoPath)
+}
+
+// installPushGuardIn does what InstallPushGuard does for the clone at repoPath, whose git client is git. The
+// worktrees of a clone run its hooks.
+func installPushGuardIn(git *clients.GitClient, repoPath string) {
+	if !clients.IsRepoMode() {
+		return
+	}
+	err := installPushGuard(git, repoPath)
 	if err == nil {
 		return
 	}
-	if _, warned := pushGuardWarnings.LoadOrStore(repoContext.RepoPath+"\n"+err.Error(), true); !warned {
+	if _, warned := pushGuardWarnings.LoadOrStore(repoPath+"\n"+err.Error(), true); !warned {
 		warnNoPushGuard("⚠️ No pre-push hook against pushes to the default branch: %v", err)
 	}
 }
 
-func (g *GitUseCase) installPushGuard(repoPath string) error {
-	hooksPath, isSet, err := g.gitClient.HooksPathSetting()
+func installPushGuard(git *clients.GitClient, repoPath string) error {
+	hooksPath, isSet, err := git.HooksPathSetting()
 	if err != nil {
 		return err
 	}
 	if isSet {
 		return fmt.Errorf("git's core.hooksPath is set to %q", hooksPath)
 	}
-	hooksDir, err := g.gitClient.HooksDir()
+	hooksDir, err := git.HooksDir()
 	if err != nil {
 		return err
 	}
@@ -99,7 +115,7 @@ func (g *GitUseCase) installPushGuard(repoPath string) error {
 		return fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
 	}
 
-	usesLFS, err := g.usesGitLFS(repoPath)
+	usesLFS, err := usesGitLFS(git, repoPath)
 	if err != nil {
 		return err
 	}
@@ -150,7 +166,7 @@ func readPrePushHook(repoPath, hookPath string) (content []byte, exists bool, er
 
 // usesGitLFS: a tracked .gitattributes names the LFS filter, even before git-lfs is installed here,
 // or git-lfs keeps its data in this clone's .git/lfs.
-func (g *GitUseCase) usesGitLFS(repoPath string) (bool, error) {
+func usesGitLFS(git *clients.GitClient, repoPath string) (bool, error) {
 	_, err := os.Lstat(filepath.Join(repoPath, ".git", "lfs"))
 	if err == nil {
 		return true, nil
@@ -158,7 +174,7 @@ func (g *GitUseCase) usesGitLFS(repoPath string) (bool, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	return g.gitClient.AttributesNameGitLFS()
+	return git.AttributesNameGitLFS()
 }
 
 func isPushGuard(content []byte) bool {

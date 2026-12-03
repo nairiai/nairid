@@ -54,6 +54,7 @@ type CmdRunner struct {
 	agentsApiClient *clients.AgentsApiClient
 	mcpConfig       *agentMCPConfig
 	agentRepos      []usecases.RepoName // from the backend, home first; nil while it has only its start repo
+	jobFolders      *usecases.AgentJobFolders
 	// configRefreshMu runs one refresh at a time, so a slow env response can't overwrite a newer one.
 	configRefreshMu   sync.Mutex
 	wsURL             string
@@ -810,16 +811,36 @@ func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoN
 // own machine, whatever repos it is given: its key says so.
 func startExtraRepoClones(
 	agentsApiClient *clients.AgentsApiClient, setOnNewJob func(func()), homeClone string, agentRepos []usecases.RepoName,
-) {
+) *usecases.ExtraRepoClones {
 	if !agentsApiClient.HasHostedKey() {
-		return
+		return nil
 	}
 	extraClones := usecases.NewExtraRepoClones(homeClone, agentRepos)
 	if extraClones == nil {
-		return
+		return nil
 	}
 	setOnNewJob(extraClones.TryInBackground)
 	extraClones.TryInBackground()
+	return extraClones
+}
+
+// startJobFolders gives every new job of an agent whose other repos nairid clones a job folder.
+func startJobFolders(
+	gitUseCase *usecases.GitUseCase, messageHandler *handlers.MessageHandler, homeClone string, extraClones *usecases.ExtraRepoClones,
+) *usecases.AgentJobFolders {
+	if extraClones == nil {
+		return nil
+	}
+	jobFolders := gitUseCase.NewAgentJobFolders(extraClones.AgentRepos(homeClone), extraClones.State)
+	messageHandler.SetJobFolders(jobFolders)
+	return jobFolders
+}
+
+// inSecureMode says whether the agent cannot push or open PRs by itself: Claude Code asks before each
+// command and Codex runs in a sandbox without network unless the permissions are bypassed. Cursor
+// always runs with --force, and OpenCode only runs with the permissions bypassed.
+func inSecureMode(agentType, permissionMode string) bool {
+	return permissionMode != "bypassPermissions" && agentType != "cursor"
 }
 
 func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
@@ -1010,6 +1031,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
+	messageHandler.SetSecureMode(inSecureMode(agentType, permissionMode))
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{
@@ -1125,7 +1147,8 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		worktreePool.WaitForInitialFill()
 	}
 
-	startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
+	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
+	cr.jobFolders = startJobFolders(gitUseCase, messageHandler, repoContext.RepoPath, extraClones)
 
 	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
 	// This enables crash recovery - we only want to recover jobs once when the program starts
@@ -1353,6 +1376,12 @@ func main() {
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to cleanup stale branches: %v\n", err)
 			// Don't exit - this is not critical for agent operation
+		}
+
+		if cmdRunner.jobFolders != nil {
+			if err := cmdRunner.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+				log.Warn("⚠️ Failed to clean up job folders: %v", err)
+			}
 		}
 	}
 
@@ -1802,6 +1831,11 @@ func (cr *CmdRunner) startCleanupRoutine(ctx context.Context) {
 				}
 				if err := cr.gitUseCase.CleanupStaleBranches(); err != nil {
 					log.Warn("⚠️ Periodic branch cleanup failed: %v", err)
+				}
+				if cr.jobFolders != nil {
+					if err := cr.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+						log.Warn("⚠️ Periodic job folder cleanup failed: %v", err)
+					}
 				}
 			}
 		}

@@ -53,8 +53,10 @@ func RecoverJobs(
 		jobAge := now.Sub(jobData.UpdatedAt)
 		if jobAge > 24*time.Hour {
 			log.Info("🗑️ Removing stale job %s (age: %v)", jobID, jobAge)
-			// Clean up worktree if present for stale jobs
-			if jobData.WorktreePath != "" {
+			// Clean up worktree if present for stale jobs. A job folder stays until all its work is on GitHub.
+			if usesJobFolder(&jobData) {
+				log.Info("📁 The folder of stale job %s stays until all its work is on GitHub", jobID)
+			} else if jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 					log.Warn("⚠️ Failed to cleanup worktree for stale job %s: %v", jobID, err)
 				}
@@ -68,8 +70,11 @@ func RecoverJobs(
 			continue
 		}
 
-		// Validate branch/worktree exists (only in repo mode)
-		if repoContext.IsRepoMode {
+		// Validate branch/worktree exists (only in repo mode). A job folder is checked by its turn, which ends
+		// the job when it cannot go on.
+		if usesJobFolder(&jobData) {
+			log.Info("📁 Job %s has a job folder, its turn checks it", jobID)
+		} else if repoContext.IsRepoMode {
 			// For worktree-based jobs, validate worktree exists
 			if jobData.WorktreePath != "" {
 				if !gitUseCase.WorktreeExists(jobData.WorktreePath) {
@@ -316,6 +321,7 @@ func RestoreAppState(statePath string) (*models.AppState, string, error) {
 			done[msgID] = time.Now()
 		}
 	}
+	appState.RestoreWaitingStarts(loadedState.WaitingStarts)
 	// One write for everything: a crash mid-restore must not leave a file missing any part.
 	if err := appState.Restore(loadedState.Jobs, loadedState.QueuedMessages, done, loadedState.Outbox); err != nil {
 		log.Warn("⚠️ Failed to persist restored state: %v", err)

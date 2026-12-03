@@ -8,11 +8,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"nairid/clients"
 	"nairid/core"
 	"nairid/core/log"
 	"nairid/models"
 	"nairid/services"
+	"nairid/usecases"
 )
 
 func (mh *MessageHandler) handleStopTurn(msg models.BaseMessage) error {
@@ -37,7 +37,9 @@ func (mh *MessageHandler) handleStopTurn(msg models.BaseMessage) error {
 }
 
 func (mh *MessageHandler) forgetJob(jobID string) {
-	if jobData, exists := mh.appState.GetJobData(jobID); exists && jobData.WorktreePath != "" {
+	if jobData, exists := mh.appState.GetJobData(jobID); exists && usesJobFolder(jobData) {
+		log.Info("📁 The folder of job %s stays until all its work is on GitHub", jobID)
+	} else if exists && jobData.WorktreePath != "" {
 		if err := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 			log.Warn("⚠️ Failed to clean up the worktree of job %s: %v", jobID, err)
 		}
@@ -95,6 +97,9 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
 				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+				if usesJobFolder(earlier) {
+					kept.BranchName, kept.WorktreePath, kept.Repos = earlier.BranchName, earlier.WorktreePath, earlier.Repos
+				}
 			}
 			if err := mh.keepJobWithoutSession(kept); err != nil {
 				log.Error("❌ %v", err)
@@ -116,8 +121,8 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 }
 
 // The turn's CLI was cut short or never ran: the session it printed is kept for the next
-// message, and the partial work is committed (no Claude call, no PR) so the next turn starts
-// from a clean tree. A job given to another agent has no next turn here, so nothing is pushed.
+// message, and the work so far is saved as at the end of a turn. A job given to another agent has
+// no next turn here, so nothing is pushed.
 func (mh *MessageHandler) finishStoppedTurn(
 	jobData models.JobData,
 	result *services.CLIAgentResult,
@@ -126,13 +131,19 @@ func (mh *MessageHandler) finishStoppedTurn(
 	jobData.ClaudeSessionID = sessionIDAfterStop(jobData.ClaudeSessionID, result, runErr)
 	log.Info("🛑 Turn of job %s stopped (session %q)", jobData.JobID, jobData.ClaudeSessionID)
 	if jobData.ClaudeSessionID == "" {
+		if err := mh.keepJobWithoutSession(jobData); err != nil {
+			return err
+		}
+		if usesJobFolder(&jobData) {
+			return &core.ErrTurnStopped{}
+		}
+		if mh.saveUnfinishedWork(jobData) {
+			mh.setAsideBeforeRemoval(jobData)
+		}
 		if jobData.WorktreePath != "" {
 			if err := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 				log.Warn("⚠️ Failed to clean up the worktree of stopped job %s: %v", jobData.JobID, err)
 			}
-		}
-		if err := mh.keepJobWithoutSession(jobData); err != nil {
-			return err
 		}
 		return &core.ErrTurnStopped{}
 	}
@@ -144,25 +155,14 @@ func (mh *MessageHandler) finishStoppedTurn(
 	if err := mh.appState.UpdateJobData(jobData.JobID, jobData); err != nil {
 		return fmt.Errorf("failed to persist job state after stop: %w", err)
 	}
-	mh.saveUnfinishedWork(jobData, "Stopped, but saving the work so far failed")
+	mh.saveUnfinishedWork(jobData)
 	return &core.ErrTurnStopped{}
 }
 
-// saveUnfinishedWork keeps what a turn cut short left behind as a WIP commit on the job's branch,
-// unless the job went to another agent. failurePrefix leads the notice posted when that fails.
-func (mh *MessageHandler) saveUnfinishedWork(jobData models.JobData, failurePrefix string) {
-	if jobData.Mode == models.AgentModeAsk || mh.turns.isReleased(jobData.JobID) {
-		return
-	}
-	err := mh.gitUseCase.CommitStoppedWork(jobData.WorktreePath, jobData.BranchName)
-	if err == nil {
-		return
-	}
-	log.Error("❌ Failed to save the work of job %s: %v", jobData.JobID, err)
-	notice := fmt.Sprintf("%s: %v", failurePrefix, clients.RedactURLCredentials(err.Error()))
-	if sendErr := mh.sendSystemMessage(notice, jobData.ProcessedMessageID, jobData.JobID); sendErr != nil {
-		log.Error("❌ Failed to report the unsaved work of job %s: %v", jobData.JobID, sendErr)
-	}
+// saveUnfinishedWork is the save at the end of a turn, for a turn that was stopped, timed out or
+// failed. It reports whether work that is not on GitHub is still in the folder.
+func (mh *MessageHandler) saveUnfinishedWork(jobData models.JobData) (workLeft bool) {
+	return mh.saveWorkAndLookUpPR(jobData, jobData.ProcessedMessageID, usecases.StoppedWorkCommitMessage)
 }
 
 func sessionIDAfterStop(known string, result *services.CLIAgentResult, runErr error) string {
@@ -177,11 +177,13 @@ func sessionIDAfterStop(known string, result *services.CLIAgentResult, runErr er
 
 // A turn stopped before its CLI printed a session id has nothing to resume. The job stays,
 // without a session or worktree, so the next message starts it over in the same mode and
-// with the same instructions.
+// with the same instructions. A job folder stays the job's, with what is in it: an open job keeps its layout.
 func (mh *MessageHandler) keepJobWithoutSession(jobData models.JobData) error {
-	jobData.BranchName = ""
-	jobData.WorktreePath = ""
-	jobData.Repos = nil
+	if !usesJobFolder(&jobData) {
+		jobData.BranchName = ""
+		jobData.WorktreePath = ""
+		jobData.Repos = nil
+	}
 	jobData.ClaudeSessionID = ""
 	jobData.PullRequestID = "none"
 	jobData.LastMessage = ""
@@ -238,7 +240,11 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 		log.Info("🛑 Answering the stop of job %s: not running (%v)", jobID, err)
 		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeNotRunning)
 	}
-	if errors.Is(err, errLeftForPoller) {
+	if errors.Is(err, errFolderNotSafe) {
+		mh.tellTurnWaits(jobID, processedMessageID)
+		return
+	}
+	if errors.Is(err, errLeftForPoller) || errors.Is(err, errJobStartWaits) {
 		return
 	}
 	if err != nil && IsShuttingDown() {
