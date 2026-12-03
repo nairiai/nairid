@@ -24,6 +24,10 @@ func RecoverJobs(
 ) {
 	log.Info("🔄 Starting job and message recovery process")
 
+	if messageHandler != nil {
+		messageHandler.beforeSender.Store(true)
+		defer messageHandler.beforeSender.Store(false)
+	}
 	allJobs := appState.GetAllJobs()
 	allQueuedMessages := appState.GetAllQueuedMessages()
 
@@ -59,7 +63,10 @@ func RecoverJobs(
 				if repoContext.IsRepoMode {
 					messageHandler.saveJobFolderBeforeItEnds(jobData, messageHandler.postLater)
 				}
-			} else if jobData.WorktreePath != "" {
+			} else if messageHandler != nil {
+				messageHandler.saveBeforeJobEnds(jobData)
+			}
+			if !usesJobFolder(&jobData) && jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 					log.Warn("⚠️ Failed to cleanup worktree for stale job %s: %v", jobID, err)
 				}
