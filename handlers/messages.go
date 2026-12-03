@@ -37,6 +37,7 @@ type MessageHandler struct {
 	agentsApiClient *clients.AgentsApiClient
 	jobEvictor      JobEvictor
 	turns           *turnRegistry
+	onNewJob        func()
 }
 
 func NewMessageHandler(
@@ -62,6 +63,12 @@ func NewMessageHandler(
 // This must be called after both the MessageHandler and JobDispatcher are created.
 func (mh *MessageHandler) SetJobEvictor(evictor JobEvictor) {
 	mh.jobEvictor = evictor
+}
+
+// SetOnNewJob sets what runs when a new job starts, before its folder is made. It must not wait. Call it
+// before the first message.
+func (mh *MessageHandler) SetOnNewJob(onNewJob func()) {
+	mh.onNewJob = onNewJob
 }
 
 // processAttachmentsForPrompt fetches attachments from API and returns file paths and formatted text
@@ -262,6 +269,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	log.Info("🚀 Starting new conversation for job %s (message %d chars)", payload.JobID, len(payload.Message))
+	if mh.onNewJob != nil {
+		mh.onNewJob()
+	}
 
 	// Prepare Git environment for new conversation - FAIL if this doesn't work
 	// Use worktrees if MAX_CONCURRENCY > 1 for concurrent job processing

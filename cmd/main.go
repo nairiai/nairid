@@ -805,6 +805,17 @@ func addedAgentRepos(start usecases.RepoName, listed []string) ([]usecases.RepoN
 	return repos, nil
 }
 
+// startExtraRepoClones has a hosted agent with two or more repos clone repos 2 to 5 in the background, now and
+// at each new job while one is missing. An agent with one repo gets nothing.
+func startExtraRepoClones(setOnNewJob func(func()), homeClone string, agentRepos []usecases.RepoName) {
+	extraClones := usecases.NewExtraRepoClones(homeClone, agentRepos)
+	if extraClones == nil {
+		return
+	}
+	setOnNewJob(extraClones.TryInBackground)
+	extraClones.TryInBackground()
+}
+
 func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
 
@@ -1107,6 +1118,8 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	if worktreePool != nil {
 		worktreePool.WaitForInitialFill()
 	}
+
+	startExtraRepoClones(messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
 
 	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
 	// This enables crash recovery - we only want to recover jobs once when the program starts
