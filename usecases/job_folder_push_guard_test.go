@@ -70,7 +70,9 @@ func hostedJobFolders(t *testing.T, repos []string) *guardedJobFolders {
 		t.Fatalf("the clones were not made:\n%s", f.logs.String())
 	}
 	g := &guardedJobFolders{
-		commit: func(t *testing.T, dir string) { f.fake.Git(t, dir, "commit", "-q", "--allow-empty", "-m", "agent work") },
+		commit: func(t *testing.T, dir string) {
+			f.fake.Git(t, dir, "commit", "-q", "--allow-empty", "-m", "agent work")
+		},
 		remoteMain: func(t *testing.T, clone string) string {
 			out, err := exec.Command(f.fake.GitPath(), "-C", clone, "ls-remote", "origin", "refs/heads/main").Output()
 			if err != nil {
