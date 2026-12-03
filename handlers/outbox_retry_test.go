@@ -194,16 +194,22 @@ func TestMessageSender_CompletionWaitsForInFlightReply(t *testing.T) {
 	ms.QueueMessage("cc_message", models.BaseMessage{
 		ID: "msg_done", Type: models.MessageTypeJobComplete, Payload: models.JobCompletePayload{JobID: "job_a"},
 	})
-	time.Sleep(200 * time.Millisecond)
+	waitUntil(t, func() bool { return !queuedOrSending(ms, "msg_done") })
 	if got := api.acceptedIDs(); len(got) != 0 {
 		t.Fatalf("accepted %v while the older reply was still in flight", got)
 	}
 	close(api.release)
 
-	waitUntil(t, func() bool { return len(api.acceptedIDs()) == 2 })
-	if got := api.acceptedIDs(); got[0] != "msg_reply" || got[1] != "msg_done" {
-		t.Errorf("accepted %v, want [msg_reply msg_done]", got)
+	waitUntil(t, func() bool { return len(appState.GetAllOutboxMessages()) == 0 })
+	if got := fmt.Sprint(api.acceptedIDs()); got != "[msg_reply msg_done]" {
+		t.Errorf("accepted %s, want [msg_reply msg_done]", got)
 	}
+}
+
+func queuedOrSending(ms *MessageSender, id string) bool {
+	ms.pendingMu.Lock()
+	defer ms.pendingMu.Unlock()
+	return ms.pendingOutbox[id]
 }
 
 // Slow retries of one job's backlog must not hold up a fresh reply for another job.
