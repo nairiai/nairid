@@ -118,3 +118,33 @@ func TestFilesOutsideReposListsWhatIsNotInARepoFolderNorNairidsOwnFile(t *testin
 		t.Error("a folder that is no job folder of the agent was listed")
 	}
 }
+
+// A git repository inside a repo folder, at any depth, is outside the job's repos: a repository made there, a
+// worktree added there, a .git file or a .git link. Neither the repo folder's own .git nor anything inside a
+// repository found is listed.
+func TestFilesOutsideReposNamesTheRepositoriesInsideARepoFolder(t *testing.T) {
+	f := newJobFoldersFixture(t)
+	folders := f.jobFolders(t)
+	folder, repos, done := f.makeJobFolder(t, folders, "j1")
+	done()
+	web := filepath.Join(folder, "acme", "web")
+	f.git(web, "init", "-q", "nested")
+	f.git(filepath.Join(web, "nested"), "init", "-q", "inner")
+	f.git(web, "worktree", "add", "-q", "-b", "agent-wt", filepath.Join("deep", "wt"))
+	writeFileIn(t, filepath.Join(folder, "acme", "api", "lib", ".git"), "gitdir: elsewhere\n")
+	if err := os.MkdirAll(filepath.Join(web, "linked"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.home, filepath.Join(web, "linked", ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(web, "nested"), filepath.Join(web, "link-to-nested")); err != nil {
+		t.Fatal(err)
+	}
+
+	outside, err := f.useCase.FilesOutsideRepos(folder, repos)
+	want := []string{"acme/api/lib", "acme/web/deep/wt", "acme/web/linked", "acme/web/nested"}
+	if err != nil || !slices.Equal(outside, want) {
+		t.Errorf("FilesOutsideRepos = %q (%v), want %q", outside, err, want)
+	}
+}

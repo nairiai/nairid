@@ -93,9 +93,12 @@ func (g *GitUseCase) BranchIsOnGitHub(dir, branch string) bool {
 	return g.gitClient.OriginHasBranchIn(dir, branch)
 }
 
-// FilesOutsideRepos lists, by their names in the job folder, what is in a job folder outside the folders of the
-// job's repos: everything but the owner folders that hold them and the rules files as nairid wrote them. It
-// reads the job folder from the home folder down and follows no link, so nothing outside it is looked at.
+// FilesOutsideRepos lists, by their names in the job folder, what is in a job folder outside the job's repos:
+// everything but the owner folders that hold the repo folders and the rules files as nairid wrote them, and,
+// inside a repo folder, each folder that holds a git repository of its own, such as one the agent made there or
+// a worktree it added: a save of the repo does not take that repository's commits to GitHub. It reads the job
+// folder from the home folder down and follows no link, so nothing outside it is looked at. What it could not
+// look at is left out and makes the error, next to the names it found.
 func (g *GitUseCase) FilesOutsideRepos(jobFolder string, repos []models.JobRepo) ([]string, error) {
 	home, err := jobFoldersHome()
 	if err != nil {
@@ -126,10 +129,10 @@ func (g *GitUseCase) FilesOutsideRepos(jobFolder string, repos []models.JobRepo)
 		owner, repoName, _ := strings.Cut(repo.Repo, "/")
 		reposOf[owner] = append(reposOf[owner], repoName)
 	}
-	written := rulesFiles(repos)
 	var outside []string
+	var errs []error
 	for _, entry := range entries {
-		if content, isRulesFile := written[entry.Name()]; isRulesFile && entry.Type().IsRegular() && holdsOnly(job, entry.Name(), content) {
+		if slices.Contains(JobFolderFiles, entry.Name()) && entry.Type().IsRegular() && holdsATextNairidWrote(job, entry.Name(), repos) {
 			continue
 		}
 		repoNames, isOwner := reposOf[entry.Name()]
@@ -137,26 +140,71 @@ func (g *GitUseCase) FilesOutsideRepos(jobFolder string, repos []models.JobRepo)
 			outside = append(outside, entry.Name())
 			continue
 		}
-		inOwner, err := entriesIn(job, entry.Name())
-		if err != nil {
-			outside = append(outside, entry.Name())
-			continue
-		}
-		for _, inner := range inOwner {
-			if !inner.Type().IsDir() || !slices.Contains(repoNames, inner.Name()) {
-				outside = append(outside, entry.Name()+"/"+inner.Name())
-			}
-		}
+		names, err := outsideReposOfOwner(job, entry.Name(), repoNames)
+		outside = append(outside, names...)
+		errs = append(errs, err)
 	}
 	slices.Sort(outside)
-	return outside, nil
+	return outside, errors.Join(errs...)
 }
 
-func entriesIn(dir *os.Root, name string) ([]fs.DirEntry, error) {
-	opened, err := openDirIn(dir, name)
+// outsideReposOfOwner is FilesOutsideRepos for the owner folder owner, whose repos are repoNames.
+func outsideReposOfOwner(job *os.Root, owner string, repoNames []string) ([]string, error) {
+	dir, err := openDirIn(job, owner)
 	if err != nil {
-		return nil, err
+		return []string{owner}, nil
 	}
-	defer func() { _ = opened.Close() }()
-	return readDirIn(opened)
+	defer func() { _ = dir.Close() }()
+	entries, err := readDirIn(dir)
+	if err != nil {
+		return []string{owner}, nil
+	}
+	var outside []string
+	var errs []error
+	for _, entry := range entries {
+		if !entry.Type().IsDir() || !slices.Contains(repoNames, entry.Name()) {
+			outside = append(outside, owner+"/"+entry.Name())
+			continue
+		}
+		repo, err := openDirIn(dir, entry.Name())
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the repo folder %s/%s could not be opened: %w", owner, entry.Name(), err))
+			continue
+		}
+		nested, err := nestedRepos(repo)
+		_ = repo.Close()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the repo folder %s/%s could not be looked through: %w", owner, entry.Name(), err))
+		}
+		for _, path := range nested {
+			outside = append(outside, owner+"/"+entry.Name()+"/"+path)
+		}
+	}
+	return outside, errors.Join(errs...)
+}
+
+// nestedRepos lists, as slash paths in dir, the folders at any depth below dir that hold a .git of their own: a
+// folder, a file or a link. dir's own .git is not one. It follows no link and looks inside neither a .git nor a
+// repository it found.
+func nestedRepos(dir *os.Root) ([]string, error) {
+	var found []string
+	err := fs.WalkDir(dir.FS(), ".", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !entry.IsDir() || path == "." {
+			return nil
+		}
+		if entry.Name() == ".git" {
+			return fs.SkipDir
+		}
+		if _, err := dir.Lstat(filepath.Join(filepath.FromSlash(path), ".git")); err == nil {
+			found = append(found, path)
+			return fs.SkipDir
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+	return found, err
 }

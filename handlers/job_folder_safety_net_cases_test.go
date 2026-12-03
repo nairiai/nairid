@@ -487,3 +487,90 @@ func TestAPushThatHangsInOneRepoHoldsTheOthersNoLongerThanPushTimeout(t *testing
 	}
 	f.git(filepath.Join(f.folderOf("j1"), "acme", "web"), "cat-file", "-e", "HEAD:w.txt")
 }
+
+// The safety reviewer's nine cases: a git repository inside a repo folder, made there by the agent or a worktree
+// it added there. The repo's save takes only a gitlink to GitHub, not that repository's commits or files, so the
+// thread names it once, with the files outside the repositories, and its job folder stays after the job ends.
+func TestARepositoryInsideARepoFolderIsToldOnceAndKeepsItsJobFolder(t *testing.T) {
+	states := map[string]func(t *testing.T, f *jobFolderFixture, web string) (name string, kept []string){
+		"a repository with a commit and nothing else": func(t *testing.T, f *jobFolderFixture, web string) (string, []string) {
+			f.git(web, "init", "-q", "nested")
+			f.leave(t, "j1", "acme/web/nested", "n.txt")
+			f.git(filepath.Join(web, "nested"), "add", "-A")
+			f.git(filepath.Join(web, "nested"), "commit", "-q", "-m", "nested")
+			return "nested", []string{filepath.Join(web, "nested", "n.txt")}
+		},
+		"a repository with a commit and a file not committed": func(t *testing.T, f *jobFolderFixture, web string) (string, []string) {
+			f.git(web, "init", "-q", "nested")
+			f.leave(t, "j1", "acme/web/nested", "n.txt")
+			f.git(filepath.Join(web, "nested"), "add", "-A")
+			f.git(filepath.Join(web, "nested"), "commit", "-q", "-m", "nested")
+			f.leave(t, "j1", "acme/web/nested", "n2.txt")
+			return "nested", []string{filepath.Join(web, "nested", "n.txt"), filepath.Join(web, "nested", "n2.txt")}
+		},
+		"a worktree added inside with a file not committed": func(t *testing.T, f *jobFolderFixture, web string) (string, []string) {
+			f.git(web, "worktree", "add", "-q", "-b", "agent-wt", "wt")
+			f.leave(t, "j1", "acme/web", "i.txt")
+			f.git(web, "add", "i.txt")
+			f.git(web, "commit", "-q", "-m", "agent")
+			f.leave(t, "j1", "acme/web/wt", "w.txt")
+			return "wt", []string{filepath.Join(web, "wt", "w.txt")}
+		},
+	}
+	for state, leave := range states {
+		for _, path := range []string{"end of turn", "restart recovery", "job end idle and clean-up"} {
+			t.Run(state+", "+path, func(t *testing.T) {
+				f := newJobFolderFixture(t)
+				told := 0
+				f.start(t, "j1", "cmsg_1")
+				branch := f.job(t, "j1").BranchName
+				f.newTexts(t, &told)
+				web := filepath.Join(f.folderOf("j1"), "acme", "web")
+				var name string
+				var kept []string
+				leaveIt := func() { name, kept = leave(t, f, web) }
+
+				if path == "restart recovery" {
+					f.crashDuringFollowUp(t, "j1", "cmsg_2", leaveIt)
+					f.restart(t)
+					told = 0
+					f.recover(t)
+				} else {
+					f.agent.duringRun = func(string) { leaveIt() }
+					f.reply(t, "j1", "cmsg_2")
+					f.agent.duringRun = nil
+				}
+				texts := f.newTexts(t, &told)
+				line := fmt.Sprintf(outsideFilesText, "acme/web/"+name)
+				if path != "restart recovery" {
+					want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" + line}
+					if !slices.Equal(texts, want) {
+						t.Errorf("the turn told %q, want %q", texts, want)
+					}
+				} else if strings.Count(strings.Join(texts, "\n"), line) != 1 {
+					t.Errorf("the thread got %q, want %q once", texts, line)
+				}
+
+				if path == "job end idle and clean-up" {
+					f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+					if err := f.handler.appState.RemoveJob("j1"); err != nil {
+						t.Fatal(err)
+					}
+					if err := f.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					f.reply(t, "j1", "cmsg_3")
+				}
+				if again := f.newTexts(t, &told); len(again) != 0 {
+					t.Errorf("after that the thread got %q, want nothing", again)
+				}
+				for _, file := range kept {
+					if _, err := os.Stat(file); err != nil {
+						t.Errorf("%s is gone: %v", file, err)
+					}
+				}
+			})
+		}
+	}
+}

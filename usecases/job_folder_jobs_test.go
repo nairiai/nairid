@@ -288,3 +288,64 @@ func TestMakeJobFolder_WritesTheRulesFilesAsTheAgentUser(t *testing.T) {
 		}
 	}
 }
+
+// A repo folder that holds a git repository of its own, at any depth, keeps its job folder, also when git status
+// of the repo folder shows nothing, as after the repo's save committed it as a gitlink and pushed: the inner
+// repository's own commits are not on GitHub.
+func TestCleanupOrphanedJobFolders_KeepsARepoFolderWithARepositoryOfItsOwn(t *testing.T) {
+	commitAndPush := func(f *jobFoldersFixture, dir string) {
+		f.git(dir, "add", "-A")
+		f.git(dir, "commit", "-q", "-m", "saved")
+		f.git(dir, "push", "-q", "origin", "HEAD")
+	}
+	for _, tc := range []struct {
+		why  string
+		make func(t *testing.T, f *jobFoldersFixture, web string) (kept string)
+	}{
+		{"a repository made in it, with a commit, saved as a gitlink", func(t *testing.T, f *jobFoldersFixture, web string) string {
+			nested := filepath.Join(web, "nested")
+			f.git(web, "init", "-q", "nested")
+			writeFileIn(t, filepath.Join(nested, "n.txt"), "only in the nested commit")
+			f.git(nested, "add", "-A")
+			f.git(nested, "commit", "-q", "-m", "nested")
+			commitAndPush(f, web)
+			return filepath.Join(nested, "n.txt")
+		}},
+		{"a worktree added deep inside it, saved as a gitlink", func(t *testing.T, f *jobFoldersFixture, web string) string {
+			f.git(web, "worktree", "add", "-q", "-b", "agent-wt", filepath.Join("deep", "wt"))
+			commitAndPush(f, web)
+			return filepath.Join(web, "deep", "wt", ".git")
+		}},
+		{"a .git file in an ignored folder", func(t *testing.T, f *jobFoldersFixture, web string) string {
+			writeFileIn(t, filepath.Join(web, ".gitignore"), "ignored/\n")
+			commitAndPush(f, web)
+			writeFileIn(t, filepath.Join(web, "ignored", "x", ".git"), "gitdir: elsewhere\n")
+			return filepath.Join(web, "ignored", "x", ".git")
+		}},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			f := newJobFoldersFixture(t)
+			folders := f.jobFolders(t)
+			folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+			f.pushJobBranches(t, repos)
+			done()
+			kept := tc.make(t, f, filepath.Join(folder, "acme", "web"))
+
+			if err := folders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+			}
+			if !pathExists(kept) {
+				t.Errorf("the clean-up removed %s", kept)
+			}
+		})
+	}
+
+	f := newJobFoldersFixture(t)
+	folders := f.jobFolders(t)
+	folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+	f.pushJobBranches(t, repos)
+	done()
+	if err := folders.CleanupOrphanedJobFolders(); err != nil || pathExists(folder) {
+		t.Errorf("a job folder with all its work on GitHub and no repository inside a repo folder stays (%v)", err)
+	}
+}
