@@ -30,6 +30,7 @@ type folderAgent struct {
 	session   string
 	writeTo   string // a repo folder in the job folder, as acme/web
 	duringRun func(workDir string)
+	runErr    error // what the run ends with, after duringRun
 	toolRun   func(ctx context.Context, workDir string) // gets the context the tool's command is built with
 }
 
@@ -38,7 +39,7 @@ func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*
 	a.kinds = append(a.kinds, kind)
 	a.workDirs = append(a.workDirs, workDir)
 	a.prompts = append(a.prompts, prompt)
-	session, writeTo, duringRun, toolRun := a.session, a.writeTo, a.duringRun, a.toolRun
+	session, writeTo, duringRun, toolRun, runErr := a.session, a.writeTo, a.duringRun, a.toolRun, a.runErr
 	a.mu.Unlock()
 	if toolRun != nil {
 		toolRun(ctx, workDir)
@@ -53,6 +54,9 @@ func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*
 	}
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if runErr != nil {
+		return nil, runErr
 	}
 	return &services.CLIAgentResult{Output: "done", SessionID: session}, nil
 }
@@ -85,6 +89,8 @@ type jobFolderFixture struct {
 	home        string
 	ghDir       string
 	api, web    string
+	names       []string          // the agent's repos, its home first
+	clones      map[string]string // the clone of each repo, by name
 	handler     *MessageHandler
 	outbox      *outbox
 	agent       *folderAgent
@@ -93,6 +99,12 @@ type jobFolderFixture struct {
 }
 
 func newJobFolderFixture(t *testing.T) *jobFolderFixture {
+	t.Helper()
+	return newJobFolderFixtureOf(t, "acme/api", "acme/web")
+}
+
+// newJobFolderFixtureOf is backend-bot with the repos names, the first its home.
+func newJobFolderFixtureOf(t *testing.T, names ...string) *jobFolderFixture {
 	t.Helper()
 	git := gitWithoutUserConfig(t)
 	t.Setenv("AGENT_EXEC_USER", "")
@@ -108,18 +120,29 @@ func newJobFolderFixture(t *testing.T) *jobFolderFixture {
 		git(repo, "push", "-q", "-u", "origin", "main")
 		return repo
 	}
-	f := &jobFolderFixture{git: git, home: home, api: clone(), web: clone(), agent: &folderAgent{session: "session-1"}}
+	f := &jobFolderFixture{git: git, home: home, names: names, clones: map[string]string{}, agent: &folderAgent{session: "session-1"}}
+	for _, name := range names {
+		f.clones[name] = clone()
+	}
+	f.api, f.web = f.clones["acme/api"], f.clones["acme/web"]
 	f.fakeGitHubCLI(t)
-	gitClient := clients.NewGitClient()
-	gitClient.SetRepoPathProvider(func() string { return f.api })
-	f.handler, f.outbox = handlerWithOutbox(t, f.agent, gitClient)
-	f.handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: f.api})
-	f.handler.gitUseCase.SetNamespace("backend-bot")
 	f.clonesState = usecases.ClonesReady
-	f.jobFolders = f.handler.gitUseCase.NewAgentJobFolders(f.agentRepos(t, "acme/api", "acme/web"),
+	f.newHandler(t)
+	return f
+}
+
+// newHandler gives the fixture a new handler, with nothing in its state yet, as nairid has when it starts.
+func (f *jobFolderFixture) newHandler(t *testing.T) {
+	t.Helper()
+	home := f.clones[f.names[0]]
+	gitClient := clients.NewGitClient()
+	gitClient.SetRepoPathProvider(func() string { return home })
+	f.handler, f.outbox = handlerWithOutbox(t, f.agent, gitClient)
+	f.handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: home})
+	f.handler.gitUseCase.SetNamespace("backend-bot")
+	f.jobFolders = f.handler.gitUseCase.NewAgentJobFolders(f.agentRepos(t, f.names...),
 		func() usecases.ClonesState { return f.clonesState })
 	f.handler.SetJobFolders(f.jobFolders)
-	return f
 }
 
 // fakeGitHubCLI puts a gh first on PATH that writes down each call with the name of the folder it ran in, as
@@ -160,7 +183,7 @@ func (f *jobFolderFixture) ghCalls() []string {
 
 func (f *jobFolderFixture) agentRepos(t *testing.T, names ...string) []usecases.AgentRepo {
 	t.Helper()
-	clones := map[string]string{"acme/api": f.api, "acme/web": f.web}
+	clones := f.clones
 	var repos []usecases.AgentRepo
 	for _, name := range names {
 		parsed, err := usecases.ParseRepoName("github.com/" + name)
