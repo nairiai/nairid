@@ -1881,7 +1881,7 @@ func IsJobBranchName(name string) bool {
 }
 
 func plainBranchName(dir, branch string) bool {
-	if !plainName(branch) {
+	if !plainName(branch) || strings.Trim(branch, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") != "" {
 		return false
 	}
 	out, err := repoGitOutput(dir, "check-ref-format", "--branch", branch)

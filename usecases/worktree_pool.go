@@ -539,6 +539,7 @@ func (p *WorktreePool) resetMainRepoToDefaultBranch() (string, error) {
 		return "", fmt.Errorf("failed to fetch from origin: %w", err)
 	}
 
+	p.gitClient.KeepCommitsNotOnOrigin(defaultBranch)
 	originRef := fmt.Sprintf("origin/%s", defaultBranch)
 	if err := p.gitClient.ResetHardToRef(originRef); err != nil {
 		return "", fmt.Errorf("failed to reset to %s: %w", originRef, err)

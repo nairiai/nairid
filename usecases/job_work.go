@@ -130,8 +130,8 @@ func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 }
 
 // BringWorkBack puts owner's set-aside work back into dir, oldest first, only while dir holds nothing
-// else, so undoing a piece that does not go back cleanly never touches other files. Pieces that are not
-// put back are returned and stay set aside.
+// else. Either every piece goes back and only then are their refs dropped, or the folder is brought
+// back to what it held before and every piece is returned, still set aside.
 func (g *GitUseCase) BringWorkBack(dir, owner string) (stuck []clients.SetAsideWork, err error) {
 	dir = g.folder(dir)
 	pieces, err := g.gitClient.SetAsideWorkOf(dir, owner)
@@ -144,21 +144,18 @@ func (g *GitUseCase) BringWorkBack(dir, owner string) (stuck []clients.SetAsideW
 	for _, piece := range pieces {
 		if err := g.gitClient.PutBackIn(dir, piece); err != nil {
 			log.Warn("⚠️ Set-aside work %s does not go back cleanly: %v", piece.Ref, err)
-			if undoErr := g.undoPartialPutBack(dir); undoErr != nil {
-				return append(stuck, piece), fmt.Errorf("failed to undo a partial put-back: %w", undoErr)
+			if undoErr := g.gitClient.UndoPutBack(dir); undoErr != nil {
+				return pieces, fmt.Errorf("failed to undo a partial put-back: %w", undoErr)
 			}
-			stuck = append(stuck, piece)
+			return pieces, nil
 		}
 	}
-	return stuck, nil
-}
-
-func (g *GitUseCase) undoPartialPutBack(dir string) error {
-	if _, err := g.gitClient.ExecInDir(dir, "reset", "--hard", "--quiet"); err != nil {
-		return err
+	for _, piece := range pieces {
+		if err := g.gitClient.ForgetSetAside(dir, piece); err != nil {
+			log.Warn("⚠️ Set-aside work %s is back in the folder; failed to drop its ref: %v", piece.Ref, err)
+		}
 	}
-	_, err := g.gitClient.ExecInDir(dir, "clean", "-fd", "--quiet")
-	return err
+	return nil, nil
 }
 
 // SaveSetAsideOnNewBranch turns set-aside work that does not go back cleanly into a commit on a new
@@ -183,7 +180,7 @@ func (g *GitUseCase) SaveSetAsideOnNewBranch(dir string, piece clients.SetAsideW
 			log.Warn("⚠️ Failed to remove %s: %v", folder, err)
 		}
 	}()
-	if _, err := g.gitClient.ExecInDir(folder, "stash", "apply", "--quiet", piece.Commit); err != nil {
+	if err := g.gitClient.PutBackIn(folder, piece); err != nil {
 		return SavedWork{Branch: jobBranch}, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
 	}
 	saved, err := g.SaveJobWork(folder, branch, commitMessage, nil)

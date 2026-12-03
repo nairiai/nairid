@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"nairid/clients"
@@ -38,6 +39,8 @@ type MessageHandler struct {
 	turns           *turnRegistry
 	// The agent asks before it runs a command, so it cannot push or open PRs by itself.
 	secureMode bool
+	// Messages whose thread was told that their turn waits, so a retry does not tell again.
+	waitingTold sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -261,6 +264,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		})
 	}
 
+	// A job that starts over keeps what its thread was already told.
+	previous, _ := mh.appState.GetJobData(payload.JobID)
+	secureModeTold := previous != nil && previous.SecureModeTold
+
 	// Send processing message notification that agent is starting to process
 	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
@@ -337,6 +344,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		ClaudeSessionID:    "",           // No session yet
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
+		SecureModeTold:     secureModeTold,
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -436,6 +444,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.WorktreePath = worktreePath
 		stoppedJob.SessionInJobFolder = toolFolder != ""
 		stoppedJob.SessionHasRules = sessionHasRules
+		stoppedJob.SecureModeTold = secureModeTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
@@ -459,6 +468,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			WorktreePath:       worktreePath,
 			SessionInJobFolder: toolFolder != "",
 			SessionHasRules:    sessionHasRules,
+			SecureModeTold:     secureModeTold,
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -527,6 +537,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
+		SecureModeTold:     secureModeTold,
 		ClaudeSessionID:    claudeResult.SessionID,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
@@ -623,11 +634,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	repoContext := mh.appState.GetRepositoryContext()
 
 	// Assert that BranchName is never empty (only in repo mode)
+	keepFolder := false
 	if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
 		// Handle worktree mode vs regular branch mode
-		keepFolder, keepErr := false, error(nil)
+		var keepErr error
 		if jobData.WorktreePath != "" {
 			keepFolder, keepErr = mh.keepWorkInJobFolder(*jobData)
 		} else {
@@ -720,9 +732,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			return fmt.Errorf("failed to pull latest changes: %w", err)
 		}
 		log.Info("✅ Pulled latest changes from remote")
-		if repoContext.IsRepoMode {
-			mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
-		}
+	}
+	if repoContext.IsRepoMode && !keepFolder {
+		mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
 	}
 
 	// Refresh environment variables before continuing conversation

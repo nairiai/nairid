@@ -2,13 +2,18 @@ package clients
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"nairid/core/log"
 )
 
 // FolderWork is what a job folder holds that is not on GitHub.
@@ -77,26 +82,74 @@ func (g *GitClient) DefaultBranchKnownLocally(dir string) string {
 const SetAsideRefs = "refs/nairid/set-aside/"
 
 // SetAsideIn moves the files dir has that are not committed, untracked ones too, out of the folder
-// and under SetAsideRefs for owner. It reports false when there was nothing to move.
+// and under SetAsideRefs for owner. The piece is a commit on top of HEAD, made with an index of its
+// own, and its ref is written before anything leaves the folder. It reports false when there was
+// nothing to move. The stash list, which agents use, is not touched.
 func (g *GitClient) SetAsideIn(dir, owner string) (bool, error) {
-	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
-	message := "nairid set-aside " + owner + " " + stamp
-	cmd := newRepoCommand("git", "stash", "push", "--include-untracked", "--message", message)
-	cmd.Dir = dir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Errorf("git stash failed: %w\nOutput: %s", err, string(output))
-	}
-	commit, entry, err := stashEntryNamed(dir, message)
-	if err != nil || commit == "" {
+	status, err := repoGitOutput(dir, "status", "--porcelain", "--ignore-submodules=dirty")
+	if err != nil || status == "" {
 		return false, err
 	}
-	if _, err := repoGitOutput(dir, "update-ref", SetAsideRefs+owner+"/"+stamp, commit); err != nil {
-		return true, fmt.Errorf("failed to keep the set-aside work of %s (it stays as %s in the stash): %w", owner, entry, err)
+	commit, err := snapshotCommit(dir, "nairid set-aside "+owner)
+	if err != nil {
+		return false, err
 	}
-	if _, err := repoGitOutput(dir, "stash", "drop", "--quiet", entry); err != nil {
-		return true, fmt.Errorf("failed to drop %s from the stash: %w", entry, err)
+	ref := SetAsideRefs + owner + "/" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if _, err := repoGitOutput(dir, "update-ref", ref, commit); err != nil {
+		return false, fmt.Errorf("failed to keep the set-aside work of %s: %w", owner, err)
+	}
+	if err := emptyFolder(dir); err != nil {
+		if _, dropErr := repoGitOutput(dir, "update-ref", "-d", ref, commit); dropErr != nil {
+			log.Warn("⚠️ Files of %s are both in the folder and under %s: %v", owner, ref, dropErr)
+		}
+		return false, err
 	}
 	return true, nil
+}
+
+// snapshotCommit records every file of dir that git would add, on top of HEAD, without changing the
+// folder or its index.
+func snapshotCommit(dir, message string) (string, error) {
+	gitDir, err := repoGitOutput(dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return "", fmt.Errorf("failed to find the git folder: %w", err)
+	}
+	index := []string{"GIT_INDEX_FILE=" + filepath.Join(gitDir, "nairid-set-aside-index")}
+	defer func() { _ = os.Remove(filepath.Join(gitDir, "nairid-set-aside-index")) }()
+	if out, err := gitWithEnv(dir, index, "read-tree", "HEAD"); err != nil {
+		return "", fmt.Errorf("git read-tree failed: %w\nOutput: %s", err, out)
+	}
+	if out, err := gitWithEnv(dir, index, "add", "--all"); err != nil {
+		return "", fmt.Errorf("git add failed: %w\nOutput: %s", err, out)
+	}
+	tree, err := gitWithEnv(dir, index, "write-tree")
+	if err != nil {
+		return "", fmt.Errorf("git write-tree failed: %w\nOutput: %s", err, tree)
+	}
+	identity := []string{"GIT_AUTHOR_NAME=nairid", "GIT_AUTHOR_EMAIL=nairid@localhost", "GIT_COMMITTER_NAME=nairid", "GIT_COMMITTER_EMAIL=nairid@localhost"}
+	commit, err := gitWithEnv(dir, identity, "commit-tree", tree, "-p", "HEAD", "-m", message)
+	if err != nil {
+		return "", fmt.Errorf("git commit-tree failed: %w\nOutput: %s", err, commit)
+	}
+	return commit, nil
+}
+
+// emptyFolder discards the tracked changes and the untracked files of dir. Ignored files stay.
+func emptyFolder(dir string) error {
+	if out, err := gitWithEnv(dir, nil, "reset", "--hard", "--quiet"); err != nil {
+		return fmt.Errorf("git reset failed: %w\nOutput: %s", err, out)
+	}
+	if out, err := gitWithEnv(dir, nil, "clean", "-fd", "--quiet"); err != nil {
+		return fmt.Errorf("git clean failed: %w\nOutput: %s", err, out)
+	}
+	return nil
+}
+
+func gitWithEnv(dir string, env []string, args ...string) (string, error) {
+	cmd := newRepoCommandContext(context.Background(), env, "git", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	return strings.TrimSpace(string(out)), err
 }
 
 // SetAsideWork is one piece of work kept under SetAsideRefs.
@@ -119,40 +172,29 @@ func (g *GitClient) SetAsideWorkOf(dir, owner string) ([]SetAsideWork, error) {
 	return found, nil
 }
 
-// PutBackIn applies set-aside work to dir and forgets it. When it does not go back cleanly, the
-// folder is left as git left it and the work stays set aside.
+// PutBackIn applies a piece of set-aside work to dir as changes that are not committed. Its ref stays
+// until ForgetSetAside. When it does not apply cleanly, the folder is left as git left it.
 func (g *GitClient) PutBackIn(dir string, work SetAsideWork) error {
-	cmd := newRepoCommand("git", "stash", "apply", work.Commit)
-	cmd.Dir = dir
-	if output, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("git stash apply failed: %w\nOutput: %s", err, string(output))
+	if out, err := gitWithEnv(dir, nil, "cherry-pick", "--no-commit", work.Commit); err != nil {
+		return fmt.Errorf("git cherry-pick failed: %w\nOutput: %s", err, out)
 	}
-	if _, err := repoGitOutput(dir, "update-ref", "-d", work.Ref, work.Commit); err != nil {
-		return fmt.Errorf("failed to forget %s after putting it back: %w", work.Ref, err)
+	if out, err := gitWithEnv(dir, nil, "reset", "--quiet"); err != nil {
+		return fmt.Errorf("git reset failed: %w\nOutput: %s", err, out)
 	}
 	return nil
+}
+
+// UndoPutBack brings dir back to HEAD after a put-back that did not apply cleanly. Only call it on a
+// folder that held nothing else before.
+func (g *GitClient) UndoPutBack(dir string) error {
+	_, _ = gitWithEnv(dir, nil, "cherry-pick", "--quit")
+	return emptyFolder(dir)
 }
 
 // ForgetSetAside drops a ref of set-aside work once its work is safe elsewhere.
 func (g *GitClient) ForgetSetAside(dir string, work SetAsideWork) error {
 	_, err := repoGitOutput(dir, "update-ref", "-d", work.Ref, work.Commit)
 	return err
-}
-
-// stashEntryNamed gives the commit and the entry of the newest stash entry whose message is message.
-// Entries are found by name, never by number, because every folder of a repository shares the list.
-func stashEntryNamed(dir, message string) (commit, entry string, err error) {
-	out, err := repoGitOutput(dir, "stash", "list", "--format=%H%x00%gd%x00%gs")
-	if err != nil {
-		return "", "", fmt.Errorf("git stash list failed: %w", err)
-	}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Split(line, "\x00")
-		if len(fields) == 3 && (fields[2] == message || strings.HasSuffix(fields[2], ": "+message)) {
-			return fields[0], fields[1], nil
-		}
-	}
-	return "", "", nil
 }
 
 // OpenPullRequest is an open PR of a branch, as GitHub reports it.
@@ -191,3 +233,61 @@ func (g *GitClient) OpenPullRequestOfBranch(dir, branch string) (*OpenPullReques
 }
 
 func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }
+
+// KeptRefs holds commits of the local default branch that were not on GitHub when nairid reset it.
+const KeptRefs = "refs/nairid/kept/"
+
+// KeepCommitsNotOnOrigin runs right before the repository's local branch is reset to origin's. When the
+// branch has commits that are not on GitHub, a ref under KeptRefs keeps them. A branch that matches
+// origin's, read from the repository's files, costs no git call.
+func (g *GitClient) KeepCommitsNotOnOrigin(branch string) {
+	repo := g.getRepoPath()
+	local, localFound := refInFiles(repo, "refs/heads/"+branch)
+	if localFound {
+		if remote, found := refInFiles(repo, "refs/remotes/origin/"+branch); found && remote == local {
+			return
+		}
+	}
+	if !g.BranchHasCommitsNotOnOrigin(branch) {
+		return
+	}
+	commit, err := repoGitOutput(repo, "rev-parse", "--verify", "refs/heads/"+branch)
+	if err != nil {
+		log.Error("❌ Commits on %s are not on GitHub and could not be read before the reset: %v", branch, err)
+		return
+	}
+	ref := KeptRefs + time.Now().UTC().Format("20060102-150405") + "-" + commit[:min(7, len(commit))]
+	if _, err := repoGitOutput(repo, "update-ref", ref, commit); err != nil {
+		log.Error("❌ Commits on %s are not on GitHub and could not be kept before the reset: %v", branch, err)
+		return
+	}
+	log.Warn("📌 Commits on %s that are not on GitHub are kept under %s", branch, ref)
+}
+
+// refInFiles reads a ref of the repository at repo from its files, without running git. found is false
+// when the ref is not stored there in a form this reads.
+func refInFiles(repo, ref string) (commit string, found bool) {
+	gitDir := filepath.Join(repo, ".git")
+	if content, err := os.ReadFile(filepath.Join(gitDir, filepath.FromSlash(ref))); err == nil {
+		commit = strings.TrimSpace(string(content))
+		return commit, isObjectName(commit)
+	}
+	packed, err := os.ReadFile(filepath.Join(gitDir, "packed-refs"))
+	if err != nil {
+		return "", false
+	}
+	for _, line := range strings.Split(string(packed), "\n") {
+		if strings.HasSuffix(line, " "+ref) {
+			commit = strings.TrimSuffix(line, " "+ref)
+			return commit, isObjectName(commit)
+		}
+	}
+	return "", false
+}
+
+func isObjectName(name string) bool {
+	if len(name) != 40 && len(name) != 64 {
+		return false
+	}
+	return strings.Trim(name, "0123456789abcdef") == ""
+}

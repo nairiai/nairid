@@ -22,6 +22,17 @@ const couldNotSaveText = "Nairi could not save this work to GitHub: %s. It is st
 // secureModeDocsURL is the help page on letting an agent in secure mode push and open PRs.
 const secureModeDocsURL = "https://nairi.ai/docs/help/secure-mode-pull-requests"
 
+const turnWaitsText = "Nairi cannot start this turn: the agent's folder holds files of another task that could not be moved aside. Ask your admin to check the agent's folder."
+
+// tellTurnWaits tells the thread once per message that its turn waits for a folder nairid could not
+// make safe. The message comes again until the folder is fixed.
+func (mh *MessageHandler) tellTurnWaits(jobID, processedMessageID string) {
+	if _, told := mh.waitingTold.LoadOrStore(processedMessageID, true); told {
+		return
+	}
+	mh.sendNotice(turnWaitsText, processedMessageID, jobID)
+}
+
 // errFolderNotSafe: work of another job, or a person's files, could not be moved out of the folder,
 // so the turn does not run there now. The message stays unanswered and comes again.
 var errFolderNotSafe = errors.New("the folder holds work that could not be set aside")
@@ -59,8 +70,10 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 		log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", job.JobID)
 		return true
 	}
+	filesPutAway := !saved.FilesLeft
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
+		filesPutAway = saved.FilesLeft && mh.setAsideJobFiles(job)
 	}
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
@@ -90,7 +103,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
 		stored.UnsavedWork = saveErr != nil
-		stored.FilesCommitted = saveErr != nil && !saved.FilesLeft
+		stored.FilesPutAway = saveErr != nil && filesPutAway
 		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
 		if pullRequest != nil {
 			stored.PullRequestID = pullRequest.ID()
@@ -131,6 +144,17 @@ func (mh *MessageHandler) sendNotice(text, processedMessageID, jobID string) {
 	if err := mh.sendSystemMessage(text, processedMessageID, jobID); err != nil {
 		log.Error("❌ Failed to tell job %s about its work: %v", jobID, err)
 	}
+}
+
+// setAsideJobFiles moves the job's files that could not be committed out of its folder, under its id,
+// so files found there later are not taken for the job's. They come back at its next turn.
+func (mh *MessageHandler) setAsideJobFiles(job models.JobData) bool {
+	if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, job.JobID); err != nil {
+		log.Error("❌ Failed to set aside the files of job %s that could not be saved: %v", job.JobID, err)
+		return false
+	}
+	log.Info("📦 Set aside the files of job %s that could not be saved; they come back at its next turn", job.JobID)
+	return true
 }
 
 // textSafeBranch keeps only the characters of a plain git name, so a branch name in a thread is never
@@ -178,7 +202,7 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 		return false, nil
 	}
 	jobsWork := job.UnsavedWork && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
-	if work.Dirty && (!jobsWork || job.FilesCommitted) {
+	if work.Dirty && (!jobsWork || job.FilesPutAway) {
 		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
 			log.Error("❌ Failed to set aside the files in the folder of job %s: %v", job.JobID, err)
 			return false, errFolderNotSafe
@@ -211,7 +235,7 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 	}
 	owner := mh.ownerOfSharedClone()
 	ownersWork := owner != nil && owner.Mode != models.AgentModeAsk && !mh.turns.isReleased(owner.JobID)
-	if work.Dirty && (!ownersWork || owner.FilesCommitted) {
+	if work.Dirty && (!ownersWork || owner.FilesPutAway) {
 		log.Info("📦 Setting aside files in the repository that are no job's work to save")
 		if _, err := mh.gitUseCase.SetWorkAside("", usecases.NoJob); err != nil {
 			log.Error("❌ Failed to set aside files in the repository: %v", err)
@@ -259,19 +283,18 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.LastTurnAt = time.Now()
 		stored.UnsavedWork = true
-		stored.FilesCommitted = false
+		stored.FilesPutAway = false
 	}); err != nil {
 		log.Error("❌ Failed to store that job %s owns the repository's work: %v", job.JobID, err)
 	}
-	stuck, err := mh.gitUseCase.BringWorkBack("", job.JobID)
+	stuck, err := mh.gitUseCase.BringWorkBack(job.WorktreePath, job.JobID)
 	if err != nil {
 		log.Error("❌ Failed to bring back the files of job %s: %v", job.JobID, err)
 	}
 	for _, piece := range stuck {
-		saved, err := mh.gitUseCase.SaveSetAsideOnNewBranch("", piece, job.BranchName, usecases.SavedWorkCommitMessage)
+		saved, err := mh.gitUseCase.SaveSetAsideOnNewBranch(job.WorktreePath, piece, job.BranchName, usecases.SavedWorkCommitMessage)
 		if err != nil {
-			log.Error("❌ Failed to save the set-aside files of job %s (%s): %v", job.JobID, piece.Ref, err)
-			mh.sendNotice(couldNotSaveNotice(err), processedMessageID, job.JobID)
+			log.Error("❌ Failed to save the set-aside files of job %s (%s); they stay set aside: %v", job.JobID, piece.Ref, err)
 			continue
 		}
 		log.Info("📦 Files of job %s that did not go back cleanly are on branch %s", job.JobID, saved.Branch)
@@ -291,7 +314,7 @@ func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 			return
 		}
 	}
-	if job.FilesCommitted {
+	if job.FilesPutAway {
 		if work, err := mh.gitUseCase.FolderWork(job.WorktreePath); err == nil && work.Dirty {
 			if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
 				log.Error("❌ Failed to set aside files that are not job %s's: %v", job.JobID, err)

@@ -894,7 +894,9 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
-	messageHandler.SetSecureMode(permissionMode != "bypassPermissions")
+	// Claude Code asks before each command and Codex runs in a sandbox without network unless the
+	// permissions are bypassed; Cursor always runs with --force, so it can push by itself.
+	messageHandler.SetSecureMode(permissionMode != "bypassPermissions" && agentType != "cursor")
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{

@@ -36,7 +36,7 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		SessionHasRules:    true,
 		UnsavedWork:        true,
 		LastTurnAt:         time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC),
-		FilesCommitted:     true,
+		FilesPutAway:       true,
 		SecureModeTold:     true,
 	}
 	fields := reflect.ValueOf(want)

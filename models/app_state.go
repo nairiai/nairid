@@ -74,9 +74,9 @@ type JobData struct {
 	// When the job's last turn began or ended. In the repository that all jobs share, the job with the
 	// latest one owns the work found there while its UnsavedWork is true, also after a restart.
 	LastTurnAt time.Time `json:"last_turn_at,omitzero"`
-	// Whether the job's last save committed all its files and only its push failed. Files found in its
-	// folder later are then not its own.
-	FilesCommitted bool `json:"files_committed,omitempty"`
+	// Whether the job's last save that failed left none of its files in its folder: they were committed,
+	// or set aside under its id. Files found in its folder later are then not its own.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
 	// Whether the job's thread was told once that the agent runs in secure mode.
 	SecureModeTold bool `json:"secure_mode_told,omitempty"`
 }

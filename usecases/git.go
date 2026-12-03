@@ -362,6 +362,7 @@ func (g *GitUseCase) resetAndPullDefaultBranch() (string, error) {
 		return "", fmt.Errorf("failed to fetch from origin: %w", err)
 	}
 
+	g.gitClient.KeepCommitsNotOnOrigin(defaultBranch)
 	originRef := fmt.Sprintf("origin/%s", defaultBranch)
 	if err := g.gitClient.ResetHardToRef(originRef); err != nil {
 		log.Error("❌ Failed to reset to %s: %v", originRef, err)
