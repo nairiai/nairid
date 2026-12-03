@@ -22,6 +22,8 @@ type pullConflictJob struct {
 	main   string
 	mu     sync.Mutex
 	seen   []string
+	// seenCommitted is f.txt as the agent found it, which its first turn committed.
+	seenCommitted []string
 }
 
 func newPullConflictJob(t *testing.T, maxConcurrency, file string, conflict bool) *pullConflictJob {
@@ -30,8 +32,10 @@ func newPullConflictJob(t *testing.T, maxConcurrency, file string, conflict bool
 	j := &pullConflictJob{r: newSafetyNetRepo(t, maxConcurrency, agent)}
 	saw := func(dir string) {
 		content, _ := os.ReadFile(filepath.Join(dir, file))
+		committed, _ := os.ReadFile(filepath.Join(dir, "f.txt"))
 		j.mu.Lock()
 		j.seen = append(j.seen, string(content))
+		j.seenCommitted = append(j.seenCommitted, string(committed))
 		j.mu.Unlock()
 	}
 	agent.turns = []func(string){func(dir string) { writeText(t, dir, "f.txt", "base\n") }, saw, saw, saw}
@@ -108,6 +112,7 @@ func (j *pullConflictJob) onGitHub(branch, file string) string {
 
 // The job keeps its own commits on a new branch, which is on GitHub after the first turn, and the thread
 // is told once where it is. The person's commit stays on the job's old branch. No turn fails.
+// At every turn the agent finds the files as it last wrote them, so it needs no word that its edits moved.
 func TestAConflictWithNewCommitsOnTheJobsBranchNeverStopsTheJob(t *testing.T) {
 	for _, setup := range safetyNetSetups {
 		for _, kind := range []struct{ name, file string }{
@@ -144,7 +149,14 @@ func TestAConflictWithNewCommitsOnTheJobsBranchNeverStopsTheJob(t *testing.T) {
 				defer j.mu.Unlock()
 				for i, content := range j.seen {
 					if content != "interrupted\n" {
-						t.Errorf("turn %d: the agent saw %q in %s, want the job's own work", i+2, content, kind.file)
+						t.Errorf("turn %d: the agent found %q in %s, want what it last wrote there", i+2, content, kind.file)
+					}
+				}
+				if kind.file != "f.txt" {
+					for i, content := range j.seenCommitted {
+						if content != "base\n" {
+							t.Errorf("turn %d: the agent found %q in f.txt, want what its first turn committed", i+2, content)
+						}
 					}
 				}
 			})
