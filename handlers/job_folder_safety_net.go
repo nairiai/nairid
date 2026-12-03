@@ -54,6 +54,12 @@ type repoSaved struct {
 	pullRequest *clients.OpenPullRequest
 	isNew       bool
 	openPRURL   string
+	notSavedAt  string // the commit the work that could not be saved is on
+}
+
+// couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's commit.
+func (result repoSaved) couldNotSaveTold() string {
+	return saveFailureReason(result.saveErr) + " " + result.notSavedAt
 }
 
 var (
@@ -101,12 +107,15 @@ func (mh *MessageHandler) saveRepos(
 	}
 	// A PR is new only if the stored job does not know it, so its message comes once also after a restart.
 	known := make(map[string][]models.JobPullRequest, len(job.Repos))
+	told := make(map[string]string, len(job.Repos))
 	for _, repo := range job.Repos {
 		known[repo.Repo] = repo.PullRequests
+		told[repo.Repo] = repo.CouldNotSaveTold
 	}
 	if stored, exists := mh.appState.GetJobData(job.JobID); exists {
 		for _, repo := range stored.Repos {
 			known[repo.Repo] = append(slices.Clone(known[repo.Repo]), repo.PullRequests...)
+			told[repo.Repo] = repo.CouldNotSaveTold
 		}
 	}
 	for _, repo := range job.Repos {
@@ -114,6 +123,7 @@ func (mh *MessageHandler) saveRepos(
 			continue
 		}
 		repo.PullRequests = known[repo.Repo]
+		repo.CouldNotSaveTold = told[repo.Repo]
 		result, err := mh.saveRepoWork(job, repo, commitMessage, released)
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work in %s was pushed; nothing more is pushed for it", job.JobID, repo.Repo)
@@ -131,11 +141,12 @@ func (mh *MessageHandler) saveRepos(
 	}
 
 	var savedLines, failedLines, commitTexts []string
-	for _, result := range results {
+	for i, result := range results {
 		switch {
 		case result.saveErr != nil:
-			if tellFailure {
+			if tellFailure && result.couldNotSaveTold() != result.repo.CouldNotSaveTold {
 				failedLines = append(failedLines, fmt.Sprintf(repoCouldNotSaveText, repoInText(result.repo.Repo), saveFailureReason(result.saveErr)))
+				results[i].repo.CouldNotSaveTold = result.couldNotSaveTold()
 			}
 		case !result.saved.Pushed || result.isNew:
 		case result.openPRURL != "":
@@ -199,6 +210,9 @@ func (mh *MessageHandler) saveRepoWork(job models.JobData, repo models.JobRepo, 
 	}
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s in %s: %v", job.JobID, repo.Repo, saveErr)
+		result.notSavedAt = mh.gitUseCase.CommitOf(repo.WorktreePath)
+	} else {
+		result.repo.CouldNotSaveTold = ""
 	}
 	result.saved, result.saveErr = saved, saveErr
 
@@ -239,6 +253,7 @@ func withRepoResults(stored []models.JobRepo, results []repoSaved) []models.JobR
 			updated[i].BranchName = result.repo.BranchName
 			updated[i].WorkOnGitHub = result.repo.WorkOnGitHub
 			updated[i].FilesPutAway = result.repo.FilesPutAway
+			updated[i].CouldNotSaveTold = result.repo.CouldNotSaveTold
 			if result.pullRequest != nil {
 				updated[i].PullRequests = models.WithPullRequest(updated[i].PullRequests, result.pullRequest.ID(), result.pullRequest.URL)
 			}
