@@ -16,6 +16,9 @@ import (
 // agentHomesDir holds the agent user's home. A var so tests can stand in for /home.
 var agentHomesDir = "/home"
 
+// maxCloneFailures is how many failed clones of a repo in a row are tried before nairid waits for its restart.
+const maxCloneFailures = 3
+
 // ExtraRepoClones keeps a clone of each of a hosted agent's repos 2 to 5 next to its home clone, in
 // <home>/repos/<owner>/<repo>, where the hosted image clones the home repo. Nothing uses them yet. It never
 // deletes, changes or uses a folder it did not clone, and never touches the home clone.
@@ -26,6 +29,7 @@ type ExtraRepoClones struct {
 
 	mu        sync.Mutex // one pass at a time; guards the fields below
 	done      map[string]bool
+	failures  map[string]int // failed clones in a row
 	listedOut bool
 }
 
@@ -63,6 +67,7 @@ func NewExtraRepoClones(homeClone string, repos []RepoName) *ExtraRepoClones {
 		repos:           repos,
 		diskUsedPercent: utils.DiskUsedPercent,
 		done:            make(map[string]bool),
+		failures:        make(map[string]int),
 	}
 }
 
@@ -90,7 +95,7 @@ func (c *ExtraRepoClones) makeMissing() {
 		return
 	}
 	for _, repo := range c.repos[1:] {
-		if !c.done[repo.String()] {
+		if !c.done[repo.String()] && c.failures[repo.String()] < maxCloneFailures {
 			c.makeClone(repo)
 		}
 	}
@@ -98,7 +103,8 @@ func (c *ExtraRepoClones) makeMissing() {
 }
 
 // makeClone clones repo unless its folder is there. A folder that is not the clone nairid makes is kept as it
-// is and the repo is skipped. A clone that is held back or fails is tried again at the next pass.
+// is and the repo is skipped. A clone that is held back or fails is tried again at the next pass, up to
+// maxCloneFailures failures in a row. A clone left half-made is removed first, also on a full disk.
 func (c *ExtraRepoClones) makeClone(repo RepoName) {
 	path := filepath.Join(c.ownerDir, repo.Repo())
 	address := "https://github.com/" + repo.Owner() + "/" + repo.Repo() + ".git"
@@ -116,10 +122,25 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 		log.Warn("⚠️ Not cloning %s now, %s could not be looked at: %v", repo, path, err)
 		return
 	}
+	tempName := cloneTempName(repo)
+	if _, err := os.Lstat(filepath.Join(c.ownerDir, tempName)); err == nil {
+		if err := clients.RemoveCloneLeftover(c.ownerDir, tempName); err != nil {
+			log.Warn("⚠️ Not cloning %s now, its half-made clone could not be removed: %v", repo, err)
+			return
+		}
+		log.Info("📦 Removed a half-made clone of %s", repo)
+	}
 	if c.diskAlmostFull(repo) {
 		return
 	}
-	if err := clients.CloneRepoAsAgentUser(c.ownerDir, cloneTempName(repo), repo.Repo(), address); err != nil {
+	err = clients.CloneRepoAsAgentUser(c.ownerDir, tempName, repo.Repo(), address, utils.DiskAlmostFullPercent)
+	if err != nil {
+		c.failures[repo.String()]++
+		if c.failures[repo.String()] >= maxCloneFailures {
+			log.Warn("⚠️ Failed to clone %s %d times in a row, it is tried again only after nairid restarts: %v",
+				repo, maxCloneFailures, err)
+			return
+		}
 		log.Warn("⚠️ Failed to clone %s, it is tried again at the next job: %v", repo, err)
 		return
 	}

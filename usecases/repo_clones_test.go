@@ -170,6 +170,19 @@ func TestNewExtraRepoClones_ClonesOnlyReposOfTheHomeReposOwner(t *testing.T) {
 	}
 }
 
+// One owner spelled two ways is refused here as the repo list refuses it: on a Mac both are one folder.
+func TestNewExtraRepoClones_RefusesOneOwnerSpelledTwoWaysAsTheRepoListDoes(t *testing.T) {
+	f := newExtraClonesFixture(t, "ACME/web")
+	repos := []RepoName{mustParseRepoName(t, "github.com/acme/api"), mustParseRepoName(t, "github.com/ACME/web")}
+
+	if clones := NewExtraRepoClones(f.homeClone, repos); clones != nil {
+		t.Error("got clones to make")
+	}
+	if f.logLines("spell one owner in two ways") != 1 || len(f.fake.GitArgs()) != 0 {
+		t.Errorf("want one log line and no git call:\n%s", f.logs.String())
+	}
+}
+
 func TestExtraRepoClones_RunsEveryCommandAsTheAgentUserWithNoLoginInSight(t *testing.T) {
 	f := newExtraClonesFixture(t, "acme/web")
 	writeFileIn(t, filepath.Join(f.ownerDir, "old", "notes.txt"), "kept")
@@ -184,8 +197,10 @@ func TestExtraRepoClones_RunsEveryCommandAsTheAgentUserWithNoLoginInSight(t *tes
 	if strings.Contains(f.fake.SudoCalls(), extraClonesTestLogin) {
 		t.Error("the login is in a command line given to sudo")
 	}
-	if !strings.Contains(f.fake.SudoCalls(), "ls -Ap") {
-		t.Error("the folders next to the clones were not listed as the agent user")
+	for _, command := range []string{"clone --quiet", "ls -Ap"} {
+		if !strings.Contains(f.fake.SudoCalls(), command) {
+			t.Errorf("%s did not run through sudo", command)
+		}
 	}
 	for i, env := range f.fake.GitEnv() {
 		args := f.fake.GitArgs()[i]
@@ -386,6 +401,45 @@ func TestExtraRepoClones_AFailedCloneIsTriedAgainAndStopsNoOther(t *testing.T) {
 	}
 }
 
+func TestExtraRepoClones_BacksOffAfterThreeFailuresInARow(t *testing.T) {
+	f := newExtraClonesFixture(t, "acme/cli")
+	clones := f.clones(t, "acme/web", "acme/cli")
+
+	for range 5 {
+		clones.MakeMissing()
+	}
+
+	if got := cloneCalls(f); got != 4 {
+		t.Errorf("git cloned %d times, want 3 tries of acme/web and one clone of acme/cli", got)
+	}
+	if f.logLines("Failed to clone acme/web, it is tried again at the next job") != 2 ||
+		f.logLines("Failed to clone acme/web 3 times in a row, it is tried again only after nairid restarts") != 1 {
+		t.Errorf("want two failures and one back-off in the log:\n%s", f.logs.String())
+	}
+	if !f.isClone(t, "cli") {
+		t.Errorf("acme/cli was not cloned:\n%s", f.logs.String())
+	}
+}
+
+// A clone cut off hard, as when nairid stops, leaves its half-made folder. It is removed before the disk check,
+// so a full disk cannot keep it.
+func TestExtraRepoClones_RemovesAHalfMadeCloneAlsoOnAFullDisk(t *testing.T) {
+	f := newExtraClonesFixture(t, "acme/web")
+	temp := filepath.Join(f.ownerDir, ".web+nairid-clone")
+	writeFileIn(t, filepath.Join(temp, ".git", "objects", "pack"), "half")
+	clones := f.clones(t, "acme/web")
+	clones.diskUsedPercent = func(string) (int, error) { return 96, nil }
+
+	clones.MakeMissing()
+
+	if pathExists(temp) {
+		t.Errorf("the half-made clone is still there:\n%s", f.logs.String())
+	}
+	if cloneCalls(f) != 0 || f.logLines("Not cloning acme/web now: the disk is 96% full") != 1 {
+		t.Errorf("want the clone held back by the disk:\n%s", f.logs.String())
+	}
+}
+
 func TestExtraRepoClones_TryInBackgroundNeverWaitsAndRunsOnePassAtATime(t *testing.T) {
 	f := newExtraClonesFixture(t, "acme/web")
 	gates := t.TempDir()
@@ -399,9 +453,9 @@ func TestExtraRepoClones_TryInBackgroundNeverWaitsAndRunsOnePassAtATime(t *testi
 	t.Setenv("PATH", filepath.Dir(gate)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	clones := f.clones(t, "acme/web")
 
-	started := time.Now()
 	clones.TryInBackground()
 	waitFor(t, func() bool { return pathExists(began) })
+	started := time.Now()
 	clones.TryInBackground()
 	clones.TryInBackground()
 	if took := time.Since(started); took > 2*time.Second {
