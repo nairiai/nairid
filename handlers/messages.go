@@ -466,7 +466,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if worktreePath != "" {
 		log.Info("🌳 Starting Claude session in worktree: %s", worktreePath)
 	}
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(turnCtx, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
@@ -880,7 +880,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	reasoningEffort := effortForTurn(payload.JobID, jobData.ReasoningEffort, jobData.EffortModel, mh.claudeService.Model())
 	sessionTimeout := timeoutForTurn(payload.JobID, sessionTimeoutMs)
 	toolFolder := mh.folderForFollowUp(jobData, repoContext)
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(turnCtx, sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs

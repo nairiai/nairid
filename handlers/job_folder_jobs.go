@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"nairid/clients"
 	"nairid/core/log"
 	"nairid/models"
 	"nairid/usecases"
@@ -150,6 +153,16 @@ func (mh *MessageHandler) holdJobStart(payload models.StartConversationPayload, 
 		mh.sendNotice(waitsText, payload.ProcessedMessageID, payload.JobID)
 	}
 	return errJobStartWaits
+}
+
+// toolContext keeps git, run by the coding tool of a job laid out in a job folder, from looking for a repository
+// above the job folder: the job folder is none, and the home folder it is in can be one. git still finds each
+// repo folder's own.
+func toolContext(ctx context.Context, repos []models.JobRepo, folder string) context.Context {
+	if len(repos) < 2 {
+		return ctx
+	}
+	return clients.WithGitCeiling(ctx, filepath.Dir(folder))
 }
 
 // jobFolderRule is the line the rules of a job laid out in a job folder get.

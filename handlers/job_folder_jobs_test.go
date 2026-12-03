@@ -30,6 +30,7 @@ type folderAgent struct {
 	session   string
 	writeTo   string // a repo folder in the job folder, as acme/web
 	duringRun func(workDir string)
+	toolRun   func(ctx context.Context, workDir string) // gets the context the tool's command is built with
 }
 
 func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*services.CLIAgentResult, error) {
@@ -37,8 +38,11 @@ func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*
 	a.kinds = append(a.kinds, kind)
 	a.workDirs = append(a.workDirs, workDir)
 	a.prompts = append(a.prompts, prompt)
-	session, writeTo, duringRun := a.session, a.writeTo, a.duringRun
+	session, writeTo, duringRun, toolRun := a.session, a.writeTo, a.duringRun, a.toolRun
 	a.mu.Unlock()
+	if toolRun != nil {
+		toolRun(ctx, workDir)
+	}
 	if writeTo != "" {
 		if err := os.WriteFile(filepath.Join(workDir, writeTo, "change.txt"), []byte("work"), 0o644); err != nil {
 			return nil, err
