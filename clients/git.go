@@ -353,8 +353,9 @@ func pullArgs(dir string) ([]string, error) {
 var ErrPullConflict = errors.New("the job's commits conflict with new commits on its branch on GitHub")
 
 // undoStoppedRebase runs after a failed pull in dir. A rebase it left stopped is undone, so no folder
-// stays in the middle of one, and ErrPullConflict is returned. Git's output goes to the log only. It
-// returns nil when no rebase was left.
+// stays in the middle of one, and ErrPullConflict is returned. When the undo fails, the error is not
+// ErrPullConflict, so no turn runs in that folder. Git's output goes to the log only. It returns nil
+// when no rebase was left.
 func undoStoppedRebase(dir string, pullOutput []byte) error {
 	paths, err := repoGitOutput(dir, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
 	if err != nil {
@@ -377,7 +378,7 @@ func undoStoppedRebase(dir string, pullOutput []byte) error {
 	abort.Dir = dir
 	if output, err := abort.CombinedOutput(); err != nil {
 		log.Error("❌ Failed to undo the stopped pull in %s: %v\nOutput: %s", dir, err, string(output))
-		return fmt.Errorf("%w, and undoing the pull failed: %w", ErrPullConflict, err)
+		return errors.New("the job's commits conflict with new commits on its branch on GitHub, and undoing the pull failed")
 	}
 	return ErrPullConflict
 }
