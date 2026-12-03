@@ -192,13 +192,7 @@ func (g *GitClient) PullLatest() error {
 		// This happens when branch was pushed but later deleted remotely (e.g., after PR merge)
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTracking()
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(g.getRepoPath()) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch has no upstream - never pushed, nothing to pull")
 				return nil
@@ -279,49 +273,15 @@ func (g *GitClient) hasCommits() (bool, error) {
 	return err == nil, nil
 }
 
-// HasUpstreamTracking checks if the current branch has upstream tracking configured.
-// Returns true if the branch has been pushed and is tracking a remote branch.
-func (g *GitClient) HasUpstreamTracking() (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking: %w", err)
+// followsARemoteBranch reports whether the branch dir is on was pushed: git notes the branch it
+// follows when it is pushed, and keeps that note after a fetch prunes its copy of a deleted branch.
+func followsARemoteBranch(dir string) bool {
+	branch, err := currentBranchIn(dir)
+	if err != nil || branch == "" {
+		return false
 	}
-
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
-}
-
-// HasUpstreamTrackingInWorktree checks if the current branch in a worktree has upstream tracking.
-func (g *GitClient) HasUpstreamTrackingInWorktree(worktreePath string) (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking in worktree: %w", err)
-	}
-
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
+	upstream, err := branchUpstreamIn(dir, branch)
+	return err == nil && upstream != ""
 }
 
 // pullArgs pulls a branch that follows another one as before. A branch that follows none is pulled
@@ -1661,13 +1621,7 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 		// Check if error is due to remote branch being deleted
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTrackingInWorktree(worktreePath)
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking in worktree: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(worktreePath) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch in worktree has no upstream - never pushed, nothing to pull")
 				return nil
