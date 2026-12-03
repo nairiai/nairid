@@ -88,6 +88,7 @@ func TestAJobTooOldToRecoverSavesItsWorkBeforeItIsDropped(t *testing.T) {
 			r.handler.SetJobEvictor(dispatcher)
 			RecoverJobs(r.handler.appState, r.handler.gitUseCase, dispatcher, r.handler)
 			pool.StopWait()
+			waitForRecoveryPosts()
 
 			requireCutShortWorkOnGitHub(t, r, branch, told)
 			after := noticesForJob(r, "j1")[told:]
