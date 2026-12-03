@@ -605,14 +605,10 @@ func TestRecoveryRunsTheTurnOfAJobFolderJobInItsFolder(t *testing.T) {
 	if err := f.handler.appState.UpdateJobData("j1", *job); err != nil {
 		t.Fatal(err)
 	}
-	dispatcher := NewJobDispatcher(f.handler, workerpool.New(1), f.handler.appState)
-	f.handler.SetJobEvictor(dispatcher)
+	f.recover(t)
 
-	RecoverJobs(f.handler.appState, f.handler.gitUseCase, dispatcher, f.handler)
-
-	deadline := time.Now().Add(10 * time.Second)
-	for f.handler.appState.GetAllJobs()["j1"].Status != models.JobStatusCompleted && time.Now().Before(deadline) {
-		time.Sleep(50 * time.Millisecond)
+	if status := f.job(t, "j1").Status; status != models.JobStatusCompleted {
+		t.Errorf("the recovered job is %s, want it completed", status)
 	}
 	if len(f.agent.workDirs) != 2 || f.agent.lastWorkDir() != f.folderOf("j1") {
 		t.Errorf("the turns ran in %q, want the recovered turn in the job folder %s", f.agent.workDirs, f.folderOf("j1"))
