@@ -572,3 +572,29 @@ func TestADroppedJobsBranchIsNotSavedByTheNextJobOfTheSharedClone(t *testing.T) 
 		})
 	}
 }
+
+// One job at a time. Job jz, too old to recover, ends with its save failed while a turn of job ja runs in the
+// shared clone. The folder is the running turn's: nothing in it is set aside under jz's id, and it stays on the
+// branch it is on.
+func TestADroppedJobLeavesTheSharedCloneAsItIsWhileATurnRuns(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "1", agent)
+	r.start("jz", "cmsg_z1", models.AgentModeExecute)
+	dropped := r.job("jz")
+	writeIn(t, "turn-file.txt")(r.repo)
+	branchBefore := r.git(r.repo, "branch", "--show-current")
+
+	turn := r.handler.turns.Begin("ja")
+	r.handler.keepBeforeJobEnds(*dropped)
+	r.handler.turns.End("ja", turn)
+
+	if !fileIn(r.repo, "turn-file.txt") {
+		t.Error("the running turn's file left the folder")
+	}
+	if got := r.setAside("jz"); got != "" {
+		t.Errorf("the folder's files were set aside under the dropped job's id: %s", got)
+	}
+	if got := r.git(r.repo, "branch", "--show-current"); got != branchBefore {
+		t.Errorf("the folder moved from %s to %s", branchBefore, got)
+	}
+}

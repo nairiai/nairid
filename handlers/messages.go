@@ -357,7 +357,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	if err != nil {
 		log.Error("❌ Failed to prepare Git environment: %v", err)
-		return fmt.Errorf("failed to prepare Git environment: %w", err)
+		return folderNotPrepared("failed to prepare Git environment", fmt.Errorf("failed to prepare Git environment: %w", err))
 	}
 
 	repoContext := mh.appState.GetRepositoryContext()
@@ -762,7 +762,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 				branchDeleted = true
 			} else if err != nil {
 				log.Error("❌ Failed to prepare worktree for job: %v", err)
-				return fmt.Errorf("failed to prepare worktree for job: %w", err)
+				return folderNotPrepared("failed to prepare worktree for job", fmt.Errorf("failed to prepare worktree for job: %w", err))
 			} else {
 				log.Info("✅ Successfully prepared worktree for job: %s", jobData.WorktreePath)
 			}
@@ -770,7 +770,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			// Regular branch mode: switch to the job's branch before continuing
 			if err := mh.gitUseCase.SwitchToJobBranch(jobData.BranchName); err != nil {
 				log.Error("❌ Failed to switch to job branch %s: %v", jobData.BranchName, err)
-				return fmt.Errorf("failed to switch to job branch %s: %w", jobData.BranchName, err)
+				return folderNotPrepared("failed to switch to the job's branch", fmt.Errorf("failed to switch to job branch %s: %w", jobData.BranchName, err))
 			}
 			log.Info("✅ Successfully switched to job branch: %s", jobData.BranchName)
 		}
@@ -790,7 +790,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			branchDeleted = true
 		} else if err != nil {
 			log.Error("❌ Failed to pull latest changes: %v", err)
-			return fmt.Errorf("failed to pull latest changes: %w", err)
+			return folderNotPrepared("failed to pull latest changes", fmt.Errorf("failed to pull latest changes: %w", err))
 		} else {
 			log.Info("✅ Pulled latest changes from remote")
 		}
@@ -1189,6 +1189,30 @@ func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID strin
 // all error processing internally, so we just need to format and send the error.
 func (mh *MessageHandler) sendErrorMessage(err error, slackMessageID, jobID string) error {
 	return mh.sendSystemMessage(errorMessageText(err), slackMessageID, jobID)
+}
+
+// notPreparedError is a job's folder that git could not get ready for a turn. Its text is the error with git's
+// output, as before; words is nairid's part alone.
+type notPreparedError struct {
+	words string
+	err   error
+}
+
+func folderNotPrepared(words string, err error) error {
+	return &notPreparedError{words: words, err: err}
+}
+
+func (e *notPreparedError) Error() string { return e.err.Error() }
+func (e *notPreparedError) Unwrap() error { return e.err }
+
+// threadError keeps git's output, with its paths, out of a thread that the turn already told a line about the
+// job's work: the thread gets nairid's words, the log has the rest. Every other error goes as it is.
+func threadError(err error, toldAboutWork bool) error {
+	var notPrepared *notPreparedError
+	if toldAboutWork && errors.As(err, &notPrepared) {
+		return errors.New(notPrepared.words)
+	}
+	return err
 }
 
 // errorMessageText keeps the "nairid encountered error: " prefix: the backend's Slack and

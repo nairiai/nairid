@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -10,8 +11,9 @@ import (
 const releasedJobMemory = 10 * time.Minute
 
 type runningTurn struct {
-	ctx    context.Context
-	cancel context.CancelFunc
+	ctx           context.Context
+	cancel        context.CancelFunc
+	toldAboutWork atomic.Bool
 }
 
 type turnRegistry struct {
@@ -93,6 +95,15 @@ func (r *turnRegistry) Stop(jobID string) (running bool) {
 		turn.cancel()
 	}
 	return exists
+}
+
+// noteToldAboutWork marks the job's running turn, if there is one, as having told its thread a line about the work.
+func (r *turnRegistry) noteToldAboutWork(jobID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if turn, running := r.turns[jobID]; running {
+		turn.toldAboutWork.Store(true)
+	}
 }
 
 func (r *turnRegistry) AnyRunning() bool {
