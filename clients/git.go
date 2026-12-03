@@ -177,6 +177,9 @@ func (g *GitClient) PullLatest() error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
+		if conflictErr := undoStoppedRebase(g.getRepoPath(), output); conflictErr != nil {
+			return conflictErr
+		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
@@ -343,6 +346,40 @@ func pullArgs(dir string) ([]string, error) {
 		return []string{"pull", "--rebase"}, nil
 	}
 	return []string{"pull", "--rebase", "origin", "refs/heads/" + branch}, nil
+}
+
+// ErrPullConflict: the pull stopped on a conflict between the folder's commits that are not on GitHub
+// and new commits of its branch on GitHub. The rebase was undone, so the folder is as before the pull.
+var ErrPullConflict = errors.New("the job's commits conflict with new commits on its branch on GitHub")
+
+// undoStoppedRebase runs after a failed pull in dir. A rebase it left stopped is undone, so no folder
+// stays in the middle of one, and ErrPullConflict is returned. Git's output goes to the log only. It
+// returns nil when no rebase was left.
+func undoStoppedRebase(dir string, pullOutput []byte) error {
+	paths, err := repoGitOutput(dir, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return nil
+	}
+	stopped := false
+	for _, path := range strings.Split(paths, "\n") {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			stopped = true
+		}
+	}
+	if !stopped {
+		return nil
+	}
+	log.Warn("⚠️ The pull in %s stopped on a conflict; undoing it\nOutput: %s", dir, string(pullOutput))
+	abort := newRepoCommand("git", "rebase", "--abort")
+	abort.Dir = dir
+	if output, err := abort.CombinedOutput(); err != nil {
+		log.Error("❌ Failed to undo the stopped pull in %s: %v\nOutput: %s", dir, err, string(output))
+		return fmt.Errorf("%w, and undoing the pull failed: %w", ErrPullConflict, err)
+	}
+	return ErrPullConflict
 }
 
 // currentBranchIn returns "" when HEAD is detached.
@@ -1709,6 +1746,9 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
+		if conflictErr := undoStoppedRebase(worktreePath, output); conflictErr != nil {
+			return conflictErr
+		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
