@@ -894,6 +894,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
+	messageHandler.SetSecureMode(permissionMode != "bypassPermissions")
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{

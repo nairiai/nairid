@@ -1,7 +1,11 @@
 package usecases
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -14,18 +18,26 @@ const SavedWorkCommitMessage = "WIP: work saved by Nairi"
 // timed out or failed.
 const StoppedWorkCommitMessage = stoppedWorkCommitMessage
 
+// Why a save failed, in words nairid chose. Git's own text goes to the log only.
+var (
+	ErrWorkNotStaged = errors.New("the files could not be added")
+	ErrCommitRefused = errors.New("the commit was refused")
+	ErrPushRefused   = errors.New("the push was refused")
+)
+
 // SavedWork says what SaveJobWork did.
 type SavedWork struct {
-	Branch     string // the branch the folder is on afterwards; "" when it stays on no branch
+	Branch     string // the job's branch afterwards: never one nairid may not push
 	Pushed     bool
 	CommitHash string // the commit that was pushed
+	FilesLeft  bool   // files that are not committed are still in the folder
 }
 
 // SaveJobWork saves the work in dir ("" for the repository itself) that is not on GitHub. Files that
 // are not committed are committed with commitMessage, and the branch is pushed. On a branch nairid may
 // not push, or on no branch, the work first moves to a new job branch at the same commit. jobBranch is
-// the branch nairid made for the job. released is asked right before the push. Nothing is forced, and
-// whatever fails leaves the work in the folder.
+// the branch nairid made for the job. released is asked right before the commit and the push. Nothing
+// is forced, and whatever fails leaves the work in the folder. With nothing to save, nothing moves.
 func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
@@ -36,38 +48,43 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 	}
 	work, err := g.gitClient.FolderWorkIn(dir)
 	if err != nil {
-		return SavedWork{}, err
+		return SavedWork{Branch: jobBranch, FilesLeft: true}, err
 	}
-	saved := SavedWork{Branch: work.Branch}
+	if !work.Unsaved() {
+		return SavedWork{Branch: g.branchToLookUp(dir, work.Branch, jobBranch)}, nil
+	}
+	if released != nil && released() {
+		return SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}, ErrJobReleased
+	}
+	saved := SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}
 	var target *clients.PushTarget
-	switch {
-	case work.Branch != "":
-		saved.Branch, target, err = g.branchToPush(dir, work.Branch, jobBranch)
-		if err != nil {
-			return SavedWork{Branch: work.Branch}, err
-		}
-	case work.Unsaved():
-		saved.Branch, err = g.newJobBranchIn(dir)
+	if work.Branch != "" {
+		branch, pushTarget, err := g.branchToPush(dir, work.Branch, jobBranch)
 		if err != nil {
 			return saved, err
 		}
-	}
-	if !work.Unsaved() {
-		return saved, nil
+		saved.Branch, target = branch, pushTarget
+	} else {
+		branch, err := g.newJobBranchIn(dir)
+		if err != nil {
+			return saved, err
+		}
+		saved.Branch = branch
 	}
 	if work.Dirty {
 		if err := g.gitClient.AddAllInWorktree(dir); err != nil {
-			return saved, fmt.Errorf("failed to stage the work: %w", err)
+			return saved, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
 		}
 		if err := g.gitClient.CommitInWorktree(dir, commitMessage); err != nil {
-			return saved, fmt.Errorf("failed to commit the work: %w", err)
+			return saved, fmt.Errorf("%w: %w", ErrCommitRefused, err)
 		}
+		saved.FilesLeft = false
 	}
 	if released != nil && released() {
 		return saved, ErrJobReleased
 	}
 	if err := g.gitClient.PushBranchFromWorktree(dir, saved.Branch, jobBranch, target); err != nil {
-		return saved, fmt.Errorf("failed to push the work: %w", err)
+		return saved, fmt.Errorf("%w: %w", ErrPushRefused, err)
 	}
 	saved.Pushed = true
 	saved.CommitHash, err = g.gitClient.GetLatestCommitHashInWorktree(dir)
@@ -75,6 +92,19 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		log.Warn("⚠️ Pushed branch %s but could not read its commit: %v", saved.Branch, err)
 	}
 	return saved, nil
+}
+
+// branchToLookUp is, with nothing to save, the branch whose open PR may be the job's: the folder's
+// branch, or the job's branch when the folder is on no branch or on the default branch.
+func (g *GitUseCase) branchToLookUp(dir, folderBranch, jobBranch string) string {
+	if folderBranch == "" || folderBranch == jobBranch {
+		return jobBranch
+	}
+	defaultBranch := cmp.Or(g.gitClient.LearnPushTarget(dir).DefaultBranch(), g.gitClient.DefaultBranchKnownLocally(dir))
+	if strings.EqualFold(defaultBranch, folderBranch) {
+		return jobBranch
+	}
+	return folderBranch
 }
 
 func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {
@@ -94,14 +124,72 @@ func (g *GitUseCase) FolderWork(dir string) (clients.FolderWork, error) {
 	return g.gitClient.FolderWorkIn(g.folder(dir))
 }
 
-// SetWorkAside puts the files dir has that are not committed onto the stash, under name.
-func (g *GitUseCase) SetWorkAside(dir, name string) error {
-	return g.gitClient.StashWorkIn(g.folder(dir), name)
+// SetWorkAside moves the files dir has that are not committed under nairid's set-aside refs for owner.
+func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
+	return g.gitClient.SetAsideIn(g.folder(dir), owner)
 }
 
-// BringWorkBack puts the stash entry named name back into dir. It reports whether there was one.
-func (g *GitUseCase) BringWorkBack(dir, name string) (bool, error) {
-	return g.gitClient.RestoreStashIn(g.folder(dir), name)
+// BringWorkBack puts owner's set-aside work back into dir, oldest first. A piece that does not go back
+// cleanly is undone in the folder and returned; it stays set aside.
+func (g *GitUseCase) BringWorkBack(dir, owner string) (stuck []clients.SetAsideWork, err error) {
+	dir = g.folder(dir)
+	pieces, err := g.gitClient.SetAsideWorkOf(dir, owner)
+	if err != nil {
+		return nil, err
+	}
+	for _, piece := range pieces {
+		if err := g.gitClient.PutBackIn(dir, piece); err != nil {
+			log.Warn("⚠️ Set-aside work %s does not go back cleanly: %v", piece.Ref, err)
+			if undoErr := g.undoPartialPutBack(dir); undoErr != nil {
+				return append(stuck, piece), fmt.Errorf("failed to undo a partial put-back: %w", undoErr)
+			}
+			stuck = append(stuck, piece)
+		}
+	}
+	return stuck, nil
+}
+
+func (g *GitUseCase) undoPartialPutBack(dir string) error {
+	if _, err := g.gitClient.ExecInDir(dir, "reset", "--hard", "--quiet"); err != nil {
+		return err
+	}
+	_, err := g.gitClient.ExecInDir(dir, "clean", "-fd", "--quiet")
+	return err
+}
+
+// SaveSetAsideOnNewBranch turns set-aside work that does not go back cleanly into a commit on a new
+// job branch, made in a folder of its own at the commit the work was set aside from, and pushes it.
+// The set-aside ref is dropped only once the branch is on GitHub.
+func (g *GitUseCase) SaveSetAsideOnNewBranch(dir string, piece clients.SetAsideWork, jobBranch, commitMessage string) (SavedWork, error) {
+	dir = g.folder(dir)
+	branch, err := g.generateRandomBranchName()
+	if err != nil {
+		return SavedWork{Branch: jobBranch}, err
+	}
+	base, err := g.GetWorktreeBasePath()
+	if err != nil {
+		return SavedWork{Branch: jobBranch}, err
+	}
+	folder := filepath.Join(base, "set-aside-"+strings.TrimPrefix(branch, "nairid/"))
+	if err := g.gitClient.CreateWorktree(folder, branch, piece.Commit+"^1"); err != nil {
+		return SavedWork{Branch: jobBranch}, err
+	}
+	defer func() {
+		if err := g.gitClient.RemoveWorktree(folder); err != nil {
+			log.Warn("⚠️ Failed to remove %s: %v", folder, err)
+		}
+	}()
+	if _, err := g.gitClient.ExecInDir(folder, "stash", "apply", "--quiet", piece.Commit); err != nil {
+		return SavedWork{Branch: jobBranch}, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
+	}
+	saved, err := g.SaveJobWork(folder, branch, commitMessage, nil)
+	if err != nil {
+		return saved, err
+	}
+	if err := g.gitClient.ForgetSetAside(dir, piece); err != nil {
+		log.Warn("⚠️ Work of %s is on %s; failed to drop its set-aside ref: %v", piece.Ref, branch, err)
+	}
+	return saved, nil
 }
 
 // OpenPullRequestOfBranch asks GitHub for the open PR of branch, from dir.
@@ -121,13 +209,6 @@ func (g *GitUseCase) folder(dir string) string {
 	return dir
 }
 
-// JobWorkStashName names the stash entry of a job's work that could not be saved, so the job's next
-// turn finds it again.
-func JobWorkStashName(jobID string) string {
-	return "nairid: work of job " + jobID + " that could not be saved"
-}
-
-// SetAsideStashName names the stash entry of files that are no job's work to save.
-func SetAsideStashName(jobID string) string {
-	return "nairid: set aside before a turn of job " + jobID
-}
+// NoJob owns the set-aside files that are no job's work: a person's file, or a look-only job's. They
+// are never pushed and never brought back by nairid.
+const NoJob = "no-job"

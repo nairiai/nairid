@@ -39,60 +39,73 @@ func writeTestFile(t *testing.T, dir, name, content string) {
 	}
 }
 
-// Every folder of a repository shares one stash list, so an entry is found by its name, never by
-// its place in the list.
-func TestRestoreStashFindsTheEntryByItsName(t *testing.T) {
+// Set-aside work is kept under nairid's own refs, one per owner, and found by the owner's id. The
+// shared stash list stays as it was, so an agent's own `git stash pop` never picks it up.
+func TestSetAsideWorkIsFoundByItsOwnerAndNotOnTheStashList(t *testing.T) {
 	git, repo := stashTestRepo(t)
 	client := NewGitClient()
+	writeTestFile(t, repo, "own.txt", "the agent's own stash")
+	git("stash", "push", "-q", "--include-untracked", "-m", "the agent's own")
 	writeTestFile(t, repo, "job-a.txt", "a")
-	if err := client.StashWorkIn(repo, "work of job a"); err != nil {
-		t.Fatal(err)
+	if moved, err := client.SetAsideIn(repo, "job-a"); err != nil || !moved {
+		t.Fatalf("moved %v, %v", moved, err)
 	}
 	writeTestFile(t, repo, "job-b.txt", "b")
-	if err := client.StashWorkIn(repo, "work of job b"); err != nil {
+	if _, err := client.SetAsideIn(repo, "job-b"); err != nil {
+		t.Fatal(err)
+	}
+	if list := git("stash", "list", "--format=%gs"); !strings.HasSuffix(list, "the agent's own") || strings.Count(list, "\n") != 0 {
+		t.Errorf("stash list is %q, want only the agent's own entry", list)
+	}
+
+	pieces, err := client.SetAsideWorkOf(repo, "job-a")
+	if err != nil || len(pieces) != 1 {
+		t.Fatalf("set-aside work of job a: %v, %v", pieces, err)
+	}
+	if err := client.PutBackIn(repo, pieces[0]); err != nil {
 		t.Fatal(err)
 	}
 
-	found, err := client.RestoreStashIn(repo, "work of job a")
-
-	if err != nil || !found {
-		t.Fatalf("found %v, %v", found, err)
-	}
 	if _, err := os.Stat(filepath.Join(repo, "job-a.txt")); err != nil {
 		t.Errorf("job a's file did not come back: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(repo, "job-b.txt")); err == nil {
 		t.Errorf("job b's file came back too")
 	}
-	if list := git("stash", "list", "--format=%gs"); !strings.HasSuffix(list, "work of job b") || strings.Contains(list, "job a") {
-		t.Errorf("stash list is %q, want only job b's entry", list)
+	if left, _ := client.SetAsideWorkOf(repo, "job-a"); len(left) != 0 {
+		t.Errorf("job a's ref is still there after a clean put-back: %v", left)
+	}
+	if left, _ := client.SetAsideWorkOf(repo, "job-b"); len(left) != 1 {
+		t.Errorf("job b's work is gone: %v", left)
 	}
 }
 
-func TestRestoreStashWithNoEntryOfThatName(t *testing.T) {
-	_, repo := stashTestRepo(t)
-	found, err := NewGitClient().RestoreStashIn(repo, "work of job a")
-	if err != nil || found {
-		t.Fatalf("found %v, %v; want nothing", found, err)
-	}
-}
-
-func TestAStashThatDoesNotGoBackCleanlyStaysOnTheList(t *testing.T) {
+func TestSetAsideWithNothingToMove(t *testing.T) {
 	git, repo := stashTestRepo(t)
+	moved, err := NewGitClient().SetAsideIn(repo, "job-a")
+	if err != nil || moved {
+		t.Fatalf("moved %v, %v; want nothing", moved, err)
+	}
+	if refs := git("for-each-ref", SetAsideRefs); refs != "" {
+		t.Errorf("refs %q, want none", refs)
+	}
+}
+
+func TestSetAsideWorkThatDoesNotGoBackCleanlyKeepsItsRef(t *testing.T) {
+	_, repo := stashTestRepo(t)
 	client := NewGitClient()
 	writeTestFile(t, repo, "notes.txt", "from the job")
-	if err := client.StashWorkIn(repo, "work of job a"); err != nil {
+	if _, err := client.SetAsideIn(repo, "job-a"); err != nil {
 		t.Fatal(err)
 	}
 	writeTestFile(t, repo, "notes.txt", "in the way")
+	pieces, _ := client.SetAsideWorkOf(repo, "job-a")
 
-	found, err := client.RestoreStashIn(repo, "work of job a")
-
-	if err == nil || !found {
-		t.Fatalf("found %v, %v; want an error", found, err)
+	if err := client.PutBackIn(repo, pieces[0]); err == nil {
+		t.Fatalf("want an error")
 	}
-	if list := git("stash", "list", "--format=%gs"); !strings.Contains(list, "work of job a") {
-		t.Errorf("the entry is gone from the stash: %q", list)
+	if left, _ := client.SetAsideWorkOf(repo, "job-a"); len(left) != 1 {
+		t.Errorf("the ref is gone: %v", left)
 	}
 }
 

@@ -229,7 +229,7 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 		log.Info("🛑 Answering the stop of job %s: not running (%v)", jobID, err)
 		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeNotRunning)
 	}
-	if errors.Is(err, errLeftForPoller) {
+	if errors.Is(err, errLeftForPoller) || errors.Is(err, errFolderNotSafe) {
 		return
 	}
 	if err != nil && IsShuttingDown() {

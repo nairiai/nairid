@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -120,6 +121,11 @@ func (r *safetyNetRepo) refuseEveryPush(refuse bool) {
 	}
 }
 
+// setAside lists the refs of work nairid set aside for owner.
+func (r *safetyNetRepo) setAside(owner string) string {
+	return r.git(r.repo, "for-each-ref", "--format=%(refname)", clients.SetAsideRefs+owner+"/")
+}
+
 func (r *safetyNetRepo) remoteHas(branch, file string) bool {
 	return exec.Command("git", "-C", r.remote, "cat-file", "-e", "refs/heads/"+branch+":"+file).Run() == nil
 }
@@ -224,8 +230,8 @@ func TestAfterATurnTheWorkIsSavedAndTheThreadIsToldWhere(t *testing.T) {
 				if calls := r.ghCalls(); strings.Contains(calls, "pr create") || strings.Contains(calls, "pr edit") {
 					t.Errorf("nairid opened or edited a PR: %q", calls)
 				}
-				if job.UnsavedWork || job.FolderBranch != job.BranchName {
-					t.Errorf("stored unsaved_work %v, folder_branch %q; want false and %q", job.UnsavedWork, job.FolderBranch, job.BranchName)
+				if job.UnsavedWork {
+					t.Errorf("stored unsaved_work true; want false")
 				}
 				if order := r.box.typesInOrder(); strings.Index(order, models.MessageTypeAssistantMessage) > strings.Index(order, models.MessageTypeSystemMessage) {
 					t.Errorf("the answer was not sent before the notice: %s", order)
@@ -441,8 +447,8 @@ func TestALookOnlyJobCommitsAndPushesNothing(t *testing.T) {
 			if len(first)+len(second) != 0 {
 				t.Errorf("notices %q %q, want none", first, second)
 			}
-			if stash := r.git(r.repo, "stash", "list", "--format=%gs"); !strings.Contains(stash, usecases.SetAsideStashName("j1")) {
-				t.Errorf("the files were not set aside: %q", stash)
+			if r.setAside(usecases.NoJob) == "" {
+				t.Errorf("the files were not set aside")
 			}
 		})
 	}
@@ -465,8 +471,8 @@ func TestAFilePutIntoTheFolderByHandIsNeverPushed(t *testing.T) {
 			if r.remoteHas(job.BranchName, "by-hand.txt") {
 				t.Errorf("a file put in by hand was pushed")
 			}
-			if stash := r.git(r.repo, "stash", "list", "--format=%gs"); !strings.Contains(stash, usecases.SetAsideStashName("j1")) {
-				t.Errorf("the file was not set aside: %q", stash)
+			if r.setAside(usecases.NoJob) == "" {
+				t.Errorf("the file was not set aside")
 			}
 		})
 	}
@@ -488,8 +494,8 @@ func TestWorkOfAnotherJobThatCannotBeSavedComesBackAtItsNextTurn(t *testing.T) {
 	r.start("j1", "cmsg_1", models.AgentModeExecute)
 
 	r.start("j2", "cmsg_2", models.AgentModeExecute)
-	if stash := r.git(r.repo, "stash", "list", "--format=%gs"); !strings.Contains(stash, usecases.JobWorkStashName("j1")) {
-		t.Errorf("job 1's files are not on the stash under its name: %q", stash)
+	if r.setAside("j1") == "" {
+		t.Errorf("job 1 files are not set aside under its id")
 	}
 	if err := os.Remove(preCommit); err != nil {
 		t.Fatal(err)
@@ -547,18 +553,33 @@ func TestAnAgentWithNoRepositoryGetsNoSaveAndNoNotice(t *testing.T) {
 	}
 }
 
-func TestAGitNameIsPutIntoATextOnlyWhenItIsPlain(t *testing.T) {
-	if got := workSavedNotice("nairid/fix-login_2.0"); got != "Work saved on branch nairid/fix-login_2.0. No PR is open." {
-		t.Errorf("got %q", got)
+func TestABranchNameInATextHasOnlyThePlainCharactersOfAGitName(t *testing.T) {
+	cases := map[string]string{
+		"nairid/fix-login_2.0": "nairid/fix-login_2.0",
+		"fix/<!here>`x`|y":     "fix/herexy",
+		"a@b\nc":               "abc",
 	}
-	for _, name := range []string{"<!channel>", "fix@{x}", "a b", ""} {
-		if got := workSavedNotice(name); got != "Work saved on another branch. No PR is open." {
+	for name, shown := range cases {
+		if got := workSavedNotice(name, false); got != "Work saved on branch "+shown+". No PR is open." {
 			t.Errorf("%q gave %q", name, got)
 		}
 	}
-	reason := oneLineReason(errors.New("failed to push the work: exit status 1\nOutput: To https://user:secret@github.com/acme/api\n ! [remote rejected] <!here> -> x (pushes are closed)\nerror: failed to push"))
-	if strings.Contains(reason, "secret") || strings.ContainsAny(reason, "<>\n") || !strings.Contains(reason, "[remote rejected]") {
-		t.Errorf("reason %q", reason)
+}
+
+// The reason in a thread is one nairid chose. Git's text, with its addresses and hook output, stays in
+// the log.
+func TestTheReasonAWorkCouldNotBeSavedIsAFixedWording(t *testing.T) {
+	gitText := errors.New("exit status 1\nOutput: To https://user:secret@github.com/acme/api\n ! [remote rejected] <!here> -> x")
+	cases := map[error]string{
+		fmt.Errorf("%w: %w", usecases.ErrPushRefused, gitText):   "the push was refused",
+		fmt.Errorf("%w: %w", usecases.ErrCommitRefused, gitText): "the commit was refused",
+		fmt.Errorf("%w: %w", usecases.ErrWorkNotStaged, gitText): "the files could not be added",
+		gitText: "git failed",
+	}
+	for err, reason := range cases {
+		if got := couldNotSaveNotice(err); got != fmt.Sprintf(couldNotSaveText, reason) {
+			t.Errorf("got %q, want the reason %q", got, reason)
+		}
 	}
 }
 
@@ -572,7 +593,7 @@ func TestTheSaveIsTriedOnceMoreBeforeAJobEnds(t *testing.T) {
 	writeIn(t, "fix.txt")(worktree)
 	if err := r.handler.appState.UpdateJobData("j1", models.JobData{
 		JobID: "j1", Mode: models.AgentModeExecute, BranchName: branch, WorktreePath: worktree, ClaudeSessionID: "session-1",
-		PullRequestID: "none", Status: models.JobStatusCompleted, UnsavedWork: true, FolderBranch: branch,
+		PullRequestID: "none", Status: models.JobStatusCompleted, UnsavedWork: true, LastTurnAt: time.Now().Add(-26 * time.Hour),
 		UpdatedAt: time.Now().Add(-26 * time.Hour),
 	}); err != nil {
 		t.Fatal(err)

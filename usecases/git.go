@@ -988,7 +988,9 @@ func (g *GitUseCase) CleanupStaleBranches() error {
 	}
 	deletedCount := 0
 	for _, branch := range branchesToDelete {
-		if err := g.gitClient.DeleteLocalBranch(branch); err != nil {
+		if err := g.gitClient.DeleteLocalBranch(branch); errors.Is(err, clients.ErrBranchNotOnGitHub) {
+			continue
+		} else if err != nil {
 			log.Error("❌ Failed to delete stale branch %s: %v", branch, err)
 			// Continue with other branches even if one fails
 			continue
@@ -1604,7 +1606,9 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 	}
 
 	if branchExists {
-		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
+		if err := g.gitClient.DeleteLocalBranch(branchName); errors.Is(err, clients.ErrBranchNotOnGitHub) {
+			log.Info("Kept branch %s", branchName)
+		} else if err != nil {
 			log.Warn("⚠️ Failed to delete local branch %s: %v", branchName, err)
 			// Continue anyway - branch cleanup is best effort
 		} else {

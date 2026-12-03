@@ -1184,7 +1184,9 @@ func (g *GitClient) CheckoutRemoteBranch(branchName string) error {
 func (g *GitClient) DeleteLocalBranch(branchName string) error {
 	log.Info("📋 Starting to delete local branch: %s", branchName)
 	if g.BranchHasCommitsNotOnOrigin(branchName) {
-		log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+		if _, told := keptBranchesLogged.LoadOrStore(branchName, true); !told {
+			log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+		}
 		return fmt.Errorf("kept branch %s: %w", branchName, ErrBranchNotOnGitHub)
 	}
 
@@ -1846,6 +1848,14 @@ func (g *GitClient) LearnPushTarget(dir string) *PushTarget {
 // Allows returns ErrNotPushable unless branch is a plain branch name and not the default branch,
 // in any letter case. When the default could not be checked (also for a nil target), only
 // jobBranch, the branch nairid made for the job, may be pushed.
+// DefaultBranch is origin's default branch, "" when it could not be checked.
+func (t *PushTarget) DefaultBranch() string {
+	if t == nil {
+		return ""
+	}
+	return t.defaultBranch
+}
+
 func (t *PushTarget) Allows(dir, branch, jobBranch string) error {
 	if !plainBranchName(dir, branch) {
 		return fmt.Errorf("%w: %q is not a plain branch name", ErrNotPushable, branch)

@@ -36,6 +36,13 @@ type MessageHandler struct {
 	agentsApiClient *clients.AgentsApiClient
 	jobEvictor      JobEvictor
 	turns           *turnRegistry
+	// The agent asks before it runs a command, so it cannot push or open PRs by itself.
+	secureMode bool
+}
+
+// SetSecureMode says whether the agent runs without permission to run commands unasked.
+func (mh *MessageHandler) SetSecureMode(on bool) {
+	mh.secureMode = on
 }
 
 func NewMessageHandler(
@@ -270,7 +277,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if mh.gitUseCase.ShouldUseWorktrees() {
 		log.Info("🌳 Using worktree mode for concurrent job processing")
 		branchName, worktreePath, err = mh.gitUseCase.PrepareForNewConversationWithWorktree(payload.JobID, payload.Message)
-	} else if err = mh.keepWorkInSharedClone(payload.JobID); err == nil {
+	} else if keepErr := mh.keepWorkInSharedClone(); keepErr != nil {
+		log.Warn("⏸️ Job %s waits: %v", payload.JobID, keepErr)
+		return keepErr
+	} else {
 		branchName, err = mh.gitUseCase.PrepareForNewConversation(payload.Message)
 		if err == nil {
 			mh.bringBackJobWork(models.JobData{JobID: payload.JobID, Mode: payload.Mode}, payload.ProcessedMessageID)
@@ -341,7 +351,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-		FolderBranch:       branchName,
+		LastTurnAt:         time.Now(),
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -429,7 +439,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
-		stoppedJob.FolderBranch = branchName
+		stoppedJob.LastTurnAt = time.Now()
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 
@@ -462,7 +472,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			StartedAt:          startedAt,
 			PullRequests:       pullRequests,
 			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-			FolderBranch:       branchName,
+			LastTurnAt:         time.Now(),
 		}
 		if failedJob.ClaudeSessionID == "" {
 			failedJob.StartPayload = startPayload
@@ -529,7 +539,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-		FolderBranch:       branchName,
+		LastTurnAt:         time.Now(),
 	}
 	if claudeResult.SessionID == "" {
 		completedJob.StartPayload = startPayload
@@ -617,16 +627,20 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
 		// Handle worktree mode vs regular branch mode
-		folderIsSafe := true
+		keepFolder, keepErr := false, error(nil)
 		if jobData.WorktreePath != "" {
-			folderIsSafe = mh.keepWorkInJobFolder(*jobData, payload.ProcessedMessageID)
-		} else if err := mh.keepWorkInSharedClone(payload.JobID); err != nil {
-			return fmt.Errorf("failed to keep the work in the repository: %w", err)
+			keepFolder, keepErr = mh.keepWorkInJobFolder(*jobData, payload.ProcessedMessageID)
+		} else {
+			keepErr = mh.keepWorkInSharedClone()
+		}
+		if keepErr != nil {
+			log.Warn("⏸️ Job %s waits: %v", payload.JobID, keepErr)
+			return keepErr
 		}
 		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
 			jobData = job
 		}
-		if !folderIsSafe {
+		if keepFolder {
 			log.Warn("⚠️ The folder of job %s holds work that could not be saved; it stays as it is for this turn", payload.JobID)
 		} else if jobData.WorktreePath != "" {
 			// Worktree mode: prepare the existing worktree for continuing the job
@@ -729,6 +743,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
 		SessionInJobFolder: jobData.SessionInJobFolder,
 		SessionHasRules:    jobData.SessionHasRules,
+		SecureModeTold:     jobData.SecureModeTold,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
 		LastMessage:        payload.Message,
@@ -743,7 +758,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-		FolderBranch:       jobData.BranchName,
+		LastTurnAt:         time.Now(),
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -818,7 +833,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		stoppedJob.ProcessedMessageID = payload.ProcessedMessageID
 		stoppedJob.MessageLink = payload.MessageLink
 		stoppedJob.UnsavedWork = workMayBeUnsaved(jobData.Mode, repoContext)
-		stoppedJob.FolderBranch = jobData.BranchName
+		stoppedJob.LastTurnAt = time.Now()
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 	if err != nil {
@@ -832,6 +847,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			WorktreePath:       jobData.WorktreePath,
 			SessionInJobFolder: jobData.SessionInJobFolder,
 			SessionHasRules:    jobData.SessionHasRules,
+			SecureModeTold:     jobData.SecureModeTold,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -845,7 +861,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			StartedAt:          jobData.StartedAt,
 			PullRequests:       jobData.PullRequests,
 			UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-			FolderBranch:       jobData.BranchName,
+			LastTurnAt:         time.Now(),
 		}
 		if updateErr := mh.appState.UpdateJobData(payload.JobID, failedJob); updateErr != nil {
 			log.Error("❌ Failed to mark job as failed: %v", updateErr)
@@ -897,6 +913,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
 		SessionInJobFolder: jobData.SessionInJobFolder,
 		SessionHasRules:    jobData.SessionHasRules,
+		SecureModeTold:     jobData.SecureModeTold,
 		Mode:               jobData.Mode,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,
@@ -910,7 +927,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-		FolderBranch:       jobData.BranchName,
+		LastTurnAt:         time.Now(),
 	}
 	if err := mh.finishTurnWithReply(completedJob, assistantMsg); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)

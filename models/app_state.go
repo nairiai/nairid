@@ -71,8 +71,14 @@ type JobData struct {
 	// Whether the job's last turn ended with work that is not on GitHub yet. Work found in a folder before
 	// a turn is this job's to save only then. An older version pushed at the end of every turn.
 	UnsavedWork bool `json:"unsaved_work,omitempty"`
-	// The branch the job's folder was on when its last turn ended, "" for no branch.
-	FolderBranch string `json:"folder_branch,omitempty"`
+	// When the job's last turn began or ended. In the repository that all jobs share, the job with the
+	// latest one owns the work found there while its UnsavedWork is true, also after a restart.
+	LastTurnAt time.Time `json:"last_turn_at,omitzero"`
+	// Whether the job's last save committed all its files and only its push failed. Files found in its
+	// folder later are then not its own.
+	FilesCommitted bool `json:"files_committed,omitempty"`
+	// Whether the job's thread was told once that the agent runs in secure mode.
+	SecureModeTold bool `json:"secure_mode_told,omitempty"`
 }
 
 type JobPullRequest struct {

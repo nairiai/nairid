@@ -4,10 +4,10 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -16,8 +16,15 @@ import (
 )
 
 const workSavedText = "Work saved on branch %s. No PR is open."
-const workSavedOnAnotherBranchText = "Work saved on another branch. No PR is open."
+const secureModeText = "This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: %s"
 const couldNotSaveText = "Nairi could not save this work to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
+
+// secureModeDocsURL is the help page on letting an agent in secure mode push and open PRs.
+const secureModeDocsURL = "https://nairi.ai/docs/help/secure-mode-pull-requests"
+
+// errFolderNotSafe: work of another job, or a person's files, could not be moved out of the folder,
+// so the turn does not run there now. The message stays unanswered and comes again.
+var errFolderNotSafe = errors.New("the folder holds work that could not be set aside")
 
 // saveWorkAndLookUpPR is the safety net and the PR lookup for a job that may change code: at the end of
 // a turn, after a Stop, a timeout or a failed turn, and before the next turn. Work that is not on GitHub
@@ -45,23 +52,36 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
 	}
-	branch := cmp.Or(saved.Branch, job.BranchName)
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
-	if branch != "" {
-		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, branch)
+	if saved.Branch != "" {
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, saved.Branch)
 	}
 	if lookupErr != nil {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
 	}
+	branch := saved.Branch
+	if saveErr == nil && !saved.Pushed && pullRequest == nil {
+		branch = job.BranchName
+	}
+	branch = cmp.Or(branch, job.BranchName)
 	isNew := pullRequest != nil && !slices.ContainsFunc(job.PullRequests, func(known models.JobPullRequest) bool {
 		return known.Number == pullRequest.Number
 	}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second))
+	openPRURL := ""
+	if pullRequest != nil {
+		openPRURL = pullRequest.URL
+	} else if lookupErr != nil {
+		openPRURL = openPullRequestURL(&job)
+	}
+	workSavedWithoutPR := saveErr == nil && saved.Pushed && !isNew && openPRURL == ""
+	tellSecureMode := workSavedWithoutPR && mh.secureMode && !job.SecureModeTold
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
-		stored.FolderBranch = saved.Branch
 		stored.UnsavedWork = saveErr != nil
+		stored.FilesCommitted = saveErr != nil && !saved.FilesLeft
+		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
 		if pullRequest != nil {
 			stored.PullRequestID = pullRequest.ID()
 			stored.PullRequests = models.WithPullRequest(stored.PullRequests, pullRequest.ID(), pullRequest.URL)
@@ -73,15 +93,9 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 	if isNew {
 		mh.sendGitActivity(&usecases.AutoCommitResult{JustCreatedPR: true, PullRequestLink: pullRequest.URL}, processedMessageID, job.JobID)
 	}
-	openPRURL := ""
-	if pullRequest != nil {
-		openPRURL = pullRequest.URL
-	} else if lookupErr != nil {
-		openPRURL = openPullRequestURL(&job)
-	}
 	switch {
 	case saveErr != nil:
-		mh.sendNotice(fmt.Sprintf(couldNotSaveText, oneLineReason(saveErr)), processedMessageID, job.JobID)
+		mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)
@@ -90,7 +104,7 @@ func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessa
 		}
 		mh.sendGitActivity(&usecases.AutoCommitResult{CommitHash: saved.CommitHash, RepositoryURL: repositoryURL, PullRequestLink: openPRURL}, processedMessageID, job.JobID)
 	default:
-		mh.sendNotice(workSavedNotice(saved.Branch), processedMessageID, job.JobID)
+		mh.sendNotice(workSavedNotice(saved.Branch, tellSecureMode), processedMessageID, job.JobID)
 	}
 	return saveErr != nil
 }
@@ -107,148 +121,170 @@ func (mh *MessageHandler) sendNotice(text, processedMessageID, jobID string) {
 	}
 }
 
-var plainNameForText = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
-
-func workSavedNotice(branch string) string {
-	if !plainNameForText.MatchString(branch) {
-		return workSavedOnAnotherBranchText
-	}
-	return fmt.Sprintf(workSavedText, branch)
+// textSafeBranch keeps only the characters of a plain git name, so a branch name in a thread is never
+// a mention, a link or formatting.
+func textSafeBranch(branch string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 128 && (r == '.' || r == '_' || r == '/' || r == '-' || unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			return r
+		}
+		return -1
+	}, branch)
 }
 
-// oneLineReason is the line of git's error that says why, without logins, and with nothing Slack reads
-// as a mention or a link.
-func oneLineReason(err error) string {
-	lines := strings.Split(clients.RedactURLCredentials(err.Error()), "\n")
-	reason := strings.TrimSpace(lines[0])
-	for _, marker := range []string{"[rejected]", "[remote rejected]", "fatal:", "error:"} {
-		if i := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, marker) }); i >= 0 {
-			reason = strings.TrimSpace(lines[i])
-			break
+func workSavedNotice(branch string, tellSecureMode bool) string {
+	text := fmt.Sprintf(workSavedText, textSafeBranch(branch))
+	if tellSecureMode {
+		text += " " + fmt.Sprintf(secureModeText, secureModeDocsURL)
+	}
+	return text
+}
+
+// couldNotSaveNotice says why in words nairid chose. Git's own output goes to the log only.
+func couldNotSaveNotice(err error) string {
+	reason := "git failed"
+	for _, known := range []error{usecases.ErrWorkNotStaged, usecases.ErrCommitRefused, usecases.ErrPushRefused} {
+		if errors.Is(err, known) {
+			reason = known.Error()
 		}
 	}
-	reason = strings.NewReplacer("<", "", ">", "").Replace(reason)
-	if len(reason) > 300 {
-		reason = reason[:300]
-	}
-	return strings.TrimRight(reason, ". ")
+	return fmt.Sprintf(couldNotSaveText, reason)
 }
 
 // keepWorkInJobFolder runs before a follow-up turn prepares the job's own folder. Work there that is
-// not on GitHub is saved when the job's last turn did not end with everything on GitHub. Anything else
-// is set aside with git stash, so it is never pushed and never lost. It reports false when the folder
-// still holds files that could not be saved, so the turn leaves the folder as it is.
-func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData, processedMessageID string) bool {
+// not on GitHub is saved when the job's last turn did not end with everything on GitHub. Files that are
+// not the job's, such as a file put there by hand, are set aside under nairid's own refs and never
+// pushed. It reports true when the folder still holds the job's files that could not be saved, so the
+// turn leaves the folder as it is, and errFolderNotSafe when files could not be set aside.
+func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData, processedMessageID string) (keepFolder bool, err error) {
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 	if err != nil {
 		log.Warn("⚠️ Failed to read the work in the folder of job %s: %v", job.JobID, err)
-		return true
+		return false, nil
 	}
 	if !work.Unsaved() {
-		return true
+		return false, nil
 	}
-	if job.UnsavedWork && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID) {
-		if mh.saveWorkAndLookUpPR(job, processedMessageID, usecases.SavedWorkCommitMessage) {
-			left, err := mh.gitUseCase.FolderWork(job.WorktreePath)
-			return err == nil && !left.Dirty
+	jobsWork := job.UnsavedWork && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
+	if work.Dirty && (!jobsWork || job.FilesCommitted) {
+		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
+			log.Error("❌ Failed to set aside the files in the folder of job %s: %v", job.JobID, err)
+			return false, errFolderNotSafe
 		}
-		return true
+		log.Info("📦 Set aside files in the folder of job %s that are no job's work to save", job.JobID)
 	}
-	if !work.Dirty {
-		return true
+	if jobsWork && mh.saveWorkAndLookUpPR(job, processedMessageID, usecases.SavedWorkCommitMessage) {
+		left, err := mh.gitUseCase.FolderWork(job.WorktreePath)
+		return err != nil || left.Dirty, nil
 	}
-	if err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.SetAsideStashName(job.JobID)); err != nil {
-		log.Error("❌ Failed to set aside the files in the folder of job %s: %v", job.JobID, err)
-		return false
-	}
-	log.Info("📦 Set aside files in the folder of job %s that are no job's work to save", job.JobID)
-	return true
+	return false, nil
 }
 
 // keepWorkInSharedClone runs before a turn changes the repository that all jobs share when the agent
-// runs one job at a time. Work there that is not on GitHub is saved for the job whose last turn ended
-// with it, and that job's thread is told. Files that cannot be saved are set aside with git stash under
-// that job's name, and come back at its next turn. Files that are no job's work, or a look-only job's,
-// are set aside too. An error means the repository could not be made safe to change.
-func (mh *MessageHandler) keepWorkInSharedClone(turnJobID string) error {
+// runs one job at a time. Work there that is not on GitHub is saved for the job that owns it, and that
+// job's thread is told. The owner's files that cannot be saved are set aside under its id and come back
+// at its next turn. Files that are no job's work are set aside too, and never pushed. errFolderNotSafe
+// means files could not be set aside, so the turn must not run there now.
+func (mh *MessageHandler) keepWorkInSharedClone() error {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return nil
 	}
 	work, err := mh.gitUseCase.FolderWork("")
 	if err != nil {
-		return fmt.Errorf("failed to read the work in the repository: %w", err)
+		log.Warn("⚠️ Failed to read the work in the repository: %v", err)
+		return nil
 	}
 	if !work.Unsaved() {
 		return nil
 	}
-	owner := mh.ownerOfSharedCloneWork(work.Branch)
-	if owner != nil && owner.Mode != models.AgentModeAsk && !mh.turns.isReleased(owner.JobID) {
-		if !mh.saveWorkAndLookUpPR(*owner, owner.ProcessedMessageID, usecases.SavedWorkCommitMessage) {
-			return nil
+	owner := mh.ownerOfSharedClone()
+	ownersWork := owner != nil && owner.Mode != models.AgentModeAsk && !mh.turns.isReleased(owner.JobID)
+	if work.Dirty && (!ownersWork || owner.FilesCommitted) {
+		log.Info("📦 Setting aside files in the repository that are no job's work to save")
+		if _, err := mh.gitUseCase.SetWorkAside("", usecases.NoJob); err != nil {
+			log.Error("❌ Failed to set aside files in the repository: %v", err)
+			return errFolderNotSafe
 		}
-		if left, err := mh.gitUseCase.FolderWork(""); err != nil || !left.Dirty {
-			return err
-		}
-		return mh.gitUseCase.SetWorkAside("", usecases.JobWorkStashName(owner.JobID))
 	}
-	if !work.Dirty {
+	if !ownersWork || !mh.saveWorkAndLookUpPR(*owner, owner.ProcessedMessageID, usecases.SavedWorkCommitMessage) {
 		return nil
 	}
-	log.Info("📦 Setting aside files in the repository that are no job's work to save")
-	return mh.gitUseCase.SetWorkAside("", usecases.SetAsideStashName(turnJobID))
+	left, err := mh.gitUseCase.FolderWork("")
+	if err != nil || !left.Dirty {
+		return nil
+	}
+	if _, err := mh.gitUseCase.SetWorkAside("", owner.JobID); err != nil {
+		log.Error("❌ Failed to set aside the files of job %s: %v", owner.JobID, err)
+		return errFolderNotSafe
+	}
+	log.Info("📦 Set aside the files of job %s that could not be saved", owner.JobID)
+	return nil
 }
 
-// ownerOfSharedCloneWork is the job of the shared repository whose last turn ended on branch with work
-// that is not on GitHub.
-func (mh *MessageHandler) ownerOfSharedCloneWork(branch string) *models.JobData {
-	if branch == "" {
-		return nil
-	}
-	var owner *models.JobData
+// ownerOfSharedClone is the job whose turn was the last in the repository that all jobs share, while
+// that turn may have left work that is not on GitHub. That holds across a restart.
+func (mh *MessageHandler) ownerOfSharedClone() *models.JobData {
+	var last *models.JobData
 	for _, job := range mh.appState.GetAllJobs() {
-		if job.WorktreePath == "" && job.UnsavedWork && job.FolderBranch == branch &&
-			(owner == nil || job.UpdatedAt.After(owner.UpdatedAt)) {
+		if job.WorktreePath == "" && (last == nil || job.LastTurnAt.After(last.LastTurnAt)) {
 			found := job
-			owner = &found
+			last = &found
 		}
 	}
-	return owner
+	if last == nil || !last.UnsavedWork {
+		return nil
+	}
+	return last
 }
 
 // bringBackJobWork puts the job's files that an earlier turn set aside back into the shared repository.
-// When they do not go back cleanly, they stay on the stash and the repository stays as it was.
+// The job owns the repository's work from here on. Files that do not go back cleanly are saved on a new
+// branch instead, and the thread is told where they are.
 func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageID string) {
 	if job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
-	found, err := mh.gitUseCase.BringWorkBack("", usecases.JobWorkStashName(job.JobID))
-	if err == nil {
-		if found {
-			log.Info("📦 Brought back the files of job %s that could not be saved", job.JobID)
+	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
+		stored.LastTurnAt = time.Now()
+		stored.UnsavedWork = true
+		stored.FilesCommitted = false
+	}); err != nil {
+		log.Error("❌ Failed to store that job %s owns the repository's work: %v", job.JobID, err)
+	}
+	stuck, err := mh.gitUseCase.BringWorkBack("", job.JobID)
+	if err != nil {
+		log.Error("❌ Failed to bring back the files of job %s: %v", job.JobID, err)
+	}
+	for _, piece := range stuck {
+		saved, err := mh.gitUseCase.SaveSetAsideOnNewBranch("", piece, job.BranchName, usecases.SavedWorkCommitMessage)
+		if err != nil {
+			log.Error("❌ Failed to save the set-aside files of job %s (%s): %v", job.JobID, piece.Ref, err)
+			mh.sendNotice(couldNotSaveNotice(err), processedMessageID, job.JobID)
+			continue
 		}
-		return
+		log.Info("📦 Files of job %s that did not go back cleanly are on branch %s", job.JobID, saved.Branch)
+		mh.sendNotice(workSavedNotice(saved.Branch, false), processedMessageID, job.JobID)
 	}
-	log.Error("❌ Failed to bring back the files of job %s: %v", job.JobID, err)
-	if resetErr := mh.gitUseCase.GetGitClient().ResetHard(); resetErr != nil {
-		log.Error("❌ Failed to reset the repository after that: %v", resetErr)
-	}
-	if cleanErr := mh.gitUseCase.GetGitClient().CleanUntracked(); cleanErr != nil {
-		log.Error("❌ Failed to clean the repository after that: %v", cleanErr)
-	}
-	mh.sendNotice(fmt.Sprintf(couldNotSaveText, oneLineReason(err)), processedMessageID, job.JobID)
 }
 
 // saveBeforeJobEnds tries the save once more before a job ends and its folder may be removed. Files
-// that still cannot be committed go onto the stash under the job's name, which outlives the folder.
-// The shared repository of one job at a time is left to the next turn while another job runs there.
+// that still cannot be committed are set aside under the job's id, which outlives the folder. The
+// shared repository of one job at a time is saved only while this job owns its work and no turn runs.
 func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 	if !job.UnsavedWork || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}
 	if job.WorktreePath == "" {
-		work, err := mh.gitUseCase.FolderWork("")
-		if err != nil || work.Branch == "" || work.Branch != job.FolderBranch || mh.turns.AnyRunning() {
+		if owner := mh.ownerOfSharedClone(); owner == nil || owner.JobID != job.JobID || mh.turns.AnyRunning() {
 			return
+		}
+	}
+	if job.FilesCommitted {
+		if work, err := mh.gitUseCase.FolderWork(job.WorktreePath); err == nil && work.Dirty {
+			if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
+				log.Error("❌ Failed to set aside files that are not job %s's: %v", job.JobID, err)
+				return
+			}
 		}
 	}
 	if mh.saveWorkAndLookUpPR(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage) {
@@ -256,8 +292,8 @@ func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
 	}
 }
 
-// setAsideBeforeRemoval puts the files of a job folder that is about to be removed onto the stash,
-// under the job's name.
+// setAsideBeforeRemoval sets aside the files of a job folder that is about to be removed, under the
+// job's id.
 func (mh *MessageHandler) setAsideBeforeRemoval(job models.JobData) {
 	if job.WorktreePath == "" {
 		return
@@ -266,19 +302,19 @@ func (mh *MessageHandler) setAsideBeforeRemoval(job models.JobData) {
 	if err != nil || !work.Dirty {
 		return
 	}
-	if err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.JobWorkStashName(job.JobID)); err != nil {
+	if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, job.JobID); err != nil {
 		log.Error("❌ Failed to set aside the files of job %s before its folder is removed: %v", job.JobID, err)
 	}
 }
 
-// setAsideLookOnlyWork puts files a look-only turn left in the repository onto the stash. Nothing of
-// a look-only job is committed or pushed.
+// setAsideLookOnlyWork sets aside files a look-only turn left. Nothing of a look-only job is committed
+// or pushed.
 func (mh *MessageHandler) setAsideLookOnlyWork(job models.JobData) {
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 	if err != nil || !work.Dirty {
 		return
 	}
-	if err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.SetAsideStashName(job.JobID)); err != nil {
+	if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
 		log.Error("❌ Failed to set aside the files of look-only job %s: %v", job.JobID, err)
 	}
 }
