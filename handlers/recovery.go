@@ -56,6 +56,9 @@ func RecoverJobs(
 			// Clean up worktree if present for stale jobs. A job folder stays until all its work is on GitHub.
 			if usesJobFolder(&jobData) {
 				log.Info("📁 The folder of stale job %s stays until all its work is on GitHub", jobID)
+				if repoContext.IsRepoMode {
+					messageHandler.saveJobFolderBeforeItEnds(jobData, messageHandler.postLater)
+				}
 			} else if jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 					log.Warn("⚠️ Failed to cleanup worktree for stale job %s: %v", jobID, err)

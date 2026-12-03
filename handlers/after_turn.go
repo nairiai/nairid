@@ -53,12 +53,11 @@ func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
 }
 
 func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
-	if usesJobFolder(&job) {
-		// The work stays in the job folder's repos, which the clean-up keeps while any of it is not on GitHub.
-		return job.Mode != models.AgentModeAsk
-	}
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return false
+	}
+	if usesJobFolder(&job) {
+		return mh.saveJobFolderWork(job, processedMessageID, commitMessage, tellFailure)
 	}
 	if job.Mode == models.AgentModeAsk {
 		mh.setAsideLookOnlyWork(job)
@@ -312,6 +311,10 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 // that still cannot be committed are set aside under the job's id, which outlives the folder. The
 // shared repository of one job at a time is saved only while this job owns its work and no turn runs.
 func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
+	if usesJobFolder(&job) && mh.appState.GetRepositoryContext().IsRepoMode {
+		mh.saveJobFolderBeforeItEnds(job, mh.sendNotice)
+		return
+	}
 	if usesJobFolder(&job) || !job.UnsavedWork || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
 		return
 	}

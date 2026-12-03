@@ -67,7 +67,7 @@ func (mh *MessageHandler) startInJobFolder(payload models.StartConversationPaylo
 		if !mh.jobFolderCanGoOn(previous) {
 			return nil, mh.endJobFolderJob(previous.JobID)
 		}
-		return &jobFolderStart{previous.BranchName, previous.WorktreePath, previous.Repos, func() {}}, nil
+		return &jobFolderStart{previous.BranchName, previous.WorktreePath, reposForTurn(previous.Repos), func() {}}, nil
 	}
 	if mh.onNewJob != nil {
 		mh.onNewJob()
@@ -94,10 +94,13 @@ func (mh *MessageHandler) jobFolderCanGoOn(job *models.JobData) bool {
 	return mh.jobFolders != nil && mh.jobFolders.HasRepos(job.Repos) && usecases.JobReposExist(job.Repos)
 }
 
-// endJobFolderJob ends a job that cannot go on, with one message in its thread. Its folder stays: the clean-up
-// removes it once all its work is on GitHub.
+// endJobFolderJob ends a job that cannot go on, with one message in its thread. Its work that is not on GitHub
+// is saved first. Its folder stays: the clean-up removes it once all its work is on GitHub.
 func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 	log.Warn("⚠️ Job %s cannot go on, this agent no longer has all its repo folders; ending it", jobID)
+	if job, exists := mh.appState.GetJobData(jobID); exists && usesJobFolder(job) && mh.appState.GetRepositoryContext().IsRepoMode {
+		mh.saveJobFolderBeforeItEnds(*job, mh.sendNotice)
+	}
 	if err := mh.sendJobCompleteMessage(jobID, jobFolderJobEndsText); err != nil {
 		return err
 	}
