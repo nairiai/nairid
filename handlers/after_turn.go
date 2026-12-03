@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -73,16 +74,16 @@ var errFolderNotSafe = errors.New("the folder holds work that could not be set a
 // is told what happened. nairid opens no PR. Nothing here fails the turn. It reports whether work that is
 // not on GitHub is still in the folder.
 func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessageID, commitMessage string) (workLeft bool) {
-	return mh.saveWork(job, processedMessageID, commitMessage, true)
+	return mh.saveWork(context.Background(), job, processedMessageID, commitMessage, true)
 }
 
 // retrySave tries once more to save work whose turn already told its thread that it could not be
 // saved. A failure again is not told again, so a turn that waits and comes back does not repeat it.
 func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
-	return mh.saveWork(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false)
+	return mh.saveWork(context.Background(), job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false)
 }
 
-func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
+func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return false
 	}
@@ -95,7 +96,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 		log.Info("🔁 Job %s went to another agent; nothing is saved for it", job.JobID)
 		return true
 	}
-	saved, saveErr := mh.gitUseCase.SaveJobWork(job.WorktreePath, job.BranchName, commitMessage, released)
+	saved, saveErr := mh.gitUseCase.SaveJobWorkWithin(ctx, job.WorktreePath, job.BranchName, commitMessage, released)
 	if errors.Is(saveErr, usecases.ErrJobReleased) {
 		log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", job.JobID)
 		return true
@@ -118,7 +119,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
 	if saved.Branch != "" {
-		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, saved.Branch)
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchWithin(ctx, job.WorktreePath, saved.Branch)
 	}
 	if lookupErr != nil {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
@@ -415,12 +416,26 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 	}
 }
 
-// saveBeforeJobEnds tries the save once more before a job ends and its folder may be removed. Files
-// that still cannot be committed are set aside under the job's id, which outlives the folder, and with
-// tellFailure the thread is told that the work could not be saved.
-func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData, tellFailure bool) {
-	if mh.jobsWorkBeforeItEnds(job) && mh.saveWork(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, tellFailure) {
+// saveBeforeJobEnds tries the save once more before a job ends and its folder may be removed, and stops
+// its push and PR lookup once ctx ends. Files that still cannot be committed are set aside under the
+// job's id, which outlives the folder, and with tellFailure the thread is told that the work could not be
+// saved.
+func (mh *MessageHandler) saveBeforeJobEnds(ctx context.Context, job models.JobData, tellFailure bool) {
+	if mh.jobsWorkBeforeItEnds(job) && mh.saveWork(ctx, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, tellFailure) {
 		mh.setAsideBeforeRemoval(job, job.JobID)
+	}
+}
+
+// keepBeforeJobEnds is saveBeforeJobEnds without GitHub: the job's work stays on the agent, its commits
+// on its branch and its files set aside under its id.
+func (mh *MessageHandler) keepBeforeJobEnds(job models.JobData) {
+	if !mh.jobsWorkBeforeItEnds(job) {
+		return
+	}
+	if job.WorktreePath != "" {
+		mh.setAsideBeforeRemoval(job, job.JobID)
+	} else if _, err := mh.gitUseCase.SetWorkAside("", job.JobID); err != nil {
+		log.Error("❌ Failed to set aside the files of job %s: %v", job.JobID, err)
 	}
 }
 

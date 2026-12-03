@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -41,6 +42,12 @@ type SavedWork struct {
 // the branch nairid made for the job. released is asked right before the commit and the push. Nothing
 // is forced, and whatever fails leaves the work in the folder. With nothing to save, nothing moves.
 func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
+	return g.SaveJobWorkWithin(context.Background(), dir, jobBranch, commitMessage, released)
+}
+
+// SaveJobWorkWithin is SaveJobWork whose push is stopped once ctx ends. The work then stays in the
+// folder, committed on its branch.
+func (g *GitUseCase) SaveJobWorkWithin(ctx context.Context, dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
 		return SavedWork{Branch: jobBranch}, nil
@@ -89,7 +96,7 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 	if released != nil && released() {
 		return saved, ErrJobReleased
 	}
-	if err := g.gitClient.PushBranchFromWorktree(dir, saved.Branch, jobBranch, target); err != nil {
+	if err := g.gitClient.PushBranchFromWorktreeWithin(ctx, dir, saved.Branch, jobBranch, target); err != nil {
 		return saved, fmt.Errorf("%w: %w", ErrPushRefused, err)
 	}
 	saved.Pushed = true
@@ -229,7 +236,12 @@ func (g *GitUseCase) SaveSetAsideOnNewBranch(dir string, piece clients.SetAsideW
 
 // OpenPullRequestOfBranch asks GitHub for the open PR of branch, from dir.
 func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenPullRequest, error) {
-	return g.gitClient.OpenPullRequestOfBranch(g.folder(dir), branch)
+	return g.OpenPullRequestOfBranchWithin(context.Background(), dir, branch)
+}
+
+// OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends.
+func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*clients.OpenPullRequest, error) {
+	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
 }
 
 // RepositoryURL is the web address of origin, for commit links.

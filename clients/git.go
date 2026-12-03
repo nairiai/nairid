@@ -527,7 +527,7 @@ func (g *GitClient) Commit(message string) error {
 func (g *GitClient) PushBranch(branchName, jobBranch string) error {
 	log.Info("📋 Starting to push branch: %s", branchName)
 
-	output, err := g.pushBranch(g.getRepoPath(), branchName, jobBranch, nil)
+	output, err := g.pushBranch(context.Background(), g.getRepoPath(), branchName, jobBranch, nil)
 
 	if err != nil {
 		log.Error("❌ Git push failed for branch %s: %v\nOutput: %s", branchName, err, string(output))
@@ -1837,9 +1837,14 @@ func (g *GitClient) CommitInWorktree(worktreePath, message string) error {
 // PushBranchFromWorktree pushes a branch from the specified worktree, as PushBranch does. target,
 // when not nil, is what LearnPushTarget said for this folder after the coding tool last ran.
 func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName, jobBranch string, target *PushTarget) error {
+	return g.PushBranchFromWorktreeWithin(context.Background(), worktreePath, branchName, jobBranch, target)
+}
+
+// PushBranchFromWorktreeWithin is PushBranchFromWorktree whose push is stopped once ctx ends.
+func (g *GitClient) PushBranchFromWorktreeWithin(ctx context.Context, worktreePath, branchName, jobBranch string, target *PushTarget) error {
 	log.Info("📋 Starting to push branch %s from worktree: %s", branchName, worktreePath)
 
-	output, err := g.pushBranch(worktreePath, branchName, jobBranch, target)
+	output, err := g.pushBranch(ctx, worktreePath, branchName, jobBranch, target)
 
 	if err != nil {
 		log.Error("❌ Git push failed in worktree: %v\nOutput: %s", err, string(output))
@@ -1859,8 +1864,8 @@ var RemoteHeadTimeout = 10 * time.Second
 // pushBranch is the only place nairid pushes. It checks the branch against the default branch
 // (learning it unless given target), and the refspec names both ends and has no "+", so no push
 // setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
-// and push options the clone's config adds are not sent.
-func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
+// and push options the clone's config adds are not sent. Once ctx ends the push is stopped.
+func (g *GitClient) pushBranch(ctx context.Context, dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
 	if target == nil {
 		target = g.LearnPushTarget(dir)
 	}
@@ -1869,8 +1874,12 @@ func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTa
 		return nil, err
 	}
 	ref := "refs/heads/" + branchName
-	cmd := newRepoCommand("git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
+	cmd := newRepoCommandContext(ctx, nil, "git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
 	cmd.Dir = dir
+	if ctx.Done() != nil {
+		// sudo can't pass a SIGKILL on, so the end of ctx kills the whole group, as for fetch.
+		configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	}
 	return cmd.CombinedOutput()
 }
 

@@ -209,9 +209,22 @@ type OpenPullRequest struct {
 // A PR from a fork with a branch of the same name is not this repository's. It returns nil when there
 // is none.
 func (g *GitClient) OpenPullRequestOfBranch(dir, branch string) (*OpenPullRequest, error) {
-	cmd := newRepoCommand("gh", "pr", "list", "--head="+branch, "--state=open", "--json=number,url,createdAt,isCrossRepository")
+	return g.OpenPullRequestOfBranchWithin(context.Background(), dir, branch)
+}
+
+// OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends. A ctx that can end
+// gets one try, with no retries after it.
+func (g *GitClient) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*OpenPullRequest, error) {
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=open", "--json=number,url,createdAt,isCrossRepository")
 	cmd.Dir = dir
-	output, err := g.executeWithRetryInDir(cmd, dir, "look up the open PR of the job's branch")
+	var output []byte
+	var err error
+	if ctx.Done() == nil {
+		output, err = g.executeWithRetryInDir(cmd, dir, "look up the open PR of the job's branch")
+	} else {
+		configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+		output, err = cmd.CombinedOutput()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the open PR of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}

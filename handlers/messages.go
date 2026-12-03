@@ -280,7 +280,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// in the old one is saved first. The job goes on, so a failed save is told.
 	if previous, _ := mh.appState.GetJobData(payload.JobID); previous != nil && previous.WorktreePath != "" &&
 		mh.gitUseCase.ShouldUseWorktrees() && mh.gitUseCase.WorktreeExists(previous.WorktreePath) {
-		mh.saveBeforeJobEnds(*previous, true)
+		mh.saveBeforeJobEnds(context.Background(), *previous, true)
 	}
 
 	// A job that starts over keeps what its thread was already told.
@@ -1112,7 +1112,7 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 			log.Info("⏳ Job %s changed during its idle check, retrying at the next check", jobID)
 			return nil
 		}
-		mh.saveBeforeJobEnds(*current, false)
+		mh.saveBeforeJobEnds(context.Background(), *current, false)
 
 		if err := mh.sendJobCompleteMessage(jobID, reason); err != nil {
 			log.Error("❌ Failed to send job complete message for job %s: %v", jobID, err)

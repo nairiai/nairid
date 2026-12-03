@@ -2,15 +2,19 @@ package handlers
 
 import (
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/gammazero/workerpool"
 
+	"nairid/clients"
 	"nairid/models"
 )
 
@@ -425,3 +429,79 @@ func TestTheLinesOfStartTimeSavesAreDeliveredOnceTheSenderRuns(t *testing.T) {
 	}
 }
 
+// A start gives the saves of jobs too old to recover one saving time. Here the remote accepts connections and
+// never answers, so a push never ends by itself: it is stopped when the time is up, and once it is up no other
+// job's work is sent. Every job's work stays in the agent's clone, committed on its branch or its files set aside
+// under its id, and no thread is told.
+func TestAStartStopsSavingTheWorkOfJobsTooOldOnceItsSavingTimeIsUp(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "3", agent)
+	ids := []string{"j1", "j2", "j3"}
+	for i, id := range ids {
+		r.start(id, "cmsg_"+strconv.Itoa(i), models.AgentModeExecute)
+		if _, err := r.handler.appState.ChangeJob(id, func(job *models.JobData) {
+			job.Status, job.UnsavedWork, job.UpdatedAt = models.JobStatusInProgress, true, time.Now().Add(-25*time.Hour)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		writeIn(t, id+"-file.txt")(r.job(id).WorktreePath)
+	}
+	r.git(r.repo, "remote", "set-url", "origin", unansweringRemote(t))
+	savingTime, headTimeout := startSavingTime, clients.RemoteHeadTimeout
+	startSavingTime, clients.RemoteHeadTimeout = 3*time.Second, time.Second
+	t.Cleanup(func() { startSavingTime, clients.RemoteHeadTimeout = savingTime, headTimeout })
+
+	took := recoverAtStart(t, r)
+
+	if took > 20*time.Second {
+		t.Errorf("the start waited %s for saves, with 3 seconds of saving time", took)
+	}
+	pushStopped, notSent := 0, 0
+	for _, id := range ids {
+		if !keptLocally(r, id+"-file.txt") {
+			t.Errorf("the file of %s is not kept in the agent's clone", id)
+		}
+		if r.setAside(id) != "" {
+			notSent++
+		} else {
+			pushStopped++
+		}
+		if notices := noticesAbout(noticesForJob(r, id), workNotices...); len(notices) > 0 {
+			t.Errorf("%s's thread was told %q", id, notices)
+		}
+	}
+	if pushStopped == 0 || notSent == 0 {
+		t.Errorf("%d jobs' work was committed for a push that was stopped and %d jobs' files were set aside unsent, want both", pushStopped, notSent)
+	}
+}
+
+// unansweringRemote accepts connections and never answers, as a remote behind a dropped network does.
+func unansweringRemote(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var held []net.Conn
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		listener.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, conn := range held {
+			conn.Close()
+		}
+	})
+	return "http://" + listener.Addr().String() + "/acme/api.git"
+}
