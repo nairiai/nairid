@@ -6,8 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -55,6 +58,157 @@ type JobData struct {
 	// instructions once a session exists, so a restart or a reply before then has to start over from this.
 	StartPayload json.RawMessage `json:"start_payload,omitempty"`
 	UpdatedAt    time.Time       `json:"updated_at"`
+	StartedAt    time.Time       `json:"started_at,omitzero"`
+	// pull_request_id stays as it was, for older versions that know only that key. This version always
+	// writes the list, also when it is empty, so a missing key means an older version wrote the job.
+	PullRequests []JobPullRequest `json:"pull_requests"`
+	// Whether the coding tool's session began in the job's folder. False for a job of an agent with no
+	// repository, and for a job an older version began: its tool began in WorktreePath, or where nairid was started.
+	SessionInJobFolder bool `json:"session_in_job_folder,omitempty"`
+	// Whether the job's Claude Code session began with Nairi's rules in its system prompt. Claude Code keeps
+	// the system prompt of a session's first turn, so a session begun without them gets them in front of each message.
+	SessionHasRules bool `json:"session_has_rules,omitempty"`
+	// Whether the job's last turn ended with work that is not on GitHub yet. Work found in a folder before
+	// a turn is this job's to save only then. An older version pushed at the end of every turn.
+	UnsavedWork bool `json:"unsaved_work,omitempty"`
+	// When the job's last turn began or ended. In the repository that all jobs share, the job with the
+	// latest one owns the work found there while its UnsavedWork is true, also after a restart.
+	LastTurnAt time.Time `json:"last_turn_at,omitzero"`
+	// Whether the job's last save that failed left none of its files in its folder: they were committed,
+	// or set aside under its id. Files found in its folder later are then not its own.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
+	// Whether the job's thread was told once that the agent runs in secure mode.
+	SecureModeTold bool `json:"secure_mode_told,omitempty"`
+	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
+	Repos []JobRepo `json:"repos,omitempty"`
+	// Whether the thread of a job laid out in a job folder was told once that files outside its repo folders
+	// are not saved to GitHub.
+	OutsideFilesTold bool `json:"outside_files_told,omitempty"`
+}
+
+// JobRepo is one repo of a job in a job folder.
+type JobRepo struct {
+	Repo         string `json:"repo"` // as in acme/api
+	ClonePath    string `json:"clone_path"`
+	WorktreePath string `json:"worktree_path"`
+	// The branch the repo's work was last saved on, or looked up on.
+	BranchName string `json:"branch_name"`
+	// The PRs found for the repo; each got its "Agent opened a pull request" message once.
+	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
+	// Whether the repo's last save left all its work on GitHub. Work found in the repo before a turn is the
+	// job's only while this is false, so a version that drops the key leaves the work to the job.
+	WorkOnGitHub bool `json:"work_on_github,omitempty"`
+	// Whether the repo's last save that failed left none of its files in the folder: they were committed.
+	// Files found there later are then not the job's.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
+	// The could-not-save line last told for the repo: its reason, the commit the work was on and its files that
+	// were not committed. The same failure of the same work is told once; new work or another reason is told again.
+	CouldNotSaveTold string `json:"could_not_save_told,omitempty"`
+}
+
+// TurnCutShortOnAnOlderVersion: 0.0.143 and earlier saved a running turn as in progress and knew no
+// last_turn_at, which this version writes with every turn. Such a turn was cut short, for example by the
+// restart of the update, and the edits it left in the job's folder are the job's.
+func (job JobData) TurnCutShortOnAnOlderVersion() bool {
+	return job.Status == JobStatusInProgress && job.LastTurnAt.IsZero()
+}
+
+// MayHoldUnsavedWork: the job's last turn may have left work in its folder that is not on GitHub.
+func (job JobData) MayHoldUnsavedWork() bool {
+	return job.UnsavedWork || job.TurnCutShortOnAnOlderVersion()
+}
+
+// TurnBeganAt orders the turns in the repository that all jobs share. A turn an older version left in
+// progress began when that version last wrote it: after every turn it finished, before any of this version.
+func (job JobData) TurnBeganAt() time.Time {
+	if job.TurnCutShortOnAnOlderVersion() {
+		return job.UpdatedAt
+	}
+	return job.LastTurnAt
+}
+
+type JobPullRequest struct {
+	Number int    `json:"number"`
+	URL    string `json:"url,omitempty"`
+}
+
+// WithPullRequest adds the PR named by a pull_request_id value, unless the list has it already.
+// The values "none" and "" mean that no PR is known, and add nothing.
+func WithPullRequest(pullRequests []JobPullRequest, pullRequestID, url string) []JobPullRequest {
+	number, err := strconv.Atoi(pullRequestID)
+	if err != nil || number <= 0 {
+		return pullRequests
+	}
+	if slices.ContainsFunc(pullRequests, func(known JobPullRequest) bool { return known.Number == number }) {
+		return pullRequests
+	}
+	return append(slices.Clone(pullRequests), JobPullRequest{Number: number, URL: gitHubURLOfPullRequest(url, number)})
+}
+
+var gitHubPullRequestURL = regexp.MustCompile(`^https://github\.com/[^/\s]+/[^/\s]+/pull/([0-9]+)$`)
+
+// gitHubURLOfPullRequest gives "" for anything but the link to that PR: gh's output can hold more than the link.
+func gitHubURLOfPullRequest(url string, number int) string {
+	match := gitHubPullRequestURL.FindStringSubmatch(url)
+	if match == nil || match[1] != strconv.Itoa(number) {
+		return ""
+	}
+	return url
+}
+
+// storedPullRequests keeps a caller from changing the stored list, and is never nil, so the file
+// says "no PRs" instead of looking like a job an older version wrote.
+func storedPullRequests(pullRequests []JobPullRequest) []JobPullRequest {
+	if pullRequests == nil {
+		return []JobPullRequest{}
+	}
+	return slices.Clone(pullRequests)
+}
+
+// Older versions saved only pull_request_id, and not when the job began.
+func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
+	if job.PullRequests == nil {
+		job.PullRequests = WithPullRequest(nil, job.PullRequestID, "")
+	}
+	if job.StartedAt.IsZero() {
+		job.StartedAt = loadedAt
+	}
+}
+
+// copyOfJob keeps callers from changing the stored job. StartPayload is only ever replaced whole.
+func copyOfJob(job *JobData) JobData {
+	copied := *job
+	copied.PullRequests = slices.Clone(job.PullRequests)
+	copied.Repos = copyOfRepos(job.Repos)
+	return copied
+}
+
+func copyOfRepos(repos []JobRepo) []JobRepo {
+	copied := slices.Clone(repos)
+	for i := range copied {
+		copied[i].PullRequests = slices.Clone(copied[i].PullRequests)
+	}
+	return copied
+}
+
+// An older version reads only the job's own branch and folder. With the branch name and the job folder there,
+// it ends the job with an error at its next turn: an empty branch name would crash it, and the folder of one
+// repo would let it go on in that repo alone.
+func checkJobFolderJob(job JobData) error {
+	if len(job.Repos) == 0 {
+		return nil
+	}
+	if job.BranchName == "" {
+		return fmt.Errorf("job %s has repos but no branch name", job.JobID)
+	}
+	for _, repo := range job.Repos {
+		inside, err := filepath.Rel(job.WorktreePath, repo.WorktreePath)
+		if job.WorktreePath == "" || err != nil || inside == "." || !filepath.IsLocal(inside) {
+			return fmt.Errorf("job %s has repos, so its folder must be the job folder that holds them, not %q",
+				job.JobID, job.WorktreePath)
+		}
+	}
+	return nil
 }
 
 // QueuedMessage represents a message that has been queued for processing but not yet started
@@ -89,6 +243,14 @@ type PersistedState struct {
 	// ProcessedMessageID → when its turn finished. Redeliveries of these are acked, not rerun.
 	DoneMessages map[string]time.Time      `json:"done_messages,omitempty"`
 	Outbox       map[string]*OutboxMessage `json:"outbox,omitempty"`
+	// ProcessedMessageID → a start that waits for its job folder. Written only while one waits.
+	WaitingStarts map[string]WaitingStart `json:"waiting_starts,omitempty"`
+}
+
+// WaitingStart is a start that waits for its job folder: since when, and whether its thread was told.
+type WaitingStart struct {
+	Since time.Time `json:"since"`
+	Told  bool      `json:"told,omitempty"`
 }
 
 // LoadedState represents the result of loading persisted state from disk
@@ -99,6 +261,7 @@ type LoadedState struct {
 	SeenMessages   map[string]time.Time
 	DoneMessages   map[string]time.Time
 	Outbox         map[string]*OutboxMessage
+	WaitingStarts  map[string]WaitingStart
 	Loaded         bool // Indicates whether state was successfully loaded from disk
 }
 
@@ -109,6 +272,7 @@ type AppState struct {
 	queuedMessages map[string]*QueuedMessage
 	doneMessages   map[string]time.Time
 	outbox         map[string]*OutboxMessage
+	waitingStarts  map[string]WaitingStart
 	statePath      string
 	repoContext    *RepositoryContext
 	mutex          sync.RWMutex
@@ -122,6 +286,7 @@ func NewAppState(agentID string, statePath string) *AppState {
 		queuedMessages: make(map[string]*QueuedMessage),
 		doneMessages:   make(map[string]time.Time),
 		outbox:         make(map[string]*OutboxMessage),
+		waitingStarts:  make(map[string]WaitingStart),
 		statePath:      statePath,
 		repoContext:    &RepositoryContext{}, // Initialize with empty context
 	}
@@ -157,8 +322,13 @@ func (a *AppState) GetAgentID() string {
 
 // UpdateJobData updates or creates job data for a given JobID
 func (a *AppState) UpdateJobData(jobID string, data JobData) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
+	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -169,18 +339,17 @@ func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	return nil
 }
 
-// SetJobPullRequestID updates only the PR ID of an existing job under the lock.
-// Callers holding an older JobData snapshot must use this instead of UpdateJobData,
-// otherwise they overwrite fields (e.g. Status) written since the snapshot was taken.
-// Returns false if the job no longer exists.
-func (a *AppState) SetJobPullRequestID(jobID string, prID string) (bool, error) {
+// ChangeJob changes an existing job under the lock, for callers whose copy of the job may be older
+// than what is stored. Returns false if the job no longer exists.
+func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, error) {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	data, exists := a.jobs[jobID]
 	if !exists {
 		return false, nil
 	}
-	data.PullRequestID = prID
+	change(data)
+	data.PullRequests = storedPullRequests(data.PullRequests)
 
 	if err := a.persistStateLocked(); err != nil {
 		return true, fmt.Errorf("failed to persist state: %w", err)
@@ -217,9 +386,7 @@ func (a *AppState) GetJobData(jobID string) (*JobData, bool) {
 	if !exists {
 		return nil, false
 	}
-	// Return a copy to avoid race conditions. Every field is a value except StartPayload,
-	// which is only ever replaced whole, so copying the struct is enough.
-	jobCopy := *data
+	jobCopy := copyOfJob(data)
 	return &jobCopy, true
 }
 
@@ -243,7 +410,7 @@ func (a *AppState) GetAllJobs() map[string]JobData {
 	defer a.mutex.RUnlock()
 	result := make(map[string]JobData)
 	for jobID, data := range a.jobs {
-		result[jobID] = *data
+		result[jobID] = copyOfJob(data)
 	}
 	return result
 }
@@ -338,12 +505,17 @@ func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error 
 // be sent, and the message as done. Written apart, a crash between them gives a second reply:
 // a job still in progress is run again, and a message not yet done is delivered again.
 func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time) error {
+	if err := checkJobFolderJob(data); err != nil {
+		return err
+	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[data.JobID]
 	done, wasDone := a.doneMessages[data.ProcessedMessageID]
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
+	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
 		a.outbox[reply.ID] = reply
@@ -380,6 +552,8 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	defer a.mutex.Unlock()
 	for jobID, jobData := range jobs {
 		copied := *jobData
+		copied.PullRequests = storedPullRequests(jobData.PullRequests)
+		copied.Repos = copyOfRepos(jobData.Repos)
 		a.jobs[jobID] = &copied
 	}
 	for msgID, queuedMsg := range queued {
@@ -429,6 +603,63 @@ func (a *AppState) CleanupDoneMessages(cutoff time.Time) error {
 	}
 
 	return nil
+}
+
+// GetWaitingStart gives the saved wait of a start, if it waits.
+func (a *AppState) GetWaitingStart(processedMessageID string) (WaitingStart, bool) {
+	a.mutex.RLock()
+	defer a.mutex.RUnlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	return start, waits
+}
+
+// TellWaitingStart saves that a start waits since since, unless it waits already, and that its thread is
+// told. It says whether the thread was told before, and writes only when that changes. Waits that began before
+// forgetBefore are forgotten.
+func (a *AppState) TellWaitingStart(processedMessageID string, since, forgetBefore time.Time) (toldBefore bool, err error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	if waits && start.Told {
+		return true, nil
+	}
+	if !waits {
+		start.Since = since
+	}
+	for id, other := range a.waitingStarts {
+		if other.Since.Before(forgetBefore) {
+			delete(a.waitingStarts, id)
+		}
+	}
+	start.Told = true
+	a.waitingStarts[processedMessageID] = start
+	if err := a.persistStateLocked(); err != nil {
+		return false, fmt.Errorf("failed to persist state: %w", err)
+	}
+	return false, nil
+}
+
+// ForgetWaitingStart forgets the wait of a start that runs or gave up.
+func (a *AppState) ForgetWaitingStart(processedMessageID string) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	if _, waits := a.waitingStarts[processedMessageID]; !waits {
+		return nil
+	}
+	delete(a.waitingStarts, processedMessageID)
+	if err := a.persistStateLocked(); err != nil {
+		return fmt.Errorf("failed to persist state: %w", err)
+	}
+	return nil
+}
+
+// RestoreWaitingStarts puts back the waits a state file held. The Restore that follows writes them.
+func (a *AppState) RestoreWaitingStarts(starts map[string]WaitingStart) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	for id, start := range starts {
+		a.waitingStarts[id] = start
+	}
 }
 
 func (a *AppState) AddOutboxMessage(msg OutboxMessage) error {
@@ -484,6 +715,7 @@ func (a *AppState) persistStateLocked() error {
 		QueuedMessages: a.queuedMessages,
 		DoneMessages:   a.doneMessages,
 		Outbox:         a.outbox,
+		WaitingStarts:  a.waitingStarts,
 	}
 
 	// Marshal to JSON with pretty printing
@@ -616,6 +848,10 @@ func LoadState(statePath string) (*LoadedState, error) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		return nil, fmt.Errorf("failed to unmarshal state: %w", err)
 	}
+	loadedAt := time.Now()
+	for _, job := range state.Jobs {
+		job.addWhatOlderVersionsDidNotSave(loadedAt)
+	}
 
 	return &LoadedState{
 		AgentID:        state.AgentID,
@@ -624,6 +860,7 @@ func LoadState(statePath string) (*LoadedState, error) {
 		SeenMessages:   state.SeenMessages,
 		DoneMessages:   state.DoneMessages,
 		Outbox:         state.Outbox,
+		WaitingStarts:  state.WaitingStarts,
 		Loaded:         true,
 	}, nil
 }

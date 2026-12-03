@@ -388,13 +388,13 @@ func TestRecoverJobs_NonResumableJobsDoNotBlockStartup(t *testing.T) {
 	sender := NewMessageSender(NewConnectionState(), apiClient)
 	sender.SetOutbox(appState)
 	agent := &stoppableAgent{started: make(chan struct{})}
-	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, agent, appState), appState, envManager, sender, apiClient)
+	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, appState), appState, envManager, sender, apiClient)
 	wp := workerpool.New(1)
 	defer wp.StopWait()
 
 	recovered := make(chan struct{})
 	go func() {
-		RecoverJobs(appState, usecases.NewGitUseCase(nil, agent, appState), NewJobDispatcher(handler, wp, appState), handler)
+		RecoverJobs(appState, usecases.NewGitUseCase(nil, appState), NewJobDispatcher(handler, wp, appState), handler)
 		close(recovered)
 	}()
 	select {

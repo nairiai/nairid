@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sort"
@@ -11,6 +12,28 @@ import (
 	"nairid/models"
 	"nairid/usecases"
 )
+
+// startSavingTime is the one time a start has for saving the work of jobs too old to recover. Recovery runs
+// before nairid answers any message. A healthy save takes about a second; a push to a remote that does not
+// answer would hold the start for PushTimeout, so it is stopped when the time is up. Asking the remote for its
+// default branch keeps its own 10 seconds, at most twice per save, so a start waits for these saves at most
+// about 85 seconds. A var so tests can shorten it.
+var startSavingTime = time.Minute
+
+// saveWorkOfDroppedJob saves the work of a job too old to recover before it is dropped, while the start's
+// saving time lasts. After it, or when the save fails, the work stays on the agent: its commits on its
+// branch and its files set aside. Nobody can mention the agent for a dropped job, so no thread is told.
+func (mh *MessageHandler) saveWorkOfDroppedJob(saving context.Context, job models.JobData) {
+	if !mh.jobsWorkBeforeItEnds(job) {
+		return
+	}
+	if saving.Err() != nil {
+		log.Warn("⏱️ The start's time for saving work is up; the work of job %s stays on the agent, not on GitHub", job.JobID)
+	} else if !mh.saveWork(saving, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false) {
+		return
+	}
+	mh.keepBeforeJobEnds(job)
+}
 
 // RecoverJobs recovers both in-progress jobs and queued messages after agent restart
 // Phase 1: Recovers jobs that were in_progress when the agent restarted
@@ -24,6 +47,10 @@ func RecoverJobs(
 ) {
 	log.Info("🔄 Starting job and message recovery process")
 
+	if messageHandler != nil {
+		messageHandler.beforeSender.Store(true)
+		defer messageHandler.beforeSender.Store(false)
+	}
 	allJobs := appState.GetAllJobs()
 	allQueuedMessages := appState.GetAllQueuedMessages()
 
@@ -37,6 +64,8 @@ func RecoverJobs(
 	recoveredQueuedCount := 0
 	removedQueuedCount := 0
 	now := time.Now()
+	saving, savingDone := context.WithDeadline(context.Background(), now.Add(startSavingTime))
+	defer savingDone()
 
 	// Phase 1: Recover in-progress jobs
 
@@ -53,8 +82,16 @@ func RecoverJobs(
 		jobAge := now.Sub(jobData.UpdatedAt)
 		if jobAge > 24*time.Hour {
 			log.Info("🗑️ Removing stale job %s (age: %v)", jobID, jobAge)
-			// Clean up worktree if present for stale jobs
-			if jobData.WorktreePath != "" {
+			// Clean up worktree if present for stale jobs. A job folder stays until all its work is on GitHub.
+			if usesJobFolder(&jobData) {
+				log.Info("📁 The folder of stale job %s stays until all its work is on GitHub", jobID)
+				if repoContext.IsRepoMode {
+					messageHandler.saveJobFolderBeforeItEnds(saving, jobData, messageHandler.postLater)
+				}
+			} else if messageHandler != nil {
+				messageHandler.saveWorkOfDroppedJob(saving, jobData)
+			}
+			if !usesJobFolder(&jobData) && jobData.WorktreePath != "" {
 				if err := gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {
 					log.Warn("⚠️ Failed to cleanup worktree for stale job %s: %v", jobID, err)
 				}
@@ -68,8 +105,11 @@ func RecoverJobs(
 			continue
 		}
 
-		// Validate branch/worktree exists (only in repo mode)
-		if repoContext.IsRepoMode {
+		// Validate branch/worktree exists (only in repo mode). A job folder is checked by its turn, which ends
+		// the job when it cannot go on.
+		if usesJobFolder(&jobData) {
+			log.Info("📁 Job %s has a job folder, its turn checks it", jobID)
+		} else if repoContext.IsRepoMode {
 			// For worktree-based jobs, validate worktree exists
 			if jobData.WorktreePath != "" {
 				if !gitUseCase.WorktreeExists(jobData.WorktreePath) {
@@ -316,6 +356,7 @@ func RestoreAppState(statePath string) (*models.AppState, string, error) {
 			done[msgID] = time.Now()
 		}
 	}
+	appState.RestoreWaitingStarts(loadedState.WaitingStarts)
 	// One write for everything: a crash mid-restore must not leave a file missing any part.
 	if err := appState.Restore(loadedState.Jobs, loadedState.QueuedMessages, done, loadedState.Outbox); err != nil {
 		log.Warn("⚠️ Failed to persist restored state: %v", err)

@@ -32,8 +32,8 @@ func TestCodexService_ASessionTimeoutIsNotTheLastProgressNote(t *testing.T) {
 	}
 	service := NewCodexService(mock, t.TempDir(), "gpt-5.5")
 
-	_, startErr := service.StartNewConversationWithProgress(context.Background(), "ship it", "", "", "", 2*time.Hour, nil)
-	_, continueErr := service.ContinueConversationWithProgress(context.Background(), "thread_1", "go on", "", "", "", 3*time.Hour, nil)
+	_, startErr := service.StartNewConversationWithProgress(context.Background(), "ship it", "", "", "", 2*time.Hour, "", nil)
+	_, continueErr := service.ContinueConversationWithProgress(context.Background(), "thread_1", "go on", "", "", "", 3*time.Hour, "", nil)
 
 	for _, err := range []error{startErr, continueErr} {
 		timeoutErr, ok := core.IsSessionTimeout(err)

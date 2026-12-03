@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,20 +16,20 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 )
 
 const inactiveForTooLong = 26 * time.Hour
 
-// The two rules that complete a job.
+// The rules that complete a job. A merged or closed PR is not one of them.
 var completionRules = []struct {
 	name       string
 	fixture    func(t *testing.T) *idleFixture
 	age        time.Duration
 	wantReason string
 }{
-	{"merged PR", func(t *testing.T) *idleFixture { return newRepoIdleFixture(t, 1) }, 0, "merged"},
 	{"inactive for 25 hours", func(t *testing.T) *idleFixture { return newIdleFixture(t, 1, nil) }, inactiveForTooLong, "inactive"},
 }
 
@@ -63,13 +64,13 @@ func (a *scriptedAgent) run() (*services.CLIAgentResult, error) {
 }
 
 func (a *scriptedAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.run()
 }
 
 func (a *scriptedAgent) ContinueConversationWithProgress(
-	_ context.Context, _, _, _, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, _, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.run()
 }
@@ -94,8 +95,8 @@ type idleFixture struct {
 	dispatcher *JobDispatcher
 	// Replies pull in worktree mode, so the job's branch must exist on the remote.
 	publishBranch func(job *models.JobData)
-	// A reply on a job whose pushed branch is gone from the remote abandons the job.
-	deleteRemoteBranch func(job *models.JobData)
+	// ghCalls lists every gh call of a repo fixture.
+	ghCalls func() string
 }
 
 func newIdleFixture(t *testing.T, workers int, gitClient *clients.GitClient) *idleFixture {
@@ -115,7 +116,8 @@ func newIdleFixture(t *testing.T, workers int, gitClient *clients.GitClient) *id
 	}
 }
 
-// newRepoIdleFixture is a worktree-mode agent with a local remote, where gh reports every PR merged.
+// newRepoIdleFixture is a worktree-mode agent with a local remote, where gh reports every PR merged
+// and writes down every call.
 func newRepoIdleFixture(t *testing.T, workers int) *idleFixture {
 	t.Helper()
 	git := gitWithoutUserConfig(t)
@@ -131,16 +133,16 @@ func newRepoIdleFixture(t *testing.T, workers int) *idleFixture {
 	git(repo, "push", "-q", "-u", "origin", "main")
 
 	ghDir := t.TempDir()
+	calls := filepath.Join(ghDir, "calls")
 	gh := `#!/bin/sh
+echo "$*" >> '` + calls + `'
 case "$*" in
 *mergedBy*) echo '{"mergedBy":{"login":"octocat","name":"Octo Cat"}}' ;;
 *"--json state"*) echo MERGED ;;
-"pr list"*) echo '[]' ;;
+"pr list"*) echo '[{"number":41,"state":"MERGED","isCrossRepository":false}]' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(ghDir, "gh"), []byte(gh), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(ghDir, "gh"), gh)
 	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AGENT_EXEC_USER", "")
@@ -153,9 +155,9 @@ esac
 	f.publishBranch = func(job *models.JobData) {
 		git(job.WorktreePath, "push", "-q", "-u", "origin", job.BranchName)
 	}
-	// On the remote itself, as a merge does: the worktree keeps its upstream tracking.
-	f.deleteRemoteBranch = func(job *models.JobData) {
-		git(remote, "branch", "-q", "-D", job.BranchName)
+	f.ghCalls = func() string {
+		logged, _ := os.ReadFile(calls)
+		return string(logged)
 	}
 	return f
 }
@@ -190,6 +192,12 @@ func (f *idleFixture) finishJobAged(t *testing.T, age time.Duration) {
 	f.finishFirstTurn(t)
 	job, _ := f.handler.appState.GetJobData("j1")
 	f.publishBranch(job)
+	f.ageJob(t, age)
+}
+
+func (f *idleFixture) ageJob(t *testing.T, age time.Duration) {
+	t.Helper()
+	job, _ := f.handler.appState.GetJobData("j1")
 	aged := *job
 	aged.UpdatedAt = time.Now().Add(-age)
 	if err := f.handler.appState.UpdateJobData("j1", aged); err != nil {
@@ -250,13 +258,14 @@ func replyIDs(box *outbox) []string {
 	return ids
 }
 
-func TestIdleCheck_WaitsForARunningTurnOnAMergedPR(t *testing.T) {
+func TestIdleCheck_WaitsForARunningTurn(t *testing.T) {
 	f := newRepoIdleFixture(t, 2)
 	f.dispatcher.Dispatch(startMessage("0"))
 	f.agent.awaitTurn(t)
 	if err := f.handler.PersistQueuedMessage(replyMessage("1")); err != nil {
 		t.Fatalf("persist follow-up: %v", err)
 	}
+	f.ageJob(t, inactiveForTooLong)
 
 	f.runIdleCheck()
 
@@ -275,10 +284,11 @@ func TestIdleCheck_WaitsForARunningTurnOnAMergedPR(t *testing.T) {
 	f.agent.release <- nil
 	eventually(t, "the reply", func() bool { return answered(f.box, "cmsg_0") && !f.handler.turns.IsRunning("j1") })
 	f.expectNotCompleted(t)
+	f.ageJob(t, inactiveForTooLong)
 
 	f.runIdleCheck()
 
-	f.expectCompleted(t, "merged")
+	f.expectCompleted(t, "inactive")
 	if got := queuedFor(f, "j1"); got != 0 {
 		t.Errorf("queued follow-ups = %d, a completed job must leave none", got)
 	}
@@ -410,29 +420,55 @@ func TestDispatch_LeavesAMessageForTheNextPollWhileItsJobIsBeingCompleted(t *tes
 	eventually(t, "the claim once the message finished", func() bool { return f.dispatcher.ClaimCompletion("j1") })
 }
 
-// A reply on a job whose branch is gone removes the job, and its processor leaves. A message left
-// holding its claim would keep any later job with this id from completing.
-func TestProcessorLeavingAnAbandonedJob_ReleasesWhatItLeftBehind(t *testing.T) {
-	f := newRepoIdleFixture(t, 1)
+// A processor whose job is gone leaves. A message left holding its claim would keep any later job with
+// this id from completing.
+func TestProcessorLeavingARemovedJob_ReleasesWhatItLeftBehind(t *testing.T) {
+	f := newIdleFixture(t, 1, nil)
 	f.finishFirstTurn(t)
-	job, _ := f.handler.appState.GetJobData("j1")
-	f.publishBranch(job)
-	f.deleteRemoteBranch(job)
 
 	worker := make(chan struct{})
 	f.pool.Submit(func() { <-worker })
 	f.dispatcher.Dispatch(replyMessage("1"))
 	f.dispatcher.Dispatch(replyMessage("2"))
+	if err := f.handler.appState.RemoveJob("j1"); err != nil {
+		t.Fatal(err)
+	}
 	close(worker)
 
 	eventually(t, "the left-behind message to return to the poller", func() bool {
 		return !f.hasChannel("j1") && !f.dispatcher.IsMessageInFlight("cmsg_2")
 	})
-	if _, exists := f.handler.appState.GetJobData("j1"); exists {
-		t.Fatal("the reply must have abandoned the job")
-	}
 	if !f.dispatcher.ClaimCompletion("j1") {
 		t.Error("the left-behind message must not hold up a completion")
+	}
+}
+
+// The minute check asks GitHub nothing, so a merged or closed PR no longer ends a job.
+func TestIdleCheck_AsksGitHubNothingAndAMergedPRKeepsTheJob(t *testing.T) {
+	for _, pullRequestID := range []string{"41", "", "none"} {
+		t.Run("pull_request_id "+cmp.Or(pullRequestID, "empty"), func(t *testing.T) {
+			f := newRepoIdleFixture(t, 1)
+			f.finishFirstTurn(t)
+			job, _ := f.handler.appState.GetJobData("j1")
+			f.publishBranch(job)
+			known := *job
+			known.Mode, known.PullRequestID = models.AgentModeExecute, pullRequestID
+			known.PullRequests = []models.JobPullRequest{{Number: 41, URL: "https://github.com/o/r/pull/41"}}
+			if err := f.handler.appState.UpdateJobData("j1", known); err != nil {
+				t.Fatal(err)
+			}
+			before := f.ghCalls()
+
+			for range 3 {
+				f.runIdleCheck()
+			}
+
+			if calls := strings.TrimPrefix(f.ghCalls(), before); calls != "" {
+				t.Errorf("the minute check called gh:\n%s", calls)
+			}
+			time.Sleep(100 * time.Millisecond)
+			f.expectNotCompleted(t)
+		})
 	}
 }
 

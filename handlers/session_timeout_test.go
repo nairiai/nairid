@@ -216,26 +216,31 @@ func handlerWithOutbox(t *testing.T, agent services.CLIAgent, gitClient *clients
 	}
 	apiClient := clients.NewAgentsApiClient("test-key", backend.URL, "agent")
 	sender := NewMessageSender(NewConnectionState(), apiClient)
-	box := &outbox{}
+	box := &outbox{queue: sender.messageQueue}
 	go func() {
 		for outgoing := range sender.messageQueue {
+			if flushed, ok := outgoing.Data.(outboxFlush); ok {
+				close(flushed)
+				continue
+			}
 			if msg, ok := outgoing.Data.(models.BaseMessage); ok {
 				box.mu.Lock()
 				box.messages = append(box.messages, msg)
+				box.arrived = append(box.arrived, time.Now())
 				box.mu.Unlock()
 			}
 		}
 	}()
 	t.Cleanup(sender.Close)
-	gitUseCase := usecases.NewGitUseCase(gitClient, agent, appState)
+	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	return NewMessageHandler(agent, gitUseCase, appState, envManager, sender, apiClient), box
 }
 
-// systemMessagesAfter waits for the turn's report and gives a second post the time to show up.
+// systemMessagesAfter waits for the turn's report and for every post queued before the call.
 func systemMessagesAfter(t *testing.T, box *outbox, processedMessageID string) []string {
 	t.Helper()
 	waitFor(t, box, models.MessageTypeSystemMessage)
-	time.Sleep(200 * time.Millisecond)
+	box.flush()
 	var texts []string
 	for _, msg := range box.ofType(models.MessageTypeSystemMessage) {
 		if payload, ok := msg.Payload.(models.SystemMessagePayload); ok && payload.ProcessedMessageID == processedMessageID {

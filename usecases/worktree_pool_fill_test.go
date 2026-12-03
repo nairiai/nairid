@@ -222,7 +222,7 @@ func TestJobsArrivingDuringFill(t *testing.T) {
 		RepoPath:   mainRepo,
 		IsRepoMode: true,
 	})
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", tempHome)
 	worktreeBase, err := gitUseCase.GetWorktreeBasePath()
@@ -344,7 +344,7 @@ func TestFallbackAndCleanupDuringPoolFill_NoLockErrors(t *testing.T) {
 		RepoPath:   mainRepo,
 		IsRepoMode: true,
 	})
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", tempHome)
 	worktreeBase, err := gitUseCase.GetWorktreeBasePath()
@@ -371,7 +371,7 @@ func TestFallbackAndCleanupDuringPoolFill_NoLockErrors(t *testing.T) {
 	// Give the fill a moment to reach the gate, holding branchMu, before the fallback
 	// and cleanup try to take it too.
 	deadline := time.Now().Add(5 * time.Second)
-	for spy.count(t, "branch nairid/pool-ready") == 0 {
+	for spy.count(t, "branch --no-track nairid/pool-ready") == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("Fill never reached the gated branch-create call")
 		}

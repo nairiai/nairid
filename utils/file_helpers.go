@@ -57,6 +57,14 @@ var (
 	}
 )
 
+// SetAgentHomesDirForTest stands dir in for /home, for tests in other packages, and returns a function that
+// puts /home back.
+func SetAgentHomesDirForTest(dir string) (restore func()) {
+	original := agentHomesDir
+	agentHomesDir = dir
+	return func() { agentHomesDir = original }
+}
+
 // replaceFileAsTargetUser writes content to a temp file next to filePath and renames it over, so
 // an agent CLI never reads its config half written. An existing file keeps its mode. The user comes
 // from the path before links resolve, so a link in the agent's home can't reach past its rights.
@@ -82,6 +90,11 @@ func replaceFileAsTargetUser(filePath string, content []byte, perm os.FileMode) 
 		return fmt.Errorf("failed to replace file as user %s: %w (stderr: %s)", execUser, err, stderr.String())
 	}
 	return nil
+}
+
+// ReplaceRepoFile is replaceFileAsTargetUser for a file in the repo or a job folder.
+func ReplaceRepoFile(filePath string, content []byte, perm os.FileMode) error {
+	return replaceFileAsTargetUser(filePath, content, perm)
 }
 
 // replaceFileScript is replaceFile for sudo: $1 is the path, $2 the octal mode, stdin the content.

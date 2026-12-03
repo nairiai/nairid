@@ -14,6 +14,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core/log"
+	"nairid/utils"
 )
 
 // ErrPoolEmpty is returned when the pool has no available worktrees.
@@ -57,6 +58,8 @@ type WorktreePool struct {
 	initialFillOnce      sync.Once
 	staleRefreshInterval time.Duration // overridable in tests; see defaultStaleRefreshInterval
 	lastStaleRefresh     time.Time     // guarded by mutex; see refreshDue
+	diskUsedPercent      func(path string) (int, error)
+	diskHeldBackFill     bool // guarded by mutex; the last disk check held the fill back
 }
 
 // NewWorktreePool creates a new worktree pool.
@@ -74,6 +77,7 @@ func NewWorktreePool(gitClient *clients.GitClient, basePath string, targetSize i
 		initialFillDone:      make(chan struct{}),
 		staleRefreshInterval: defaultStaleRefreshInterval,
 		lastStaleRefresh:     time.Now(),
+		diskUsedPercent:      utils.DiskUsedPercent,
 	}
 }
 
@@ -156,7 +160,12 @@ func (p *WorktreePool) isStopping() bool {
 func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 	p.mutex.Lock()
 	if len(p.ready) == 0 {
+		diskHeldBackFill := p.diskHeldBackFill
 		p.mutex.Unlock()
+		// Nothing else signals an empty pool, so without this it would stay empty after the disk has room again.
+		if diskHeldBackFill {
+			p.signalReplenish()
+		}
 		return "", ErrPoolEmpty
 	}
 
@@ -170,10 +179,7 @@ func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 
 	// Signal replenisher to top the pool back up (non-blocking); staleness itself is
 	// handled separately, on staleRefreshInterval, not by this signal.
-	select {
-	case p.replenishChan <- struct{}{}:
-	default:
-	}
+	p.signalReplenish()
 
 	// Validate the worktree is still registered with git before attempting to move.
 	// After container restarts, the pool directory may persist on the volume but the
@@ -207,6 +213,14 @@ func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 
 	log.Info("✅ Pool worktree ready: %s (branch: %s)", newPath, branchName)
 	return newPath, nil
+}
+
+// signalReplenish wakes the replenisher without blocking; signals sent while one is pending merge into it.
+func (p *WorktreePool) signalReplenish() {
+	select {
+	case p.replenishChan <- struct{}{}:
+	default:
+	}
 }
 
 // GetPoolSize returns the current number of ready worktrees (thread-safe).
@@ -265,7 +279,7 @@ func (p *WorktreePool) replenisherLoop(ctx context.Context) {
 // The main repo reset, fetch and default branch lookup run once per cycle; every
 // missing worktree is then created from the same origin/<default-branch> ref.
 func (p *WorktreePool) fillToTarget(ctx context.Context) {
-	if p.GetPoolSize() >= p.targetSize || p.fillInterrupted(ctx) {
+	if p.GetPoolSize() >= p.targetSize || p.fillInterrupted(ctx) || p.diskAlmostFull() {
 		return
 	}
 
@@ -288,12 +302,31 @@ func (p *WorktreePool) fillToTarget(ctx context.Context) {
 			p.refreshStaleWorktrees(true)
 		}
 
+		if p.diskAlmostFull() {
+			return
+		}
 		if err := p.createPooledWorktree(defaultBranch); err != nil {
 			log.Error("❌ Worktree pool: failed to replenish: %v", err)
 			return // back off on errors
 		}
 		p.markInitialFillDone()
 	}
+}
+
+// diskAlmostFull holds back spare folders, never a job: with the pool empty a job makes its own folder.
+// A disk that cannot be read holds nothing back.
+func (p *WorktreePool) diskAlmostFull() bool {
+	usedPercent, err := p.diskUsedPercent(p.basePath)
+	almostFull := err == nil && usedPercent >= utils.DiskAlmostFullPercent
+	p.mutex.Lock()
+	p.diskHeldBackFill = almostFull
+	p.mutex.Unlock()
+	if err != nil {
+		log.Warn("⚠️ Worktree pool: filling as usual, the disk check failed: %v", err)
+	} else if almostFull {
+		log.Warn("⚠️ Worktree pool: the disk is %d%% full, so no spare folder is made", usedPercent)
+	}
+	return almostFull
 }
 
 // fillInterrupted reports whether the fill should stop due to cancellation or shutdown.
@@ -354,7 +387,7 @@ func (p *WorktreePool) createPooledWorktree(defaultBranch string) error {
 	}
 
 	// Create the branch from origin/<default-branch> (what git worktree add -b does first) under
-	// branchMu, since it writes .git/config like Acquire's renames. The slow checkout runs unlocked.
+	// branchMu, like every branch write. The slow checkout runs unlocked.
 	baseRef := fmt.Sprintf("origin/%s", defaultBranch)
 	p.branchMu.Lock()
 	err = p.gitClient.CreateBranch(branchName, baseRef)
@@ -484,6 +517,19 @@ func (p *WorktreePool) deleteBranch(branchName string) {
 	}
 }
 
+// unlinkPoolBranch clears the link that pool branches made before --no-track carry. No job has used
+// a pool branch, so any link is cleared, without asking origin which branch is the default.
+func (p *WorktreePool) unlinkPoolBranch(wtPath, branchName string) error {
+	upstream, err := p.gitClient.UpstreamOfBranchInWorktree(wtPath, branchName)
+	if err != nil || upstream == "" {
+		return err
+	}
+	p.branchMu.Lock()
+	defer p.branchMu.Unlock()
+	_, err = p.gitClient.UnsetUpstreamIfInWorktree(wtPath, branchName, upstream)
+	return err
+}
+
 // getCurrentOriginCommit returns the default branch and the commit hash of origin/<default-branch>.
 func (p *WorktreePool) getCurrentOriginCommit() (string, string, error) {
 	// Get default branch
@@ -526,6 +572,7 @@ func (p *WorktreePool) resetMainRepoToDefaultBranch() (string, error) {
 		return "", fmt.Errorf("failed to fetch from origin: %w", err)
 	}
 
+	p.gitClient.KeepCommitsNotOnOrigin(defaultBranch)
 	originRef := fmt.Sprintf("origin/%s", defaultBranch)
 	if err := p.gitClient.ResetHardToRef(originRef); err != nil {
 		return "", fmt.Errorf("failed to reset to %s: %w", originRef, err)
@@ -730,6 +777,11 @@ func (p *WorktreePool) ReclaimOrphanedPoolWorktrees() error {
 			} else {
 				removedCount++
 			}
+			continue
+		}
+
+		if err := p.unlinkPoolBranch(wtPath, branchName); err != nil {
+			log.Warn("⚠️ Failed to unlink reclaimed worktree %s: %v", wtPath, err)
 			continue
 		}
 
