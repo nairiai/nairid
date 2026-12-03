@@ -325,7 +325,7 @@ func TestAWaitingStartIsToldOnceAndKeepsItsHourAcrossARestart(t *testing.T) {
 
 	anHourAgo(t, restored, "cmsg_1")
 	f.handler.HandleMessage(start)
-	if texts, _ := f.sent(t); len(texts) != 2 || texts[1] != diskFullGaveUpText {
+	if texts, _ := f.sent(t); len(texts) != 2 || texts[1] != diskFullGaveUpNotice() {
 		t.Errorf("after the hour the thread got %q", texts)
 	}
 	if _, waits := restored.GetWaitingStart("cmsg_1"); waits {

@@ -319,7 +319,7 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 		err             error
 		waits, gaveUpAs string
 	}{
-		{"the disk is almost full", usecases.ErrDiskAlmostFull, diskFullWaitsText, diskFullGaveUpText},
+		{"the disk is almost full", usecases.ErrDiskAlmostFull, diskFullWaitsText, diskFullGaveUpNotice()},
 		{"the clones are being made", usecases.ErrReposBeingCloned, reposBeingClonedText, reposNotReadyText},
 		{"a folder from a start that did not finish holds work", usecases.ErrJobFolderKept, reposBeingClonedText, reposNotReadyText},
 		{"git fails", errors.New("repo acme/web: git fetch failed in /home/agentrunner/repos/acme/web"), reposBeingClonedText, reposNotReadyText},
