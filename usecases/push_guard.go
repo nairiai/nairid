@@ -51,27 +51,36 @@ var (
 // none, and nairid logs a warning once.
 func (g *GitUseCase) InstallPushGuard() {
 	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode || !clients.IsRepoMode() {
+	if !repoContext.IsRepoMode {
 		return
 	}
-	err := g.installPushGuard(repoContext.RepoPath)
+	installPushGuardIn(g.gitClient, repoContext.RepoPath)
+}
+
+// installPushGuardIn does what InstallPushGuard does for the clone at repoPath, whose git client is git. The
+// worktrees of a clone run its hooks.
+func installPushGuardIn(git *clients.GitClient, repoPath string) {
+	if !clients.IsRepoMode() {
+		return
+	}
+	err := installPushGuard(git, repoPath)
 	if err == nil {
 		return
 	}
-	if _, warned := pushGuardWarnings.LoadOrStore(repoContext.RepoPath+"\n"+err.Error(), true); !warned {
+	if _, warned := pushGuardWarnings.LoadOrStore(repoPath+"\n"+err.Error(), true); !warned {
 		warnNoPushGuard("⚠️ No pre-push hook against pushes to the default branch: %v", err)
 	}
 }
 
-func (g *GitUseCase) installPushGuard(repoPath string) error {
-	hooksPath, isSet, err := g.gitClient.HooksPathSetting()
+func installPushGuard(git *clients.GitClient, repoPath string) error {
+	hooksPath, isSet, err := git.HooksPathSetting()
 	if err != nil {
 		return err
 	}
 	if isSet {
 		return fmt.Errorf("git's core.hooksPath is set to %q", hooksPath)
 	}
-	hooksDir, err := g.gitClient.HooksDir()
+	hooksDir, err := git.HooksDir()
 	if err != nil {
 		return err
 	}
@@ -99,7 +108,7 @@ func (g *GitUseCase) installPushGuard(repoPath string) error {
 		return fmt.Errorf("the repository has its own pre-push hook, %s", hookPath)
 	}
 
-	usesLFS, err := g.usesGitLFS(repoPath)
+	usesLFS, err := usesGitLFS(git, repoPath)
 	if err != nil {
 		return err
 	}
@@ -150,7 +159,7 @@ func readPrePushHook(repoPath, hookPath string) (content []byte, exists bool, er
 
 // usesGitLFS: a tracked .gitattributes names the LFS filter, even before git-lfs is installed here,
 // or git-lfs keeps its data in this clone's .git/lfs.
-func (g *GitUseCase) usesGitLFS(repoPath string) (bool, error) {
+func usesGitLFS(git *clients.GitClient, repoPath string) (bool, error) {
 	_, err := os.Lstat(filepath.Join(repoPath, ".git", "lfs"))
 	if err == nil {
 		return true, nil
@@ -158,7 +167,7 @@ func (g *GitUseCase) usesGitLFS(repoPath string) (bool, error) {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return false, err
 	}
-	return g.gitClient.AttributesNameGitLFS()
+	return git.AttributesNameGitLFS()
 }
 
 func isPushGuard(content []byte) bool {

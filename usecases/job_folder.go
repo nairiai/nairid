@@ -153,7 +153,16 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 		}
 		folders.clones = append(folders.clones, clone)
 	}
+	folders.installPushGuards()
 	return folders, nil
+}
+
+// installPushGuards puts nairid's pre-push hook into every clone a job folder holds a worktree of, by the
+// rules InstallPushGuard has for the home clone.
+func (f *JobFolders) installPushGuards() {
+	for _, clone := range f.clones {
+		installPushGuardIn(clone.git, clone.path)
+	}
 }
 
 // foldersNairidDeletesIn lists the folders in home that nairid's clean-ups delete in, also with links resolved.
@@ -324,6 +333,7 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 		return "", nil, fmt.Errorf("failed to check for a folder of job %s: %w", jobID, err)
 	}
 
+	f.installPushGuards()
 	made := make([]models.JobRepo, 0, len(f.clones))
 	for _, clone := range f.clones {
 		repo, err := clone.addWorktree(folder, branchName)
