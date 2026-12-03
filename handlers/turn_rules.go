@@ -26,12 +26,17 @@ const mayChangeCodeRuleStart = "These rules come from Nairi. They replace two ol
 
 const openPullRequestLine = "The open PR of this job: %s\n"
 
+const pullRequestEndedNote = "PR #%d was %s. You are on a fresh branch. The old branch was %s."
+
+const branchDeletedNote = "The branch of this job was deleted on GitHub. You are on a fresh branch. The old branch was %s."
+
 // TurnRulesInput is what the rules of one turn depend on.
 type TurnRulesInput struct {
 	Mode          models.AgentMode
 	HasRepository bool
 	MessageLink   string // "" for a job with no thread, such as one from the public API or the dashboard
 	OpenPRURL     string
+	FreshBranch   string // the note of a turn that starts on a fresh branch
 }
 
 // TurnRules is the fixed text the tool gets with every turn.
@@ -45,6 +50,9 @@ func TurnRules(in TurnRulesInput) string {
 	rules := fmt.Sprintf(mayChangeCodeRuleStart, pullRequestFooterLine(in.MessageLink))
 	if in.OpenPRURL != "" {
 		rules += fmt.Sprintf(openPullRequestLine, in.OpenPRURL)
+	}
+	if in.FreshBranch != "" {
+		rules += in.FreshBranch + "\n"
 	}
 	return rules + endOfNairisRules
 }

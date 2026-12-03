@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -635,6 +636,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Assert that BranchName is never empty (only in repo mode)
 	keepFolder := false
+	branchDeleted := false
 	if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
@@ -657,34 +659,20 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		} else if jobData.WorktreePath != "" {
 			// Worktree mode: prepare the existing worktree for continuing the job
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
-			if err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName); err != nil {
-				// Check if error is due to remote branch being deleted
-				if strings.Contains(err.Error(), "remote branch deleted") {
-					log.Warn("⚠️ Remote branch deleted for job %s in worktree - abandoning job", payload.JobID)
-
-					// Cleanup worktree and abandon job
-					cleanupErr := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName)
-					abandonErr := mh.appState.RemoveJob(payload.JobID)
-
-					var systemMessage string
-					if cleanupErr != nil || abandonErr != nil {
-						systemMessage = fmt.Sprintf("Job failed: Remote branch '%s' was deleted (likely merged), but cleanup failed. Please check repository state.", jobData.BranchName)
-					} else {
-						systemMessage = fmt.Sprintf("Job abandoned: Remote branch '%s' was deleted (likely merged). Please start a new conversation.", jobData.BranchName)
-					}
-
-					systemErr := mh.sendSystemMessage(systemMessage, payload.ProcessedMessageID, payload.JobID)
-					if systemErr != nil {
-						log.Error("❌ Failed to send system message for abandoned job: %v", systemErr)
-					}
-
-					return fmt.Errorf("job abandoned: remote branch deleted")
-				}
-
+			err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName)
+			if errors.Is(err, clients.ErrPullConflict) {
+				keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+				err = nil
+			}
+			if remoteBranchDeleted(err) {
+				log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
+				branchDeleted = true
+			} else if err != nil {
 				log.Error("❌ Failed to prepare worktree for job: %v", err)
 				return fmt.Errorf("failed to prepare worktree for job: %w", err)
+			} else {
+				log.Info("✅ Successfully prepared worktree for job: %s", jobData.WorktreePath)
 			}
-			log.Info("✅ Successfully prepared worktree for job: %s", jobData.WorktreePath)
 		} else {
 			// Regular branch mode: switch to the job's branch before continuing
 			if err := mh.gitUseCase.SwitchToJobBranch(jobData.BranchName); err != nil {
@@ -698,42 +686,24 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// Pull latest changes before continuing conversation (only in non-worktree mode)
 	// In worktree mode, PrepareWorktreeForJob already pulls latest changes
 	if jobData.WorktreePath == "" {
-		if err := mh.gitUseCase.PullLatestChanges(); err != nil {
-			// Check if error is due to remote branch being deleted
-			if strings.Contains(err.Error(), "remote branch deleted") {
-				log.Warn("⚠️ Remote branch deleted for job %s - abandoning job and cleaning up", payload.JobID)
-
-				// Abandon the job and cleanup
-				abandonErr := mh.gitUseCase.AbandonJobAndCleanup(payload.JobID, jobData.BranchName)
-
-				// Send system message to notify user (try even if cleanup fails)
-				var systemMessage string
-				if abandonErr != nil {
-					systemMessage = fmt.Sprintf("Job failed: Remote branch '%s' was deleted (likely merged), but cleanup failed: %v. Please check repository state.", jobData.BranchName, abandonErr)
-				} else {
-					systemMessage = fmt.Sprintf("Job abandoned: Remote branch '%s' was deleted (likely merged). Please start a new conversation.", jobData.BranchName)
-				}
-
-				systemErr := mh.sendSystemMessage(systemMessage, payload.ProcessedMessageID, payload.JobID)
-				if systemErr != nil {
-					log.Error("❌ Failed to send system message for abandoned job: %v", systemErr)
-				}
-
-				// Return the cleanup error if it occurred, otherwise return abandoned error
-				if abandonErr != nil {
-					log.Error("❌ Failed to abandon job and cleanup: %v", abandonErr)
-					return fmt.Errorf("failed to abandon job: %w", abandonErr)
-				}
-
-				return fmt.Errorf("job abandoned: remote branch deleted")
-			}
-
+		err := mh.gitUseCase.PullLatestChanges()
+		if errors.Is(err, clients.ErrPullConflict) {
+			keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+			err = nil
+		}
+		if remoteBranchDeleted(err) {
+			log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
+			branchDeleted = true
+		} else if err != nil {
 			log.Error("❌ Failed to pull latest changes: %v", err)
 			return fmt.Errorf("failed to pull latest changes: %w", err)
+		} else {
+			log.Info("✅ Pulled latest changes from remote")
 		}
-		log.Info("✅ Pulled latest changes from remote")
 	}
+	freshBranch := ""
 	if repoContext.IsRepoMode && !keepFolder {
+		freshBranch = mh.startFreshBranchIfPRIsDone(jobData, branchDeleted)
 		mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
 	}
 
@@ -815,8 +785,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(jobData),
+		FreshBranch:   freshBranch,
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
+	if freshBranch != "" && jobData.SessionHasRules {
+		// Claude Code keeps the system prompt of a session's first turn.
+		finalPrompt = freshBranch + "\n\n" + finalPrompt
+	}
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -996,74 +971,11 @@ func (mh *MessageHandler) handleCheckIdleJobs(msg models.BaseMessage) error {
 func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData) error {
 	log.Info("📋 Starting to check idleness for job %s", jobID)
 
-	var prStatus string
-	var err error
-
-	if jobData.PullRequestID == "none" {
-		// We already know this job has no PR - skip API calls entirely
-		log.Info("ℹ️ Job %s has no PR (cached) - using inactivity timeout only", jobID)
-		prStatus = "no_pr"
-	} else if jobData.PullRequestID != "" {
-		log.Info("ℹ️ Using stored PR ID %s for job %s", jobData.PullRequestID, jobID)
-		prStatus, err = mh.gitUseCase.CheckPRStatusByID(jobData.PullRequestID)
-		if err != nil {
-			log.Error("❌ Failed to check PR status by ID %s: %v", jobData.PullRequestID, err)
-			return fmt.Errorf("failed to check PR status by ID %s: %w", jobData.PullRequestID, err)
-		}
-	} else {
-		log.Info("ℹ️ No stored PR ID for job %s, using branch-based check", jobID)
-		prStatus, err = mh.gitUseCase.CheckPRStatus(jobData.BranchName)
-		if err != nil {
-			log.Error("❌ Failed to check PR status for branch %s: %v", jobData.BranchName, err)
-			return fmt.Errorf("failed to check PR status for branch %s: %w", jobData.BranchName, err)
-		}
-
-		// Cache the "no PR" result so future idle checks skip API calls entirely
-		if prStatus == "no_pr" {
-			log.Info("📋 Caching 'no PR' result for job %s to avoid future API calls", jobID)
-			jobData.PullRequestID = "none"
-			// jobData is a snapshot; writing it back whole could revert a concurrent
-			// status change to completed and leak the job's dispatcher worker slot.
-			if _, updateErr := mh.appState.SetJobPullRequestID(jobID, "none"); updateErr != nil {
-				log.Error("❌ Failed to cache no-PR status for job %s: %v", jobID, updateErr)
-				// Non-fatal - continue with the idle check
-			}
-		}
-	}
-
-	var reason string
-	var shouldComplete bool
-
-	// First check if job has been inactive for 25 hours (regardless of PR status)
-	inactivityThreshold := 25 * time.Hour
-	if time.Since(jobData.UpdatedAt) > inactivityThreshold {
+	// A merged or closed PR does not end a job: the next message continues it on a fresh branch.
+	reason := "Job complete - Thread is inactive"
+	shouldComplete := time.Since(jobData.UpdatedAt) > 25*time.Hour
+	if shouldComplete {
 		log.Info("⏰ Job %s has been inactive for more than 25 hours - marking as complete", jobID)
-		reason = "Job complete - Thread is inactive"
-		shouldComplete = true
-	} else {
-		// Job is still within active window, check PR status
-		switch prStatus {
-		case "merged":
-			reason = "Job complete - Pull request was merged"
-			if merger := mh.resolvePRMerger(jobID, jobData); merger != "" {
-				reason = fmt.Sprintf("Job complete - Pull request was merged by %s", merger)
-			}
-			shouldComplete = true
-			log.Info("✅ Job %s PR was merged - marking as complete", jobID)
-		case "closed":
-			reason = "Job complete - Pull request was closed"
-			shouldComplete = true
-			log.Info("✅ Job %s PR was closed - marking as complete", jobID)
-		case "open":
-			log.Info("ℹ️ Job %s has open PR - not marking as complete", jobID)
-			shouldComplete = false
-		case "no_pr":
-			log.Info("ℹ️ Job %s has no PR - not marking as complete (still within 25-hour activity window)", jobID)
-			shouldComplete = false
-		default:
-			log.Info("ℹ️ Job %s PR status unclear (%s) - keeping active", jobID, prStatus)
-			shouldComplete = false
-		}
 	}
 
 	if shouldComplete {
@@ -1122,28 +1034,6 @@ func (mh *MessageHandler) claimCompletion(jobID string) (release func(), claimed
 		return nil, false
 	}
 	return func() { mh.jobEvictor.ReleaseCompletion(jobID) }, true
-}
-
-// resolvePRMerger returns the display name of the user who merged the job's PR,
-// using the stored PR ID when available and falling back to the branch name.
-// Returns an empty string (and logs a warning) on any lookup failure so the
-// caller can fall back to the plain "Pull request was merged" message.
-func (mh *MessageHandler) resolvePRMerger(jobID string, jobData models.JobData) string {
-	var merger string
-	var err error
-
-	if jobData.PullRequestID != "" && jobData.PullRequestID != "none" {
-		merger, err = mh.gitUseCase.GetPRMergedByID(jobData.PullRequestID)
-	} else {
-		merger, err = mh.gitUseCase.GetPRMergedBy(jobData.BranchName)
-	}
-
-	if err != nil {
-		log.Warn("⚠️ Failed to resolve PR merger for job %s: %v", jobID, err)
-		return ""
-	}
-
-	return merger
 }
 
 func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {

@@ -3,7 +3,6 @@ package clients
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -103,51 +102,6 @@ func isRecoverableGHError(err error, output string) bool {
 	return false
 }
 
-// executeWithRetry executes a GitHub CLI command with exponential backoff for recoverable errors.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
-func (g *GitClient) executeWithRetry(cmd *exec.Cmd, operationName string) ([]byte, error) {
-	var output []byte
-	var err error
-	var rateLimitDetected bool
-
-	retryBackoff := backoff.NewExponentialBackOff()
-	retryBackoff.InitialInterval = 2 * time.Second
-	retryBackoff.MaxInterval = 30 * time.Second
-	retryBackoff.MaxElapsedTime = 2 * time.Minute
-	retryBackoff.Multiplier = 2
-
-	retryOperation := func() error {
-		output, err = cmd.CombinedOutput()
-
-		if err != nil && isRecoverableGHError(err, string(output)) {
-			// On first rate limit detection, extend the backoff parameters
-			if !rateLimitDetected && isRateLimitError(err, string(output)) {
-				rateLimitDetected = true
-				retryBackoff.MaxInterval = 60 * time.Second
-				retryBackoff.MaxElapsedTime = 10 * time.Minute
-				log.Info("⏳ GitHub API rate limit detected for %s, extending retry window to 10 minutes...", operationName)
-			} else {
-				log.Info("⏳ GitHub API recoverable error detected for %s, retrying...", operationName)
-			}
-			cmd = rebuildCommand(cmd)
-			return err // This will trigger a retry
-		}
-
-		return nil // Success or non-recoverable error, stop retrying
-	}
-
-	retryErr := backoff.Retry(retryOperation, retryBackoff)
-	if retryErr != nil {
-		// If we still have the original error, use it
-		if err != nil {
-			return output, err
-		}
-		return output, retryErr
-	}
-
-	return output, err
-}
-
 func (g *GitClient) CheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to checkout branch: %s", branchName)
 
@@ -177,6 +131,9 @@ func (g *GitClient) PullLatest() error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
+		if conflictErr := undoStoppedRebase(g.getRepoPath(), output); conflictErr != nil {
+			return conflictErr
+		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
@@ -193,13 +150,7 @@ func (g *GitClient) PullLatest() error {
 		// This happens when branch was pushed but later deleted remotely (e.g., after PR merge)
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTracking()
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(g.getRepoPath()) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch has no upstream - never pushed, nothing to pull")
 				return nil
@@ -280,49 +231,15 @@ func (g *GitClient) hasCommits() (bool, error) {
 	return err == nil, nil
 }
 
-// HasUpstreamTracking checks if the current branch has upstream tracking configured.
-// Returns true if the branch has been pushed and is tracking a remote branch.
-func (g *GitClient) HasUpstreamTracking() (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking: %w", err)
+// followsARemoteBranch reports whether the branch dir is on was pushed: git notes the branch it
+// follows when it is pushed, and keeps that note after a fetch prunes its copy of a deleted branch.
+func followsARemoteBranch(dir string) bool {
+	branch, err := currentBranchIn(dir)
+	if err != nil || branch == "" {
+		return false
 	}
-
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
-}
-
-// HasUpstreamTrackingInWorktree checks if the current branch in a worktree has upstream tracking.
-func (g *GitClient) HasUpstreamTrackingInWorktree(worktreePath string) (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking in worktree: %w", err)
-	}
-
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
+	upstream, err := branchUpstreamIn(dir, branch)
+	return err == nil && upstream != ""
 }
 
 // pullArgs pulls a branch that follows another one as before. A branch that follows none is pulled
@@ -343,6 +260,40 @@ func pullArgs(dir string) ([]string, error) {
 		return []string{"pull", "--rebase"}, nil
 	}
 	return []string{"pull", "--rebase", "origin", "refs/heads/" + branch}, nil
+}
+
+// ErrPullConflict: the pull stopped on a conflict between the folder's commits that are not on GitHub
+// and new commits of its branch on GitHub. The rebase was undone, so the folder is as before the pull.
+var ErrPullConflict = errors.New("the job's commits conflict with new commits on its branch on GitHub")
+
+// undoStoppedRebase runs after a failed pull in dir. A rebase it left stopped is undone, so no folder
+// stays in the middle of one, and ErrPullConflict is returned. Git's output goes to the log only. It
+// returns nil when no rebase was left.
+func undoStoppedRebase(dir string, pullOutput []byte) error {
+	paths, err := repoGitOutput(dir, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return nil
+	}
+	stopped := false
+	for _, path := range strings.Split(paths, "\n") {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			stopped = true
+		}
+	}
+	if !stopped {
+		return nil
+	}
+	log.Warn("⚠️ The pull in %s stopped on a conflict; undoing it\nOutput: %s", dir, string(pullOutput))
+	abort := newRepoCommand("git", "rebase", "--abort")
+	abort.Dir = dir
+	if output, err := abort.CombinedOutput(); err != nil {
+		log.Error("❌ Failed to undo the stopped pull in %s: %v\nOutput: %s", dir, err, string(output))
+		return fmt.Errorf("%w, and undoing the pull failed: %w", ErrPullConflict, err)
+	}
+	return ErrPullConflict
 }
 
 // currentBranchIn returns "" when HEAD is detached.
@@ -710,102 +661,6 @@ func (g *GitClient) GetRepositoryIdentifier() (string, error) {
 	log.Info("✅ Repository identifier: %s", repoIdentifier)
 	log.Info("📋 Completed successfully - got repository identifier")
 	return repoIdentifier, nil
-}
-
-func (g *GitClient) GetPRState(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR state for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR state: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state: %s", state)
-	log.Info("📋 Completed successfully - got PR state")
-	return strings.ToLower(state), nil
-}
-
-func (g *GitClient) GetPRStateByID(prID string) (string, error) {
-	log.Info("📋 Starting to get PR state by ID: %s", prID)
-
-	cmd := newRepoCommand("gh", "pr", "view", prID, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state by ID")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for PR ID %s: %v\nOutput: %s", prID, err, string(output))
-		return "", fmt.Errorf("failed to get PR state by ID: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state by ID: %s", state)
-	log.Info("📋 Completed successfully - got PR state by ID")
-	return strings.ToLower(state), nil
-}
-
-// parsePRMergedBy extracts the display name of the user who merged a PR from
-// the JSON output of `gh pr view --json mergedBy`. It prefers the full name,
-// falls back to the GitHub login, and returns an empty string when the merger
-// cannot be determined (e.g. the PR isn't merged, so mergedBy is null).
-func parsePRMergedBy(jsonOutput []byte) string {
-	var parsed struct {
-		MergedBy *struct {
-			Login string `json:"login"`
-			Name  string `json:"name"`
-		} `json:"mergedBy"`
-	}
-	if err := json.Unmarshal(jsonOutput, &parsed); err != nil || parsed.MergedBy == nil {
-		return ""
-	}
-	if name := strings.TrimSpace(parsed.MergedBy.Name); name != "" {
-		return name
-	}
-	return strings.TrimSpace(parsed.MergedBy.Login)
-}
-
-// GetPRMergedBy returns the display name of the user who merged the PR for the
-// given branch. Returns an empty string when the merger is unknown.
-func (g *GitClient) GetPRMergedBy(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR merger for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "mergedBy")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR merger")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR merger for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR merger: %w\nOutput: %s", err, string(output))
-	}
-
-	merger := parsePRMergedBy(output)
-	log.Info("✅ Retrieved PR merger: %q", merger)
-	log.Info("📋 Completed successfully - got PR merger")
-	return merger, nil
-}
-
-// GetPRMergedByID returns the display name of the user who merged the PR with
-// the given ID. Returns an empty string when the merger is unknown.
-func (g *GitClient) GetPRMergedByID(prID string) (string, error) {
-	log.Info("📋 Starting to get PR merger by ID: %s", prID)
-
-	cmd := newRepoCommand("gh", "pr", "view", prID, "--json", "mergedBy")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR merger by ID")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR merger for PR ID %s: %v\nOutput: %s", prID, err, string(output))
-		return "", fmt.Errorf("failed to get PR merger by ID: %w\nOutput: %s", err, string(output))
-	}
-
-	merger := parsePRMergedBy(output)
-	log.Info("✅ Retrieved PR merger by ID: %q", merger)
-	log.Info("📋 Completed successfully - got PR merger by ID")
-	return merger, nil
 }
 
 func (g *GitClient) GetLocalBranches() ([]string, error) {
@@ -1399,6 +1254,9 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	output, err := cmd.CombinedOutput()
 
 	if err != nil {
+		if conflictErr := undoStoppedRebase(worktreePath, output); conflictErr != nil {
+			return conflictErr
+		}
 		outputStr := strings.ToLower(string(output))
 
 		// Check if error is due to no upstream branch configured
@@ -1412,13 +1270,7 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 		// Check if error is due to remote branch being deleted
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTrackingInWorktree(worktreePath)
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking in worktree: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(worktreePath) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch in worktree has no upstream - never pushed, nothing to pull")
 				return nil
@@ -1742,8 +1594,8 @@ func (g *GitClient) GetRemoteURLInWorktree(worktreePath string) (string, error) 
 	return remoteURL, nil
 }
 
-// executeWithRetryInDir is like executeWithRetry but with explicit working directory.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
+// executeWithRetryInDir runs a GitHub CLI command in workDir with exponential backoff for recoverable
+// errors. Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
 func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName string) ([]byte, error) {
 	var output []byte
 	var err error
