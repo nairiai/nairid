@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ const (
 	outsideFilesText        = "Files outside the repositories were not saved to GitHub: %s. They are still in the agent's folder."
 	outsideFilesUnnamedText = "Files outside the repositories were not saved to GitHub. They are still in the agent's folder."
 	jobEndedUnsavedText     = "Nairi could not save all the work of this job to GitHub before it ended. It stays in the agent's folder, on %s."
+	jobEndedFolderGoneText  = "Nairi could not save all the work of this job to GitHub before it ended. What is left of it stays on the agent, on %s."
 	outsideFilesNamedAtMost = 3
 )
 
@@ -337,7 +340,8 @@ func (mh *MessageHandler) keepWorkInJobFolderRepos(job models.JobData) error {
 
 // saveJobFolderBeforeItEnds runs the safety net once more before a job laid out in a job folder ends, so the
 // clean-up can remove its folder. Work it still cannot save keeps the folder, and the thread is told once on
-// which branches it is.
+// which branches it is. Where the agent removed a repo folder itself, only that repo's commits are left, on its
+// branch in the agent's clone, so the text then does not say the work is in the agent's folder.
 func (mh *MessageHandler) saveJobFolderBeforeItEnds(job models.JobData, post threadPoster) {
 	if job.Mode == models.AgentModeAsk || !job.UnsavedWork {
 		return
@@ -350,14 +354,18 @@ func (mh *MessageHandler) saveJobFolderBeforeItEnds(job models.JobData, post thr
 	}
 	_, results := mh.saveRepos(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false, unsaved, post)
 	var where []string
+	text := jobEndedUnsavedText
 	for _, result := range results {
 		if !result.repo.WorkOnGitHub {
 			where = append(where, fmt.Sprintf("branch %s in %s", textSafeBranch(result.repo.BranchName), repoInText(result.repo.Repo)))
+			if _, err := os.Lstat(result.repo.WorktreePath); errors.Is(err, fs.ErrNotExist) {
+				text = jobEndedFolderGoneText
+			}
 		}
 	}
 	if len(where) > 0 {
 		log.Warn("⚠️ Job %s ends with work that is not on GitHub; its folder stays", job.JobID)
-		post(fmt.Sprintf(jobEndedUnsavedText, joinWithAnd(where)), job.ProcessedMessageID, job.JobID)
+		post(fmt.Sprintf(text, joinWithAnd(where)), job.ProcessedMessageID, job.JobID)
 	}
 }
 

@@ -574,3 +574,81 @@ func TestARepositoryInsideARepoFolderIsToldOnceAndKeepsItsJobFolder(t *testing.T
 		}
 	}
 }
+
+// A job laid out in a job folder ends with work in acme/web that cannot reach GitHub. Where its repo folder is
+// still there, the thread is told the work stays in the agent's folder, and the clean-up keeps the folder with
+// the work in it. Where the agent removed the repo folder itself, the thread is told what is left stays on the
+// agent: its commit, on the branch, in the agent's clone.
+func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		leave      func(t *testing.T, f *jobFolderFixture, web string)
+		folderGone bool
+		file       string // committed on the branch the thread names, or left in the folder
+	}{
+		"a file not committed": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
+			f.leave(t, "j1", "acme/web", "u.txt")
+		}, file: "u.txt"},
+		"a commit of the agent": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
+			f.leave(t, "j1", "acme/web", "c.txt")
+			f.git(web, "add", "c.txt")
+			f.git(web, "commit", "-q", "-m", "agent")
+		}, file: "c.txt"},
+		"a commit on main": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
+			f.git(web, "switch", "-q", "--ignore-other-worktrees", "main")
+			f.leave(t, "j1", "acme/web", "m.txt")
+			f.git(web, "add", "m.txt")
+			f.git(web, "commit", "-q", "-m", "agent on main")
+		}, file: "m.txt"},
+		"the repo folder removed by the agent after a commit": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
+			f.leave(t, "j1", "acme/web", "d.txt")
+			f.git(web, "add", "d.txt")
+			f.git(web, "commit", "-q", "-m", "agent")
+			if err := os.RemoveAll(web); err != nil {
+				t.Fatal(err)
+			}
+		}, folderGone: true, file: "d.txt"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newJobFolderFixture(t)
+			if err := os.WriteFile(filepath.Join(f.remoteOf(t, f.web), "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			told := 0
+			f.start(t, "j1", "cmsg_1")
+			web := filepath.Join(f.folderOf("j1"), "acme", "web")
+			f.agent.duringRun = func(string) { tc.leave(t, f, web) }
+			f.reply(t, "j1", "cmsg_2")
+			f.agent.duringRun = nil
+			f.newTexts(t, &told)
+
+			job := f.job(t, "j1")
+			f.handler.saveBeforeJobEnds(*job)
+			branch := f.job(t, "j1").Repos[1].BranchName
+			text, at := jobEndedUnsavedText, "the folder"
+			if tc.folderGone {
+				text, at = jobEndedFolderGoneText, "the clone"
+			}
+			want := []string{fmt.Sprintf(text, "branch "+branch+" in acme/web")}
+			if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+				t.Errorf("the job's end told %q, want %q", got, want)
+			}
+			if err := f.handler.appState.RemoveJob("j1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.folderGone {
+				f.git(f.web, "cat-file", "-e", branch+":"+tc.file)
+				return
+			}
+			if _, err := os.Stat(filepath.Join(web, tc.file)); err != nil {
+				t.Errorf("%s is not in %s after the clean-up: %v", tc.file, at, err)
+			}
+			if current := f.git(web, "branch", "--show-current"); current != branch {
+				t.Errorf("acme/web is on %q, want the branch the thread names, %q", current, branch)
+			}
+		})
+	}
+}
