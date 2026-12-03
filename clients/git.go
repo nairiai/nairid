@@ -1454,6 +1454,25 @@ func (g *GitClient) FetchOrigin() error {
 	return nil
 }
 
+// FetchOriginBranch fetches only the branch from origin into its remote-tracking branch, with no tags and no
+// pruning, so no other ref of the clone changes.
+func (g *GitClient) FetchOriginBranch(branch string) error {
+	log.Info("📋 Starting to fetch %s from origin", branch)
+	ctx, cancel := context.WithTimeout(context.Background(), FetchOriginTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "fetch", "--no-tags", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	g.setWorkDir(cmd)
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("git fetch of %s timed out after %s: %w\nOutput: %s", branch, FetchOriginTimeout, err, string(output))
+		}
+		return fmt.Errorf("git fetch of %s failed: %w\nOutput: %s", branch, err, string(output))
+	}
+	return nil
+}
+
 // FindPRTemplate searches for GitHub PR template in standard locations
 // Returns the template content if found, empty string otherwise
 func (g *GitClient) FindPRTemplate() (string, error) {

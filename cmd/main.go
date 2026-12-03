@@ -53,7 +53,8 @@ type CmdRunner struct {
 	agentID         string
 	agentsApiClient *clients.AgentsApiClient
 	mcpConfig       *agentMCPConfig
-	agentRepos      []usecases.RepoName // from the backend, home first; nil while it has only its start repo
+	agentRepos      []usecases.RepoName // from --repo or the backend, home first; nil while it has only its start repo
+	repoFolders     []repoFolder        // from two or more --repo, home first
 	jobFolders      *usecases.AgentJobFolders
 	// configRefreshMu runs one refresh at a time, so a slow env response can't overwrite a newer one.
 	configRefreshMu   sync.Mutex
@@ -667,15 +668,9 @@ func resolveRepositoryContext(repoPath string, gitClient *clients.GitClient) (*m
 }
 
 func resolveExplicitRepoPath(repoPath string) (*models.RepositoryContext, error) {
-	var absRepoPath string
-	if filepath.IsAbs(repoPath) {
-		absRepoPath = repoPath
-	} else {
-		cwd, err := os.Getwd()
-		if err != nil {
-			return nil, fmt.Errorf("failed to get current working directory: %w", err)
-		}
-		absRepoPath = filepath.Join(cwd, repoPath)
+	absRepoPath, err := absoluteRepoPath(repoPath)
+	if err != nil {
+		return nil, err
 	}
 
 	if _, err := os.Stat(absRepoPath); os.IsNotExist(err) {
@@ -843,8 +838,9 @@ func inSecureMode(agentType, permissionMode string) bool {
 	return permissionMode != "bypassPermissions" && agentType != "cursor"
 }
 
-func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
+func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
+	repoPath := homeRepoFlag(repoFlags)
 
 	// Validate model compatibility with agent
 	if err := validateModelForAgent(agentType, model); err != nil {
@@ -894,6 +890,11 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	}
 	agentsApiClient := clients.NewAgentsApiClient(nairiAPIKey, apiBaseURL, agentIDForAPI)
 	log.Info("🔗 Configured agents API client with base URL: %s", apiBaseURL)
+
+	repoFolders, err := checkRepoFolders(repoFlags, agentsApiClient.HasHostedKey())
+	if err != nil {
+		return nil, err
+	}
 
 	// Fetch and set Anthropic token BEFORE initializing anything else
 	if err := fetchAndSetToken(agentsApiClient, envManager); err != nil {
@@ -993,6 +994,9 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
 	}
 	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+	if repoFolders != nil {
+		agentRepos = repoFolderNames(repoFolders)
+	}
 	instanceNamespace, err := env.ResolveInstanceNamespace(envManager, repoIdentifier)
 	if err != nil {
 		return nil, fmt.Errorf("failed to resolve instance namespace: %w", err)
@@ -1045,6 +1049,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 		agentsApiClient:   agentsApiClient,
 		mcpConfig:         mcpConfig,
 		agentRepos:        agentRepos,
+		repoFolders:       repoFolders,
 		wsURL:             wsURL,
 		nairiAPIKey:       nairiAPIKey,
 		instanceNamespace: instanceNamespace,
@@ -1149,21 +1154,31 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 
 	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
 	cr.jobFolders = startJobFolders(gitUseCase, messageHandler, repoContext.RepoPath, extraClones)
+	if repoFolders != nil {
+		cr.jobFolders = startJobFoldersInRepoFolders(gitUseCase, messageHandler.SetJobFolders, repoFolders)
+	}
 
-	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
-	// This enables crash recovery - we only want to recover jobs once when the program starts
-	handlers.RecoverJobs(
-		appState,
-		gitUseCase,
-		cr.dispatcher,
-		messageHandler,
-	)
+	cr.recoverJobs(false)
 
 	// Started last: it downloads the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)
 	return cr, nil
+}
+
+// recoverJobsAtStart is handlers.RecoverJobs. Tests stand in for it.
+var recoverJobsAtStart = handlers.RecoverJobs
+
+// recoverJobs recovers in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
+// This enables crash recovery - we only want to recover jobs once when the program starts. A recovered job can
+// write into its repo folders, so a start with two or more --repo recovers only once main has locked and checked
+// every folder; checked says whether it has.
+func (cr *CmdRunner) recoverJobs(checked bool) {
+	if checked != (cr.repoFolders != nil) {
+		return
+	}
+	recoverJobsAtStart(cr.appState, cr.gitUseCase, cr.dispatcher, cr.messageHandler)
 }
 
 // createCLIAgent creates the appropriate CLI agent based on the agent type
@@ -1204,11 +1219,11 @@ func createCLIAgent(
 
 type Options struct {
 	//nolint
-	Agent             string `long:"agent" description:"CLI agent to use (claude, cursor, codex, or opencode)" choice:"claude" choice:"cursor" choice:"codex" choice:"opencode" default:"claude"`
-	BypassPermissions bool   `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
-	Model             string `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, cursor: gpt-5/sonnet-4/sonnet-4-thinking, codex: any model string, opencode: provider/model format)"`
-	Repo              string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled"`
-	Version           bool   `long:"version" short:"v" description:"Show version information"`
+	Agent             string   `long:"agent" description:"CLI agent to use (claude, cursor, codex, or opencode)" choice:"claude" choice:"cursor" choice:"codex" choice:"opencode" default:"claude"`
+	BypassPermissions bool     `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
+	Model             string   `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, cursor: gpt-5/sonnet-4/sonnet-4-thinking, codex: any model string, opencode: provider/model format)"`
+	Repo              []string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled. Give it up to 5 times for an agent with several GitHub repositories of one owner: the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set"`
+	Version           bool     `long:"version" short:"v" description:"Show version information"`
 }
 
 func main() {
@@ -1329,6 +1344,12 @@ func main() {
 			}
 		}()
 	}
+	otherRepoLocks, err := lockOtherRepoFolders(cmdRunner.repoFolders, cwd)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	defer unlockRepoFolders(otherRepoLocks)
 
 	// Acquire namespace lock to prevent two instances with the same namespace from
 	// corrupting shared state. Fails loudly if another instance is already running.
@@ -1361,8 +1382,17 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Git environment validation failed: %v\n", err)
 			os.Exit(1)
 		}
+		if err := checkOtherReposReadable(cmdRunner.repoFolders); err != nil {
+			fmt.Fprintf(os.Stderr, "Git environment validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := guardRepoFolders(cmdRunner.gitUseCase, cmdRunner.repoFolders); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
 
 		cmdRunner.gitUseCase.InstallPushGuard()
+		cmdRunner.recoverJobs(true)
 
 		// Cleanup orphaned worktrees first (must happen before branch cleanup)
 		// Worktrees lock branches, so we must remove worktrees before deleting their branches
