@@ -1828,12 +1828,18 @@ var RemoteHeadTimeout = 10 * time.Second
 // pushBranch is the only place nairid pushes. It checks the branch against the default branch
 // (learning it unless given target), and the refspec names both ends and has no "+", so no push
 // setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
-// and push options the clone's config adds are not sent.
+// and push options the clone's config adds are not sent. When the default branch could not be
+// checked, origin is asked once more right before the push, and nothing is pushed unless it names
+// a default branch other than this one.
 func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
 	if target == nil {
 		target = g.LearnPushTarget(dir)
 	}
-	if err := target.Allows(dir, branchName, jobBranch); err != nil {
+	err := target.Allows(dir, branchName, jobBranch)
+	if err == nil && target.DefaultBranch() == "" {
+		err = notTheDefaultNow(dir, branchName)
+	}
+	if err != nil {
 		log.Error("🛑 Not pushing: %v", err)
 		return nil, err
 	}
@@ -1841,6 +1847,19 @@ func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTa
 	cmd := newRepoCommand("git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
 	cmd.Dir = dir
 	return cmd.CombinedOutput()
+}
+
+// notTheDefaultNow asks origin for its default branch and refuses branch when it is that one, or when
+// origin gives no answer.
+func notTheDefaultNow(dir, branch string) error {
+	name, err := remoteDefaultBranch(dir)
+	if err != nil {
+		return fmt.Errorf("%w: the default branch could not be checked: %v", ErrNotPushable, err)
+	}
+	if strings.EqualFold(branch, name) {
+		return fmt.Errorf("%w: %q is the default branch", ErrNotPushable, branch)
+	}
+	return nil
 }
 
 // PushTarget is what nairid learned about origin right before a push from a folder.

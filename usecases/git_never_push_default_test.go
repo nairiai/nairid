@@ -415,6 +415,8 @@ func TestNeverPushDefault_PushURLDecidesTheDefault(t *testing.T) {
 	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
 }
 
+// While the remote names no default branch, nothing is pushed, not even the job's own branch: the work
+// stays committed on a new branch of the job. Once the remote names its default again, that branch is pushed.
 func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
 	r := newPushRuleRepo(t, "main")
 	jobBranch, dir := r.jobDir("shared clone")
@@ -422,33 +424,37 @@ func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
 	r.git(dir, "checkout", "-q", "main")
 	r.write(dir, "work.txt", "w\n")
 
-	res, err := r.endTurn(dir)
-	if err != nil {
-		t.Fatalf("end of turn: %v", err)
+	if _, err := r.endTurn(dir); !errors.Is(err, clients.ErrNotPushable) {
+		t.Errorf("end of turn = %v, want ErrNotPushable", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkKeptOnNewBranch(dir, jobBranch, "work.txt")
+	moved := r.job
+	if r.remoteRef(moved) != "" {
+		t.Errorf("%s was pushed while the remote named no default branch", moved)
+	}
 
-	// Any other branch moves too: only the job's own branch is pushed while the default is unknown.
-	movedBefore := res.BranchName
 	r.git(dir, "checkout", "-q", "-b", "develop")
 	r.write(dir, "develop.txt", "d\n")
-	res, err = r.endTurn(dir)
-	if err != nil {
-		t.Fatalf("end of turn on develop: %v", err)
+	if _, err := r.endTurn(dir); !errors.Is(err, clients.ErrNotPushable) {
+		t.Errorf("end of turn on develop = %v, want ErrNotPushable", err)
 	}
 	if r.remoteRef("develop") != "" {
 		t.Error("develop was pushed while the default branch was unknown")
 	}
-	r.requireWorkOnNewBranch(dir, res.BranchName, movedBefore, "develop.txt")
+	r.requireWorkKeptOnNewBranch(dir, moved, "develop.txt")
 
-	// The job's own branch is pushed as it is.
+	r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/main")
 	r.write(dir, "more.txt", "m\n")
 	again, err := r.endTurn(dir)
-	if err != nil || again.BranchName != res.BranchName {
-		t.Fatalf("turn on the job's own branch: result %+v, err %v; want %s pushed", again, err, res.BranchName)
+	if err != nil {
+		t.Fatalf("turn once the remote names its default: %v", err)
 	}
-	r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":more.txt")
+	r.requireDefaultUntouched(r.base)
+	r.git(r.remote, "cat-file", "-e", "refs/heads/"+again.BranchName+":more.txt")
+	if r.remoteRef("develop") != "" {
+		t.Error("develop was pushed")
+	}
 }
 
 func TestNeverPushDefault_RemoteUnreachable(t *testing.T) {

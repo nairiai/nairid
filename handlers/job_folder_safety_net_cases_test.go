@@ -412,3 +412,31 @@ func TestATurnStoppedBeforeItsSessionInAJobFolderSavesItsWork(t *testing.T) {
 		t.Errorf("the stopped job is saved with session %q, repos %+v and folder %q", job.ClaudeSessionID, job.Repos, job.WorktreePath)
 	}
 }
+
+// The default branch of acme/web cannot be checked first, as its push goes to another URL than the one asked,
+// and on GitHub it is the job's own branch: nothing is pushed to it, and the thread is told the work could not
+// be saved. acme/api is saved.
+func TestAJobFolderRepoWhoseDefaultIsTheJobsOwnBranchIsNotPushedTo(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	web := f.remoteOf(t, f.web)
+	f.git(web, "branch", branch, "main")
+	f.git(web, "symbolic-ref", "HEAD", "refs/heads/"+branch)
+	before := f.git(web, "rev-parse", branch)
+	f.git(f.web, "config", "remote.origin.pushurl", "file://"+web)
+	f.newTexts(t, &told)
+
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
+
+	if after := f.git(web, "rev-parse", branch); after != before {
+		t.Errorf("the default branch %s of acme/web moved from %.7s to %.7s", branch, before, after)
+	}
+	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
+		fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Errorf("the turn told %q, want %q", got, want)
+	}
+	f.git(filepath.Join(f.folderOf("j1"), "acme", "web"), "cat-file", "-e", "HEAD:w.txt")
+}
