@@ -496,11 +496,11 @@ func unansweringRemote(t *testing.T) string {
 		}
 	}()
 	t.Cleanup(func() {
-		listener.Close()
+		_ = listener.Close()
 		mu.Lock()
 		defer mu.Unlock()
 		for _, conn := range held {
-			conn.Close()
+			_ = conn.Close()
 		}
 	})
 	return "http://" + listener.Addr().String() + "/acme/api.git"
