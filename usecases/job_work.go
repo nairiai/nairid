@@ -46,7 +46,7 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 }
 
 // SaveJobWorkWithin is SaveJobWork whose push is stopped once ctx ends. The work then stays in the
-// folder, committed on its branch.
+// folder, committed on its branch. Once ctx has ended, nothing in the folder is changed.
 func (g *GitUseCase) SaveJobWorkWithin(ctx context.Context, dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
@@ -66,6 +66,9 @@ func (g *GitUseCase) SaveJobWorkWithin(ctx context.Context, dir, jobBranch, comm
 		return SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}, ErrJobReleased
 	}
 	saved := SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}
+	if err := ctx.Err(); err != nil {
+		return saved, fmt.Errorf("no time was left to save the work: %w", err)
+	}
 	var target *clients.PushTarget
 	if work.Branch != "" {
 		branch, pushTarget, err := g.branchToPush(dir, work.Branch, jobBranch)
