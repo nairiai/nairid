@@ -54,10 +54,10 @@ type repoSaved struct {
 	pullRequest *clients.OpenPullRequest
 	isNew       bool
 	openPRURL   string
-	notSavedAt  string // the commit the work that could not be saved is on
+	notSavedAt  string // the commit and the files of the work that could not be saved
 }
 
-// couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's commit.
+// couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's state.
 func (result repoSaved) couldNotSaveTold() string {
 	return saveFailureReason(result.saveErr) + " " + result.notSavedAt
 }
@@ -210,7 +210,7 @@ func (mh *MessageHandler) saveRepoWork(job models.JobData, repo models.JobRepo, 
 	}
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s in %s: %v", job.JobID, repo.Repo, saveErr)
-		result.notSavedAt = mh.gitUseCase.CommitOf(repo.WorktreePath)
+		result.notSavedAt = mh.gitUseCase.WorkStateOf(repo.WorktreePath)
 	} else {
 		result.repo.CouldNotSaveTold = ""
 	}
