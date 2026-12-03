@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,13 +19,18 @@ const (
 	scriptRunner = scriptShebang + ". \"$0" + scriptTextSuffix + "\"\n"
 )
 
-// sharedDir holds what the tests of one test binary share. It is set by Main.
-var sharedDir string
+// sharedDir holds what the tests of one test binary share, and gitPath is the git on PATH before any test
+// put a fake one first. Both are set by Main.
+var sharedDir, gitPath string
 
 // Main runs the tests of a package, with a folder for what its tests share, and removes the folder after.
 func Main(m *testing.M) {
 	dir, err := os.MkdirTemp("", "nairid-tests-")
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	if gitPath, err = exec.LookPath("git"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

@@ -49,11 +49,7 @@ type stoppedJobRepo struct {
 func newStoppedJobRepo(t *testing.T) *stoppedJobRepo {
 	git := isolatedGit(t)
 	r := &stoppedJobRepo{git: git, remote: t.TempDir(), repo: t.TempDir()}
-	git(r.remote, "init", "-q", "--bare", "-b", "main")
-	git(r.repo, "init", "-q", "-b", "main")
-	git(r.repo, "commit", "-q", "--allow-empty", "-m", "base")
-	git(r.repo, "remote", "add", "origin", r.remote)
-	git(r.repo, "push", "-q", "-u", "origin", "main")
+	testsupport.RepoOnBareRemote(t, r.remote, r.repo)
 
 	gitClient := clients.NewGitClient()
 	gitClient.SetRepoPathProvider(func() string { return r.repo })

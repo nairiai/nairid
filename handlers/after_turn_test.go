@@ -84,11 +84,7 @@ func newSafetyNetRepo(t *testing.T, maxConcurrency string, agent *turnScriptAgen
 	t.Setenv("MAX_CONCURRENCY", maxConcurrency)
 	git := gitWithoutUserConfig(t)
 	r := &safetyNetRepo{t: t, git: git, remote: t.TempDir(), repo: t.TempDir(), ghDir: t.TempDir()}
-	git(r.remote, "init", "-q", "--bare", "-b", "main")
-	git(r.repo, "init", "-q", "-b", "main")
-	git(r.repo, "commit", "-q", "--allow-empty", "-m", "base")
-	git(r.repo, "remote", "add", "origin", r.remote)
-	git(r.repo, "push", "-q", "-u", "origin", "main")
+	testsupport.RepoOnBareRemote(t, r.remote, r.repo)
 	r.openPRs(`[]`)
 	script := "#!/bin/sh\necho \"$*\" >> '" + filepath.Join(r.ghDir, "calls") + "'\n" +
 		"case \"$1 $2\" in \"pr list\") cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;; esac\n"

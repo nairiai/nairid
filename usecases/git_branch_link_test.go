@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -23,11 +24,7 @@ type jobFolderRepo struct {
 func newJobFolderRepo(t *testing.T) *jobFolderRepo {
 	git := isolatedGit(t)
 	r := &jobFolderRepo{git: git, remote: t.TempDir(), repo: t.TempDir()}
-	git(r.remote, "init", "-q", "--bare", "-b", "main")
-	git(r.repo, "init", "-q", "-b", "main")
-	git(r.repo, "commit", "-q", "--allow-empty", "-m", "base")
-	git(r.repo, "remote", "add", "origin", r.remote)
-	git(r.repo, "push", "-q", "-u", "origin", "main")
+	testsupport.RepoOnBareRemote(t, r.remote, r.repo)
 
 	r.gitClient = clients.NewGitClient()
 	r.gitClient.SetRepoPathProvider(func() string { return r.repo })

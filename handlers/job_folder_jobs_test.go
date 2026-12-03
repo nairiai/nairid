@@ -116,11 +116,7 @@ func newJobFolderFixtureOf(t *testing.T, names ...string) *jobFolderFixture {
 	t.Setenv("HOME", home)
 	clone := func() string {
 		remote, repo := t.TempDir(), t.TempDir()
-		git(remote, "init", "-q", "--bare", "-b", "main")
-		git(repo, "init", "-q", "-b", "main")
-		git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-		git(repo, "remote", "add", "origin", remote)
-		git(repo, "push", "-q", "-u", "origin", "main")
+		testsupport.RepoOnBareRemote(t, remote, repo)
 		return repo
 	}
 	f := &jobFolderFixture{git: git, home: home, names: names, clones: map[string]string{}, agent: &folderAgent{session: "session-1"}}

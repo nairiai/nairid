@@ -14,6 +14,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 )
@@ -91,14 +92,10 @@ func handlerInFolderSetup(t *testing.T, setup folderTestSetup, agent services.CL
 		handler, _ := handlerWithOutbox(t, agent, nil)
 		return handler, ""
 	}
-	git := gitWithoutUserConfig(t)
+	gitWithoutUserConfig(t)
 	remote := t.TempDir()
 	repo = t.TempDir()
-	git(remote, "init", "-q", "--bare", "-b", "main")
-	git(repo, "init", "-q", "-b", "main")
-	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-	git(repo, "remote", "add", "origin", remote)
-	git(repo, "push", "-q", "-u", "origin", "main")
+	testsupport.RepoOnBareRemote(t, remote, repo)
 	fakeGitHub(t, openedPRURL)
 	if cwd, err := os.Getwd(); err != nil || cwd == repo {
 		t.Fatalf("the test must run outside the repository (cwd %q, err %v)", cwd, err)

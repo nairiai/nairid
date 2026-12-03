@@ -17,6 +17,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core/log"
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -39,11 +40,7 @@ func newJobFoldersFixture(t *testing.T) *jobFoldersFixture {
 	t.Setenv("HOME", home)
 	clone := func() string {
 		remote, repo := t.TempDir(), t.TempDir()
-		git(remote, "init", "-q", "--bare", "-b", "main")
-		git(repo, "init", "-q", "-b", "main")
-		git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-		git(repo, "remote", "add", "origin", remote)
-		git(repo, "push", "-q", "-u", "origin", "main")
+		testsupport.RepoOnBareRemote(t, remote, repo)
 		return repo
 	}
 	f := &jobFoldersFixture{git: git, home: home, api: clone(), web: clone()}

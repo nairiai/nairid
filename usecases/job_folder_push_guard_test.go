@@ -44,11 +44,7 @@ func selfHostedJobFolders(t *testing.T, repos []string) *guardedJobFolders {
 	var agentRepos []AgentRepo
 	for _, name := range repos {
 		remote, clone := t.TempDir(), t.TempDir()
-		git(remote, "init", "-q", "--bare", "-b", "main")
-		git(clone, "init", "-q", "-b", "main")
-		git(clone, "commit", "-q", "--allow-empty", "-m", "base")
-		git(clone, "remote", "add", "origin", remote)
-		git(clone, "push", "-q", "-u", "origin", "main")
+		testsupport.RepoOnBareRemote(t, remote, clone)
 		git(clone, "remote", "set-head", "origin", "main")
 		g.clonePaths = append(g.clonePaths, clone)
 		agentRepos = append(agentRepos, AgentRepo{Name: mustParseRepoName(t, "github.com/"+name), ClonePath: clone})
