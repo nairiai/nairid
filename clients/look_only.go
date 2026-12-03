@@ -126,9 +126,6 @@ func commitsMadeSince(dir string, mark FolderMark, visited []string) ([]string, 
 	for _, commit := range mark.refs {
 		revs.WriteString("^" + commit + "\n")
 	}
-	if mark.head != "" {
-		revs.WriteString("^" + mark.head + "\n")
-	}
 	cmd := newRepoCommand("git", "rev-list", "--stdin", "--max-age="+strconv.FormatInt(mark.At.Unix(), 10))
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(revs.String())

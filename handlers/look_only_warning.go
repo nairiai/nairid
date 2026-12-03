@@ -68,7 +68,7 @@ func lookOnlyWarning(turn usecases.LookOnlyTurn) string {
 
 // branchPhrase names a branch in a thread: "branch <name>" for a plain git name, "another branch" otherwise.
 func branchPhrase(branch string) string {
-	if textSafeBranch(branch) == branch {
+	if branchForText(branch) == branch {
 		return "branch " + branch
 	}
 	return "another branch"
