@@ -626,6 +626,7 @@ func (c *ClaudeService) StartNewConversationWithProgress(
 	ctx context.Context,
 	prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return c.StartNewConversationWithOptions(ctx, prompt, &clients.ClaudeOptions{
@@ -633,6 +634,7 @@ func (c *ClaudeService) StartNewConversationWithProgress(
 		WorkDir:        workDir,
 		Effort:         effort,
 		SessionTimeout: sessionTimeout,
+		OutboundDir:    outboundDir,
 	}, emitter)
 }
 
@@ -641,6 +643,7 @@ func (c *ClaudeService) ContinueConversationWithProgress(
 	ctx context.Context,
 	sessionID, prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, &clients.ClaudeOptions{
@@ -648,6 +651,7 @@ func (c *ClaudeService) ContinueConversationWithProgress(
 		WorkDir:        workDir,
 		Effort:         effort,
 		SessionTimeout: sessionTimeout,
+		OutboundDir:    outboundDir,
 	}, emitter)
 }
 

@@ -33,17 +33,17 @@ func (a *promptsAgent) note(prompt, system string) {
 }
 
 func (a *promptsAgent) StartNewConversationWithProgress(
-	ctx context.Context, prompt, system, workDir, effort string, timeout time.Duration, progress services.ProgressEmitter,
+	ctx context.Context, prompt, system, workDir, effort string, timeout time.Duration, outboundDir string, progress services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.note(prompt, system)
-	return a.turnScriptAgent.StartNewConversationWithProgress(ctx, prompt, system, workDir, effort, timeout, progress)
+	return a.turnScriptAgent.StartNewConversationWithProgress(ctx, prompt, system, workDir, effort, timeout, outboundDir, progress)
 }
 
 func (a *promptsAgent) ContinueConversationWithProgress(
-	ctx context.Context, sessionID, prompt, system, workDir, effort string, timeout time.Duration, progress services.ProgressEmitter,
+	ctx context.Context, sessionID, prompt, system, workDir, effort string, timeout time.Duration, outboundDir string, progress services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.note(prompt, system)
-	return a.turnScriptAgent.ContinueConversationWithProgress(ctx, sessionID, prompt, system, workDir, effort, timeout, progress)
+	return a.turnScriptAgent.ContinueConversationWithProgress(ctx, sessionID, prompt, system, workDir, effort, timeout, outboundDir, progress)
 }
 
 // turn is the message and the system prompt of turn n, counted from 1.

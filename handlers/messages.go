@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -485,7 +486,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if inJobFolder == nil {
 		mh.markLookOnlyFolder(payload.JobID, payload.Mode, worktreePath)
 	}
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
@@ -895,7 +896,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if !usesJobFolder(jobData) {
 		mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
 	}
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, progressEmitter)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
@@ -1285,6 +1286,24 @@ func prependSenderMetadata(message string, metadata *models.UserMetadata) string
 		return message
 	}
 	return fmt.Sprintf("[Sender: %s]\n\n%s", label, message)
+}
+
+// An empty or path-like job ID would name a folder above the job's own, which holds other jobs' files.
+// The folder is given as an absolute path, so a tool started in another folder finds it, and links above the
+// job's folder are resolved, so the tool is given the real folder.
+func jobOwnOutboundDir(outboundDir, jobID string) string {
+	if filepath.Base(outboundDir) != jobID {
+		return ""
+	}
+	attachmentsDir, err := filepath.Abs(filepath.Dir(outboundDir))
+	if err == nil {
+		attachmentsDir, err = filepath.EvalSymlinks(attachmentsDir)
+	}
+	if err != nil {
+		log.Warn("Could not resolve the outbound attachments folder %s: %v", filepath.Dir(outboundDir), err)
+		return ""
+	}
+	return filepath.Join(attachmentsDir, jobID)
 }
 
 func unmarshalPayload(payload any, target any) error {

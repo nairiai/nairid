@@ -114,6 +114,7 @@ func (c *CodexService) deriveCodexOptions(options *clients.CodexOptions) *client
 				Effort:         finalOptions.Effort,
 				WorkDir:        finalOptions.WorkDir,
 				SessionTimeout: finalOptions.SessionTimeout,
+				OutboundDir:    finalOptions.OutboundDir,
 			}
 		}
 	}
@@ -248,7 +249,7 @@ func (c *CodexService) ContinueConversationWithSystemPromptInDir(sessionID, prom
 
 // ContinueConversationInDir continues an existing conversation in a specific directory
 func (c *CodexService) ContinueConversationInDir(sessionID, prompt, workDir string) (*services.CLIAgentResult, error) {
-	return c.ContinueConversationWithProgress(context.Background(), sessionID, prompt, "", workDir, "", 0, nil)
+	return c.ContinueConversationWithProgress(context.Background(), sessionID, prompt, "", workDir, "", 0, "", nil)
 }
 
 func (c *CodexService) ContinueConversationWithOptions(
@@ -358,6 +359,7 @@ func (c *CodexService) StartNewConversationWithProgress(
 	ctx context.Context,
 	prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	finalPrompt := prompt
@@ -367,7 +369,7 @@ func (c *CodexService) StartNewConversationWithProgress(
 			"# USER MESSAGE\n" +
 			prompt
 	}
-	return c.StartNewConversationWithOptions(ctx, finalPrompt, codexOptionsFor(workDir, effort, sessionTimeout), emitter)
+	return c.StartNewConversationWithOptions(ctx, finalPrompt, codexOptionsFor(workDir, effort, sessionTimeout, outboundDir), emitter)
 }
 
 // ContinueConversationWithProgress continues a conversation with progress streaming.
@@ -375,17 +377,18 @@ func (c *CodexService) ContinueConversationWithProgress(
 	ctx context.Context,
 	sessionID, prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	// Codex: system prompt persists from turn 1
-	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, codexOptionsFor(workDir, effort, sessionTimeout), emitter)
+	return c.ContinueConversationWithOptions(ctx, sessionID, prompt, codexOptionsFor(workDir, effort, sessionTimeout, outboundDir), emitter)
 }
 
-func codexOptionsFor(workDir, effort string, sessionTimeout time.Duration) *clients.CodexOptions {
-	if workDir == "" && effort == "" && sessionTimeout == 0 {
+func codexOptionsFor(workDir, effort string, sessionTimeout time.Duration, outboundDir string) *clients.CodexOptions {
+	if workDir == "" && effort == "" && sessionTimeout == 0 && outboundDir == "" {
 		return nil
 	}
-	return &clients.CodexOptions{WorkDir: workDir, Effort: effort, SessionTimeout: sessionTimeout}
+	return &clients.CodexOptions{WorkDir: workDir, Effort: effort, SessionTimeout: sessionTimeout, OutboundDir: outboundDir}
 }
 
 func (c *CodexService) Model() string {

@@ -33,10 +33,10 @@ func TestCursorServiceGivesTheClientTheJobsFolder(t *testing.T) {
 	const jobFolder = "/srv/acme-api"
 	calls := map[string]func(*CursorService, string){
 		"a turn that starts": func(s *CursorService, folder string) {
-			_, _ = s.StartNewConversationWithProgress(context.Background(), "fix the login test", "be brief", folder, "", 0, nil)
+			_, _ = s.StartNewConversationWithProgress(context.Background(), "fix the login test", "be brief", folder, "", 0, "", nil)
 		},
 		"a turn that resumes": func(s *CursorService, folder string) {
-			_, _ = s.ContinueConversationWithProgress(context.Background(), "session-1", "and the signup test", "", folder, "", 0, nil)
+			_, _ = s.ContinueConversationWithProgress(context.Background(), "session-1", "and the signup test", "", folder, "", 0, "", nil)
 		},
 		"nairid's own question to the session": func(s *CursorService, folder string) {
 			_, _ = s.ContinueConversationInDir("session-1", "write the commit message", folder)

@@ -45,13 +45,13 @@ func (a *folderRecordingAgent) turn(workDir string) (*services.CLIAgentResult, e
 }
 
 func (a *folderRecordingAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.turn(workDir)
 }
 
 func (a *folderRecordingAgent) ContinueConversationWithProgress(
-	_ context.Context, _, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.turn(workDir)
 }

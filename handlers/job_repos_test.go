@@ -83,7 +83,7 @@ func TestEveryWriteOfAFollowUpKeepsTheRepos(t *testing.T) {
 type failingFolderAgent struct{ *folderAgent }
 
 func (a *failingFolderAgent) ContinueConversationWithProgress(
-	context.Context, string, string, string, string, string, time.Duration, services.ProgressEmitter,
+	context.Context, string, string, string, string, string, time.Duration, string, services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return nil, errors.New("the CLI crashed")
 }

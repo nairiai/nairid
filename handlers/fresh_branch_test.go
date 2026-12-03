@@ -26,13 +26,13 @@ type promptAgent struct {
 }
 
 func (a *promptAgent) ContinueConversationWithProgress(
-	ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, timeout time.Duration, progress services.ProgressEmitter,
+	ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, timeout time.Duration, outboundDir string, progress services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	a.messages = append(a.messages, prompt)
 	a.systemPrompts = append(a.systemPrompts, systemPrompt)
 	a.mu.Unlock()
-	return a.turnScriptAgent.ContinueConversationWithProgress(ctx, sessionID, prompt, systemPrompt, workDir, effort, timeout, progress)
+	return a.turnScriptAgent.ContinueConversationWithProgress(ctx, sessionID, prompt, systemPrompt, workDir, effort, timeout, outboundDir, progress)
 }
 
 func (a *promptAgent) lastTurn() (message, systemPrompt string) {

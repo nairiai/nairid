@@ -27,6 +27,7 @@ type folderAgent struct {
 	kinds     []string
 	workDirs  []string
 	prompts   []string
+	outbound  []string // the job's outbound folder each turn was given
 	session   string
 	writeTo   string // a repo folder in the job folder, as acme/web
 	duringRun func(workDir string)
@@ -34,11 +35,12 @@ type folderAgent struct {
 	toolRun   func(ctx context.Context, workDir string) // gets the context the tool's command is built with
 }
 
-func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*services.CLIAgentResult, error) {
+func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir, outboundDir string) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	a.kinds = append(a.kinds, kind)
 	a.workDirs = append(a.workDirs, workDir)
 	a.prompts = append(a.prompts, prompt)
+	a.outbound = append(a.outbound, outboundDir)
 	session, writeTo, duringRun, toolRun, runErr := a.session, a.writeTo, a.duringRun, a.toolRun, a.runErr
 	a.mu.Unlock()
 	if toolRun != nil {
@@ -62,15 +64,15 @@ func (a *folderAgent) turn(ctx context.Context, kind, prompt, workDir string) (*
 }
 
 func (a *folderAgent) StartNewConversationWithProgress(
-	ctx context.Context, prompt, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, prompt, _, workDir, _ string, _ time.Duration, outboundDir string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
-	return a.turn(ctx, "start", prompt, workDir)
+	return a.turn(ctx, "start", prompt, workDir, outboundDir)
 }
 
 func (a *folderAgent) ContinueConversationWithProgress(
-	ctx context.Context, _, prompt, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, _, prompt, _, workDir, _ string, _ time.Duration, outboundDir string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
-	return a.turn(ctx, "continue", prompt, workDir)
+	return a.turn(ctx, "continue", prompt, workDir, outboundDir)
 }
 
 func (a *folderAgent) Model() string     { return "" }

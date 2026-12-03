@@ -63,13 +63,13 @@ func (a *scriptedAgent) run() (*services.CLIAgentResult, error) {
 }
 
 func (a *scriptedAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.run()
 }
 
 func (a *scriptedAgent) ContinueConversationWithProgress(
-	_ context.Context, _, _, _, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, _, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.run()
 }

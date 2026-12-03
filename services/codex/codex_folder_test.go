@@ -13,10 +13,10 @@ func TestCodexServiceGivesTheClientTheJobsFolder(t *testing.T) {
 	const jobFolder = "/home/agentrunner/.eksec_worktrees/acme-api/j1"
 	calls := map[string]func(*CodexService){
 		"a turn that starts": func(s *CodexService) {
-			_, _ = s.StartNewConversationWithProgress(context.Background(), "fix the login test", "be brief", jobFolder, "high", 0, nil)
+			_, _ = s.StartNewConversationWithProgress(context.Background(), "fix the login test", "be brief", jobFolder, "high", 0, "", nil)
 		},
 		"a turn that resumes": func(s *CodexService) {
-			_, _ = s.ContinueConversationWithProgress(context.Background(), "thread-1", "and the signup test", "", jobFolder, "high", 0, nil)
+			_, _ = s.ContinueConversationWithProgress(context.Background(), "thread-1", "and the signup test", "", jobFolder, "high", 0, "", nil)
 		},
 		"nairid's own question to the session": func(s *CodexService) {
 			_, _ = s.ContinueConversationInDir("thread-1", "write the commit message", jobFolder)
@@ -66,8 +66,8 @@ func TestCodexServiceWithNoFolderPassesTheOptionsOfBefore(t *testing.T) {
 	}
 	service := NewCodexService(client, t.TempDir(), "")
 
-	_, _ = service.StartNewConversationWithProgress(context.Background(), "hello", "", "", "", 0, nil)
-	_, _ = service.ContinueConversationWithProgress(context.Background(), "thread-1", "hello", "", "", "", 0, nil)
+	_, _ = service.StartNewConversationWithProgress(context.Background(), "hello", "", "", "", 0, "", nil)
+	_, _ = service.ContinueConversationWithProgress(context.Background(), "thread-1", "hello", "", "", "", 0, "", nil)
 	_, _ = service.ContinueConversationInDir("thread-1", "write the commit message", "")
 
 	if len(got) != 3 {

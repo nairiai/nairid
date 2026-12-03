@@ -61,13 +61,13 @@ func (a *promptRecordingAgent) record(prompt, systemPrompt string) (*services.CL
 }
 
 func (a *promptRecordingAgent) StartNewConversationWithProgress(
-	_ context.Context, prompt, systemPrompt, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, prompt, systemPrompt, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.record(prompt, systemPrompt)
 }
 
 func (a *promptRecordingAgent) ContinueConversationWithProgress(
-	_ context.Context, _, prompt, systemPrompt, _, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, prompt, systemPrompt, _, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.record(prompt, systemPrompt)
 }
