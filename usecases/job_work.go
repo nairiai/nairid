@@ -205,6 +205,7 @@ func (g *GitUseCase) PullRequestOfBranch(dir, branch string) (clients.PullReques
 
 // StartFreshBranch puts dir on a new job branch made from origin's newest default branch, and returns
 // it. The branch dir was on keeps all its commits, and git refuses the switch rather than drop a file.
+// The fetch prunes, so a branch deleted on GitHub no longer counts its commits as on GitHub.
 func (g *GitUseCase) StartFreshBranch(dir string) (string, error) {
 	dir = g.folder(dir)
 	if err := g.gitClient.FetchOrigin(); err != nil {
