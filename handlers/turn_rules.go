@@ -32,6 +32,7 @@ type TurnRulesInput struct {
 	HasRepository bool
 	MessageLink   string // "" for a job with no thread, such as one from the public API or the dashboard
 	OpenPRURL     string
+	Repos         []models.JobRepo // the repos of a job laid out in a job folder
 }
 
 // TurnRules is the fixed text the tool gets with every turn.
@@ -42,7 +43,7 @@ func TurnRules(in TurnRulesInput) string {
 	case !in.HasRepository:
 		return noRepoRule
 	}
-	rules := fmt.Sprintf(mayChangeCodeRuleStart, pullRequestFooterLine(in.MessageLink))
+	rules := fmt.Sprintf(mayChangeCodeRuleStart, pullRequestFooterLine(in.MessageLink)) + jobFolderRule(in.Repos)
 	if in.OpenPRURL != "" {
 		rules += fmt.Sprintf(openPullRequestLine, in.OpenPRURL)
 	}

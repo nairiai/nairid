@@ -42,6 +42,10 @@ type MessageHandler struct {
 	secureMode bool
 	// Messages whose thread was told that their turn waits, so a retry does not tell again.
 	waitingTold sync.Map
+	// Set for an agent with two or more repos: its new jobs get a job folder.
+	jobFolders JobFolderMaker
+	// Starts that wait for their job folder, by message.
+	heldStarts sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -275,6 +279,15 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	previous, _ := mh.appState.GetJobData(payload.JobID)
 	secureModeTold := previous != nil && previous.SecureModeTold
 
+	var inJobFolder *jobFolderStart
+	if mh.startsInJobFolder(previous) {
+		var err error
+		if inJobFolder, err = mh.startInJobFolder(payload, previous); inJobFolder == nil {
+			return err
+		}
+		defer inJobFolder.done()
+	}
+
 	// Send processing message notification that agent is starting to process
 	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
@@ -282,16 +295,20 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	log.Info("🚀 Starting new conversation for job %s (message %d chars)", payload.JobID, len(payload.Message))
-	if mh.onNewJob != nil {
+	if mh.onNewJob != nil && inJobFolder == nil {
 		mh.onNewJob()
 	}
 
 	// Prepare Git environment for new conversation - FAIL if this doesn't work
 	// Use worktrees if MAX_CONCURRENCY > 1 for concurrent job processing
 	var branchName, worktreePath string
+	var jobRepos []models.JobRepo
 	var err error
 
-	if mh.gitUseCase.ShouldUseWorktrees() {
+	if inJobFolder != nil {
+		log.Info("📁 Job %s works in its job folder %s", payload.JobID, inJobFolder.folder)
+		branchName, worktreePath, jobRepos = inJobFolder.branchName, inJobFolder.folder, inJobFolder.repos
+	} else if mh.gitUseCase.ShouldUseWorktrees() {
 		log.Info("🌳 Using worktree mode for concurrent job processing")
 		branchName, worktreePath, err = mh.gitUseCase.PrepareForNewConversationWithWorktree(payload.JobID, payload.Message)
 	} else if keepErr := mh.keepWorkInSharedClone(); keepErr != nil {
@@ -342,6 +359,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(earlier),
+		Repos:         jobRepos,
 	})
 	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
@@ -368,6 +386,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}); err != nil {
@@ -457,6 +476,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SecureModeTold = secureModeTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
+		stoppedJob.Repos = jobRepos
 		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
 		stoppedJob.LastTurnAt = time.Now()
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
@@ -491,6 +511,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			UpdatedAt:          time.Now(),
 			StartedAt:          startedAt,
 			PullRequests:       pullRequests,
+			Repos:              jobRepos,
 			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 			LastTurnAt:         time.Now(),
 		}
@@ -559,6 +580,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}
@@ -586,6 +608,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 // jobWorkspaceExists reports whether a reply could run in the job's worktree or branch. It checks what
 // recovery checks, so a job swept from disk is not continued.
 func (mh *MessageHandler) jobWorkspaceExists(job *models.JobData) bool {
+	if usesJobFolder(job) {
+		return usecases.JobReposExist(job.Repos)
+	}
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return true
 	}
@@ -610,6 +635,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if !exists {
 		log.Info("⚠️ JobID %s not found in AppState, leaving message %s to the poller", payload.JobID, payload.ProcessedMessageID)
 		return errLeftForPoller
+	}
+	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
+		return mh.endJobFolderJob(payload.JobID)
 	}
 
 	// Send processing message notification that agent is starting to process
@@ -645,7 +673,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// Assert that BranchName is never empty (only in repo mode)
 	keepFolder := false
-	if repoContext.IsRepoMode {
+	if repoContext.IsRepoMode && usesJobFolder(jobData) {
+		// Each repo folder stays as the agent left it: nothing in the job folder is reset, pulled or set aside.
+		keepFolder = true
+	} else if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
 		// Handle worktree mode vs regular branch mode
@@ -826,6 +857,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(jobData),
+		Repos:         jobData.Repos,
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 
@@ -1012,7 +1044,11 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 	var prStatus string
 	var err error
 
-	if jobData.PullRequestID == "none" {
+	if usesJobFolder(&jobData) {
+		// Its PRs are in several repos, and nairid does not look them up yet: only inactivity ends it.
+		log.Info("ℹ️ Job %s has a job folder - using inactivity timeout only", jobID)
+		prStatus = "no_pr"
+	} else if jobData.PullRequestID == "none" {
 		// We already know this job has no PR - skip API calls entirely
 		log.Info("ℹ️ Job %s has no PR (cached) - using inactivity timeout only", jobID)
 		prStatus = "no_pr"
@@ -1341,6 +1377,7 @@ func (mh *MessageHandler) PersistQueuedMessage(msg models.BaseMessage) error {
 		if err := unmarshalPayload(msg.Payload, &payload); err != nil {
 			return fmt.Errorf("failed to unmarshal StartConversation payload: %w", err)
 		}
+		mh.noteMessageSeen(payload.ProcessedMessageID)
 
 		queuedMsg := models.QueuedMessage{
 			ProcessedMessageID: payload.ProcessedMessageID,
