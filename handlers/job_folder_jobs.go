@@ -17,7 +17,7 @@ import (
 // The texts a thread gets when a job of an agent with two or more repos cannot start or go on.
 const (
 	diskFullWaitsText      = "This server is almost full, so the job cannot start yet. Nairi will try again."
-	diskFullGaveUpText     = "This server is still full, so the job did not start. Free some space, then send your message again."
+	diskFullGaveUpText     = "This server is still full, so the job did not start. %s, then send your message again."
 	reposBeingClonedText   = "This agent is still getting its repositories ready, so the job cannot start yet. Nairi will try again."
 	reposNotReadyText      = "This agent could not get all its repositories ready, so the job did not start. Check the agent's repositories, then send your message again."
 	jobFolderJobEndsText   = "This job ended: its repository folders are no longer all on this agent. Send your message again to start a new job."
@@ -25,6 +25,15 @@ const (
 	jobStartHoldLimit      = 55 * time.Minute
 	jobStartHoldForgetTime = 2 * time.Hour
 )
+
+// diskFullGaveUpNotice says what the person can do about a full disk: free space on their own machine, or ask
+// Nairi when Nairi runs the agent (managed mode).
+func diskFullGaveUpNotice() string {
+	if clients.AgentExecUser() != "" {
+		return fmt.Sprintf(diskFullGaveUpText, "Contact Nairi support")
+	}
+	return fmt.Sprintf(diskFullGaveUpText, "Free some space")
+}
 
 // errJobStartWaits: the job's folder cannot be made yet. The message stays unanswered and comes again.
 var errJobStartWaits = errors.New("the job folder cannot be made yet")
@@ -75,7 +84,7 @@ func (mh *MessageHandler) startInJobFolder(payload models.StartConversationPaylo
 	folder, repos, done, err := mh.jobFolders.MakeJobFolder(payload.JobID)
 	switch {
 	case errors.Is(err, usecases.ErrDiskAlmostFull):
-		return nil, mh.holdJobStart(payload, diskFullWaitsText, diskFullGaveUpText, false)
+		return nil, mh.holdJobStart(payload, diskFullWaitsText, diskFullGaveUpNotice(), false)
 	case errors.Is(err, usecases.ErrReposBeingCloned):
 		return nil, mh.holdJobStart(payload, reposBeingClonedText, reposNotReadyText, false)
 	case errors.Is(err, usecases.ErrReposNotCloned):
