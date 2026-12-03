@@ -996,74 +996,11 @@ func (mh *MessageHandler) handleCheckIdleJobs(msg models.BaseMessage) error {
 func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData) error {
 	log.Info("📋 Starting to check idleness for job %s", jobID)
 
-	var prStatus string
-	var err error
-
-	if jobData.PullRequestID == "none" {
-		// We already know this job has no PR - skip API calls entirely
-		log.Info("ℹ️ Job %s has no PR (cached) - using inactivity timeout only", jobID)
-		prStatus = "no_pr"
-	} else if jobData.PullRequestID != "" {
-		log.Info("ℹ️ Using stored PR ID %s for job %s", jobData.PullRequestID, jobID)
-		prStatus, err = mh.gitUseCase.CheckPRStatusByID(jobData.PullRequestID)
-		if err != nil {
-			log.Error("❌ Failed to check PR status by ID %s: %v", jobData.PullRequestID, err)
-			return fmt.Errorf("failed to check PR status by ID %s: %w", jobData.PullRequestID, err)
-		}
-	} else {
-		log.Info("ℹ️ No stored PR ID for job %s, using branch-based check", jobID)
-		prStatus, err = mh.gitUseCase.CheckPRStatus(jobData.BranchName)
-		if err != nil {
-			log.Error("❌ Failed to check PR status for branch %s: %v", jobData.BranchName, err)
-			return fmt.Errorf("failed to check PR status for branch %s: %w", jobData.BranchName, err)
-		}
-
-		// Cache the "no PR" result so future idle checks skip API calls entirely
-		if prStatus == "no_pr" {
-			log.Info("📋 Caching 'no PR' result for job %s to avoid future API calls", jobID)
-			jobData.PullRequestID = "none"
-			// jobData is a snapshot; writing it back whole could revert a concurrent
-			// status change to completed and leak the job's dispatcher worker slot.
-			if _, updateErr := mh.appState.SetJobPullRequestID(jobID, "none"); updateErr != nil {
-				log.Error("❌ Failed to cache no-PR status for job %s: %v", jobID, updateErr)
-				// Non-fatal - continue with the idle check
-			}
-		}
-	}
-
-	var reason string
-	var shouldComplete bool
-
-	// First check if job has been inactive for 25 hours (regardless of PR status)
-	inactivityThreshold := 25 * time.Hour
-	if time.Since(jobData.UpdatedAt) > inactivityThreshold {
+	// A merged or closed PR does not end a job: the next message continues it on a fresh branch.
+	reason := "Job complete - Thread is inactive"
+	shouldComplete := time.Since(jobData.UpdatedAt) > 25*time.Hour
+	if shouldComplete {
 		log.Info("⏰ Job %s has been inactive for more than 25 hours - marking as complete", jobID)
-		reason = "Job complete - Thread is inactive"
-		shouldComplete = true
-	} else {
-		// Job is still within active window, check PR status
-		switch prStatus {
-		case "merged":
-			reason = "Job complete - Pull request was merged"
-			if merger := mh.resolvePRMerger(jobID, jobData); merger != "" {
-				reason = fmt.Sprintf("Job complete - Pull request was merged by %s", merger)
-			}
-			shouldComplete = true
-			log.Info("✅ Job %s PR was merged - marking as complete", jobID)
-		case "closed":
-			reason = "Job complete - Pull request was closed"
-			shouldComplete = true
-			log.Info("✅ Job %s PR was closed - marking as complete", jobID)
-		case "open":
-			log.Info("ℹ️ Job %s has open PR - not marking as complete", jobID)
-			shouldComplete = false
-		case "no_pr":
-			log.Info("ℹ️ Job %s has no PR - not marking as complete (still within 25-hour activity window)", jobID)
-			shouldComplete = false
-		default:
-			log.Info("ℹ️ Job %s PR status unclear (%s) - keeping active", jobID, prStatus)
-			shouldComplete = false
-		}
 	}
 
 	if shouldComplete {
@@ -1122,28 +1059,6 @@ func (mh *MessageHandler) claimCompletion(jobID string) (release func(), claimed
 		return nil, false
 	}
 	return func() { mh.jobEvictor.ReleaseCompletion(jobID) }, true
-}
-
-// resolvePRMerger returns the display name of the user who merged the job's PR,
-// using the stored PR ID when available and falling back to the branch name.
-// Returns an empty string (and logs a warning) on any lookup failure so the
-// caller can fall back to the plain "Pull request was merged" message.
-func (mh *MessageHandler) resolvePRMerger(jobID string, jobData models.JobData) string {
-	var merger string
-	var err error
-
-	if jobData.PullRequestID != "" && jobData.PullRequestID != "none" {
-		merger, err = mh.gitUseCase.GetPRMergedByID(jobData.PullRequestID)
-	} else {
-		merger, err = mh.gitUseCase.GetPRMergedBy(jobData.BranchName)
-	}
-
-	if err != nil {
-		log.Warn("⚠️ Failed to resolve PR merger for job %s: %v", jobID, err)
-		return ""
-	}
-
-	return merger
 }
 
 func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {

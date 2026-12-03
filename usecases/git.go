@@ -841,56 +841,6 @@ func (g *GitUseCase) CheckPRStatus(branchName string) (string, error) {
 	return prStatus, nil
 }
 
-func (g *GitUseCase) CheckPRStatusByID(prID string) (string, error) {
-	log.Info("📋 Starting to check PR status by ID: %s", prID)
-
-	// Check if we're in repo mode
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		log.Info("📦 No-repo mode: Skipping PR status check by ID")
-		return "no_pr", nil
-	}
-
-	// Get PR status directly by PR ID using GitHub CLI
-	prStatus, err := g.gitClient.GetPRStateByID(prID)
-	if err != nil {
-		log.Error("❌ Failed to get PR state for PR ID %s: %v", prID, err)
-		return "", fmt.Errorf("failed to get PR state by ID: %w", err)
-	}
-
-	log.Info("📋 Completed successfully - PR status for ID %s: %s", prID, prStatus)
-	return prStatus, nil
-}
-
-// GetPRMergedBy returns the display name of the user who merged the PR for the
-// given branch, or an empty string when it can't be determined.
-func (g *GitUseCase) GetPRMergedBy(branchName string) (string, error) {
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		log.Info("📦 No-repo mode: Skipping PR merger lookup")
-		return "", nil
-	}
-
-	if branchName == "" {
-		log.Info("ℹ️ Empty branch name - skipping PR merger lookup")
-		return "", nil
-	}
-
-	return g.gitClient.GetPRMergedBy(branchName)
-}
-
-// GetPRMergedByID returns the display name of the user who merged the PR with
-// the given ID, or an empty string when it can't be determined.
-func (g *GitUseCase) GetPRMergedByID(prID string) (string, error) {
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		log.Info("📦 No-repo mode: Skipping PR merger lookup by ID")
-		return "", nil
-	}
-
-	return g.gitClient.GetPRMergedByID(prID)
-}
-
 func (g *GitUseCase) CleanupStaleBranches() error {
 	log.Info("📋 Starting to cleanup stale nairid/eksecd branches")
 
