@@ -58,7 +58,7 @@ func RecoverJobs(
 		if jobAge > 24*time.Hour {
 			log.Info("🗑️ Removing stale job %s (age: %v)", jobID, jobAge)
 			if messageHandler != nil {
-				messageHandler.saveBeforeJobEnds(jobData)
+				messageHandler.saveBeforeJobEnds(jobData, false)
 			}
 			// Clean up worktree if present for stale jobs
 			if jobData.WorktreePath != "" {

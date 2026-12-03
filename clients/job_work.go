@@ -264,6 +264,20 @@ func (g *GitClient) KeepCommitsNotOnOrigin(branch string) {
 	log.Warn("📌 Commits on %s that are not on GitHub are kept under %s", branch, ref)
 }
 
+// KeepHeadIn keeps the commit dir is on under KeptRefs, so commits on no branch outlive the folder.
+func (g *GitClient) KeepHeadIn(dir string) error {
+	commit, err := repoGitOutput(dir, "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return fmt.Errorf("failed to read the commit of %s: %w", dir, err)
+	}
+	ref := KeptRefs + time.Now().UTC().Format("20060102-150405") + "-" + commit[:min(7, len(commit))]
+	if _, err := repoGitOutput(dir, "update-ref", ref, commit); err != nil {
+		return fmt.Errorf("failed to keep the commit of %s: %w", dir, err)
+	}
+	log.Warn("📌 Commits on no branch in %s that are not on GitHub are kept under %s", dir, ref)
+	return nil
+}
+
 // refInFiles reads a ref of the repository at repo from its files, without running git. found is false
 // when the ref is not stored there in a form this reads.
 func refInFiles(repo, ref string) (commit string, found bool) {

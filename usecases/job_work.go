@@ -157,6 +157,12 @@ func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 	return g.gitClient.SetAsideIn(g.folder(dir), owner)
 }
 
+// KeepCommitsOnNoBranch keeps the commit dir is on under nairid's kept refs, for a folder on no branch
+// that is about to be removed.
+func (g *GitUseCase) KeepCommitsOnNoBranch(dir string) error {
+	return g.gitClient.KeepHeadIn(g.folder(dir))
+}
+
 // BringWorkBack puts owner's set-aside work back into dir, oldest first, only while dir holds nothing
 // else. Either every piece goes back and only then are their refs dropped, or the folder is brought
 // back to what it held before and every piece is returned, still set aside.

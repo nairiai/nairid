@@ -131,7 +131,7 @@ func (mh *MessageHandler) finishStoppedTurn(
 			return err
 		}
 		if mh.saveUnfinishedWork(jobData) {
-			mh.setAsideBeforeRemoval(jobData)
+			mh.setAsideBeforeRemoval(jobData, jobData.JobID)
 		}
 		if jobData.WorktreePath != "" {
 			if err := mh.gitUseCase.CleanupJobWorktree(jobData.WorktreePath, jobData.BranchName); err != nil {

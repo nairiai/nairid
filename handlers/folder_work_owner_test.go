@@ -74,6 +74,12 @@ func keptLocally(r *safetyNetRepo, file string) bool {
 	return false
 }
 
+// fileIn says whether dir holds file: the shared clone of one job at a time is left as it is when a job goes.
+func fileIn(dir, file string) bool {
+	_, err := os.Stat(filepath.Join(dir, file))
+	return err == nil
+}
+
 func noticesAbout(notices []string, words ...string) []string {
 	return slices.DeleteFunc(slices.Clone(notices), func(text string) bool {
 		return !slices.ContainsFunc(words, func(word string) bool { return strings.Contains(text, word) })
@@ -124,8 +130,10 @@ func TestALaterJobsWorkIsNotSavedForAJobAnOlderVersionLeftInProgress(t *testing.
 
 // A job 0.0.143 left in progress owns the work in its folder only while the folder is on the job's own branch.
 // Here the folder is on a person's branch, on the default branch, or on no branch, with a commit and a file. After
-// the update the job's message runs again: nothing is committed or pushed, no thread is told, and the commit and
-// the file stay in the agent's clone.
+// the update the job's message runs again: the file is set aside as no job's, never committed or pushed. With one
+// job at a time the turn then runs on the job's branch, as every follow-up there does: nothing reaches GitHub, no
+// thread is told, and the commit stays in the agent's clone. In a folder of its own the turn runs where the folder
+// is, as every turn there does, and its end saves what the turn leaves by the usual rules.
 func TestWorkOffTheJobsOwnBranchIsNotSavedForAJobAnOlderVersionLeftInProgress(t *testing.T) {
 	places := []struct {
 		name string
@@ -158,6 +166,15 @@ func TestWorkOffTheJobsOwnBranchIsNotSavedForAJobAnOlderVersionLeftInProgress(t 
 
 				recoverAtStart(t, r)
 
+				if branches := remoteBranchesWith(r, "person-file.txt"); len(branches) > 0 {
+					t.Errorf("the file reached GitHub on %v", branches)
+				}
+				if !keptLocally(r, "person-file.txt") || r.setAside("no-job") == "" {
+					t.Error("the file was not set aside as no job's")
+				}
+				if setup.maxConcurrency != "1" {
+					return
+				}
 				if after := r.remoteBranches(); after != remoteBefore {
 					t.Errorf("GitHub changed:\nbefore %s\nafter  %s", remoteBefore, after)
 				}
@@ -167,13 +184,8 @@ func TestWorkOffTheJobsOwnBranchIsNotSavedForAJobAnOlderVersionLeftInProgress(t 
 				if got := r.job("j1").BranchName; got != job.BranchName {
 					t.Errorf("the job's branch became %s, want %s", got, job.BranchName)
 				}
-				for _, file := range []string{"person-commit.txt", "person-file.txt"} {
-					if !keptLocally(r, file) {
-						t.Errorf("%s is not kept in the agent's clone", file)
-					}
-				}
-				if r.setAside("no-job") == "" {
-					t.Error("the file was not set aside as no job's")
+				if !keptLocally(r, "person-commit.txt") {
+					t.Error("the commit is not kept in the agent's clone")
 				}
 			})
 		}
@@ -215,7 +227,8 @@ func arrangeCutTurnOnDefaultBranch(t *testing.T, r *safetyNetRepo, sessionLess, 
 
 // The start path never pushes the default branch. A start run again (several jobs at a time) and a job too old to
 // recover (both setups), whose cut turn left its folder on the default branch: this version's job gets its work on
-// a new branch of its own, told once; a job 0.0.143 left in progress gets nothing pushed, and its work is kept.
+// a new branch of its own, told once; a job 0.0.143 left in progress gets nothing pushed, and its work is kept
+// (with one job at a time the shared clone is left as it is, for the next turn to set aside).
 func TestAStartNeverPushesTheDefaultBranch(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -258,7 +271,7 @@ func TestAStartNeverPushesTheDefaultBranch(t *testing.T) {
 					t.Errorf("the thread was told %q", notices)
 				}
 				for _, file := range []string{"cut-commit.txt", "cut-file.txt"} {
-					if !keptLocally(r, file) {
+					if !keptLocally(r, file) && !fileIn(r.repo, file) {
 						t.Errorf("%s is not kept in the agent's clone", file)
 					}
 				}
@@ -411,3 +424,4 @@ func TestTheLinesOfStartTimeSavesAreDeliveredOnceTheSenderRuns(t *testing.T) {
 		t.Errorf("the sender delivered %q, want %q", sent, want)
 	}
 }
+
