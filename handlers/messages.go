@@ -413,13 +413,13 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Otherwise, fall back to the built-in defaults
 	var systemPrompt string
 	if payload.SystemPrompt != "" {
-		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath)
+		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath, jobRepos)
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 		systemPrompt = AppendModeInstructions(systemPrompt, payload.Mode)
 	} else {
-		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath)
+		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		if mh.claudeService.AgentName() == "cursor" {
-			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath)
+			systemPrompt = GetCursorSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
 		}
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 	}
