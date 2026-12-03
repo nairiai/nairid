@@ -44,6 +44,8 @@ type MessageHandler struct {
 	waitingTold sync.Map
 	// Where the folder of each look-only job stood when its running turn began.
 	lookOnlyMarks sync.Map
+	// Jobs whose thread was told that a pull in their folder could not be undone.
+	pullNotUndoneTold sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -640,6 +642,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// Assert that BranchName is never empty (only in repo mode)
 	keepFolder := false
 	branchDeleted := false
+	movedOffBranchNote := ""
 	if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
 
@@ -664,7 +667,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
 			err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName)
 			if errors.Is(err, clients.ErrPullConflict) {
-				keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+				movedOffBranchNote = mh.moveWorkOffConflictingBranch(jobData)
+				keepFolder = movedOffBranchNote == ""
 				err = nil
 			}
 			if remoteBranchDeleted(err) {
@@ -691,7 +695,8 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if jobData.WorktreePath == "" {
 		err := mh.gitUseCase.PullLatestChanges()
 		if errors.Is(err, clients.ErrPullConflict) {
-			keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+			movedOffBranchNote = mh.moveWorkOffConflictingBranch(jobData)
+			keepFolder = movedOffBranchNote == ""
 			err = nil
 		}
 		if remoteBranchDeleted(err) {
@@ -704,9 +709,11 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			log.Info("✅ Pulled latest changes from remote")
 		}
 	}
-	freshBranch := ""
+	freshBranch := movedOffBranchNote
 	if repoContext.IsRepoMode && !keepFolder {
-		freshBranch = mh.startFreshBranchIfPRIsDone(jobData, branchDeleted)
+		if freshBranch == "" {
+			freshBranch = mh.startFreshBranchIfPRIsDone(jobData, branchDeleted)
+		}
 		mh.bringBackJobWork(*jobData, payload.ProcessedMessageID)
 	}
 

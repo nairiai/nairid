@@ -23,6 +23,8 @@ var (
 	ErrWorkNotStaged = errors.New("the files could not be added")
 	ErrCommitRefused = errors.New("the commit was refused")
 	ErrPushRefused   = errors.New("the push was refused")
+	// ErrFolderNotRead: git could not say what the folder holds, so nothing in it was touched.
+	ErrFolderNotRead = errors.New("the folder could not be read")
 )
 
 // SavedWork says what SaveJobWork did.
@@ -48,7 +50,7 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 	}
 	work, err := g.gitClient.FolderWorkIn(dir)
 	if err != nil {
-		return SavedWork{Branch: jobBranch, FilesLeft: true}, err
+		return SavedWork{Branch: jobBranch, FilesLeft: true}, fmt.Errorf("%w: %w", ErrFolderNotRead, err)
 	}
 	if !work.Unsaved() {
 		return SavedWork{Branch: g.branchToLookUp(dir, work.Branch, jobBranch)}, nil
@@ -125,6 +127,12 @@ func (g *GitUseCase) MoveWorkOffConflictingBranch(dir string) (string, error) {
 	}
 	log.Warn("🌿 The job's commits conflict with new commits on GitHub; they go to the new branch %s", branch)
 	return branch, nil
+}
+
+// UndoStoppedPull undoes a pull in dir ("" for the repository itself) that stopped and was not undone.
+// See clients.GitClient.UndoStoppedPullIn.
+func (g *GitUseCase) UndoStoppedPull(dir string) error {
+	return g.gitClient.UndoStoppedPullIn(g.folder(dir))
 }
 
 func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {

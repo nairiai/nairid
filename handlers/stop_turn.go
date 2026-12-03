@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"nairid/clients"
 	"nairid/core"
 	"nairid/core/log"
 	"nairid/models"
@@ -231,6 +232,10 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 	}
 	if errors.Is(err, errFolderNotSafe) {
 		mh.tellTurnWaits(jobID, processedMessageID)
+		return
+	}
+	if errors.Is(err, clients.ErrPullNotUndone) {
+		mh.tellPullNotUndone(jobID, processedMessageID)
 		return
 	}
 	if errors.Is(err, errLeftForPoller) {
