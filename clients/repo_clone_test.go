@@ -3,11 +3,15 @@
 package clients
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -19,6 +23,7 @@ const (
 	webAddress   = "https://github.com/acme/web.git"
 	webTempName  = ".web+nairid-clone"
 	otherAddress = "https://github.com/acme/other.git"
+	testDiskFull = 95
 )
 
 // hostedCloneSetup is a hosted agent's owner folder, with a fake agent user and acme/web on the fake GitHub.
@@ -41,7 +46,7 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 	ownerDir, fake := hostedCloneSetup(t)
 	logs := testsupport.CaptureLog(t)
 
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 
@@ -51,6 +56,9 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 	}
 	if strings.Contains(fake.SudoCalls(), testLogin) {
 		t.Error("the login is in sudo's command line, which every process list shows")
+	}
+	if !strings.Contains(fake.SudoCalls(), "clone --quiet") {
+		t.Error("the clone did not run through sudo")
 	}
 	for _, args := range fake.GitArgs() {
 		if strings.Contains(args, testLogin) {
@@ -81,7 +89,7 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 // for github.com only, and before any helper of the agent user's own config.
 func TestCloneRepoAsAgentUser_TheCloneAsksItsEnvForTheLoginToGitHubOnly(t *testing.T) {
 	ownerDir, _ := hostedCloneSetup(t)
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 	userConfig := filepath.Join(resolvedTempDir(t), "gitconfig")
@@ -109,7 +117,8 @@ func TestCloneRepoAsAgentUser_TheCloneAsksItsEnvForTheLoginToGitHubOnly(t *testi
 func TestCloneRepoAsAgentUser_AFailureHoldsNoLoginAndLeavesNothing(t *testing.T) {
 	ownerDir, _ := hostedCloneSetup(t)
 
-	err := CloneRepoAsAgentUser(ownerDir, ".gone+nairid-clone", "gone", "https://github.com/acme/gone.git")
+	gone := "https://github.com/acme/gone.git"
+	err := CloneRepoAsAgentUser(ownerDir, ".gone+nairid-clone", "gone", gone, testDiskFull)
 
 	if err == nil {
 		t.Fatal("cloning a repo that is not there succeeded")
@@ -134,7 +143,7 @@ func TestCloneRepoAsAgentUser_RunsNoHook(t *testing.T) {
 	}
 	ownerDir, _ := hostedCloneSetup(t, "init.templateDir="+template)
 
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 
@@ -147,7 +156,7 @@ func TestCloneRepoAsAgentUser_MakesAHalfMadeCloneAgain(t *testing.T) {
 	ownerDir, _ := hostedCloneSetup(t)
 	writeTestFile(t, filepath.Join(ownerDir, webTempName, ".git", "half"))
 
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 
@@ -167,7 +176,7 @@ func TestCloneRepoAsAgentUser_RemovesALinkPlantedAtItsTemporaryNameNotWhatItPoin
 		t.Fatal(err)
 	}
 
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 
@@ -181,13 +190,18 @@ func TestCloneRepoAsAgentUser_RemovesALinkPlantedAtItsTemporaryNameNotWhatItPoin
 
 // The clone takes its folder only while nothing is there, also when something comes there during the clone.
 func TestCloneRepoAsAgentUser_NeverReplacesWhatIsThere(t *testing.T) {
-	for _, put := range []string{"folder", "file", "link"} {
+	for _, put := range []string{"folder", "file", "link", "dangling link"} {
 		t.Run(put, func(t *testing.T) {
 			ownerDir, _ := hostedCloneSetup(t)
 			target := filepath.Join(ownerDir, "web")
 			kept := filepath.Join(resolvedTempDir(t), "keep.txt")
 			writeTestFile(t, kept)
+			nowhere := filepath.Join(filepath.Dir(kept), "nowhere")
 			switch put {
+			case "dangling link":
+				if err := os.Symlink(nowhere, target); err != nil {
+					t.Fatal(err)
+				}
 			case "folder":
 				writeTestFile(t, filepath.Join(target, "work.txt"))
 			case "file":
@@ -198,13 +212,18 @@ func TestCloneRepoAsAgentUser_NeverReplacesWhatIsThere(t *testing.T) {
 				}
 			}
 
-			if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err == nil {
+			if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err == nil {
 				t.Fatal("the clone succeeded with something in its folder")
 			}
 
 			if put == "folder" {
 				if entries, _ := os.ReadDir(target); len(entries) != 1 {
 					t.Errorf("the folder holds %v, want only its own file", entries)
+				}
+			}
+			if put == "dangling link" {
+				if got, err := os.Readlink(target); err != nil || got != nowhere {
+					t.Errorf("the link points to %q (%v), want %q", got, err, nowhere)
 				}
 			}
 			if entries, _ := os.ReadDir(filepath.Dir(kept)); len(entries) != 1 || !exists(kept) {
@@ -224,7 +243,7 @@ func TestCloneRepoAsAgentUser_RefusesAFolderReachedThroughALink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := CloneRepoAsAgentUser(link, webTempName, "web", webAddress); err == nil {
+	if err := CloneRepoAsAgentUser(link, webTempName, "web", webAddress, testDiskFull); err == nil {
 		t.Error("the clone through a link succeeded")
 	}
 	if exists(filepath.Join(ownerDir, "web")) {
@@ -232,26 +251,226 @@ func TestCloneRepoAsAgentUser_RefusesAFolderReachedThroughALink(t *testing.T) {
 	}
 }
 
-func TestCloneRepoAsAgentUser_EndsAtItsTimeout(t *testing.T) {
-	ownerDir, _ := hostedCloneSetup(t)
-	hangingGit := filepath.Join(resolvedTempDir(t), "git")
-	script := "#!/bin/sh\ncase \" $* \" in *\" clone \"*) sleep 30;; esac\nexit 1\n"
-	if err := os.WriteFile(hangingGit, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+// hangingGit puts a git first on PATH whose clone starts a child, makes its folder, runs more and waits for
+// the child. It gives the files with the pids of the clone and of its child.
+func hangingGit(t *testing.T, more string) (gitPID, childPID string) {
+	t.Helper()
+	dir := resolvedTempDir(t)
+	gitPID, childPID = filepath.Join(dir, "git.pid"), filepath.Join(dir, "child.pid")
+	testsupport.PutFirstOnPath(t, "git", "#!/bin/sh\necho $$ > "+gitPID+"\nsleep 120 &\necho $! > "+childPID+"\n"+
+		"for arg; do last=$arg; done\nmkdir -p \"$last\"\n"+more+"\nwait\n")
+	return gitPID, childPID
+}
+
+func setCloneLimits(t *testing.T, timeout, grace time.Duration) {
+	t.Helper()
+	originalTimeout, originalGrace, originalDelay := RepoCloneTimeout, RepoCloneGrace, FetchOriginWaitDelay
+	RepoCloneTimeout, RepoCloneGrace, FetchOriginWaitDelay = timeout, grace, 500*time.Millisecond
+	t.Cleanup(func() {
+		RepoCloneTimeout, RepoCloneGrace, FetchOriginWaitDelay = originalTimeout, originalGrace, originalDelay
+	})
+}
+
+// stoppedClone checks that the clone ended soon with why, left no process running and no folder behind.
+func stoppedClone(t *testing.T, ownerDir string, err error, took time.Duration, why string, pidFiles ...string) {
+	t.Helper()
+	if err == nil || !strings.Contains(err.Error(), why) || strings.Contains(err.Error(), "$login") {
+		t.Errorf("err = %v, want it to say %q and hold no report of the stopped job", err, why)
 	}
-	t.Setenv("PATH", filepath.Dir(hangingGit)+string(os.PathListSeparator)+os.Getenv("PATH"))
-	originalTimeout, originalDelay := RepoCloneTimeout, FetchOriginWaitDelay
-	RepoCloneTimeout, FetchOriginWaitDelay = 500*time.Millisecond, 500*time.Millisecond
-	t.Cleanup(func() { RepoCloneTimeout, FetchOriginWaitDelay = originalTimeout, originalDelay })
+	if took > 10*time.Second {
+		t.Errorf("the clone ended after %s, want within a few seconds", took)
+	}
+	for _, pidFile := range pidFiles {
+		data, readErr := os.ReadFile(pidFile)
+		pid, atoiErr := strconv.Atoi(strings.TrimSpace(string(data)))
+		if readErr != nil || atoiErr != nil {
+			t.Fatalf("no pid in %s: %v %v", pidFile, readErr, atoiErr)
+		}
+		running := true
+		for deadline := time.Now().Add(3 * time.Second); running && time.Now().Before(deadline); {
+			if running = syscall.Kill(pid, 0) == nil; running {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if running {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("process %d of the clone still runs", pid)
+		}
+	}
+	if entries, _ := os.ReadDir(ownerDir); len(entries) != 0 {
+		t.Errorf("the stopped clone left %v", entries)
+	}
+}
+
+// The script that runs as the agent user stops the clone, and all it started, itself: on the hosted image a
+// kill from nairid's user cannot reach them. nairid's own limit is set far off here.
+func TestCloneRepoAsAgentUser_StopsItsOwnCloneAtItsTimeLimit(t *testing.T) {
+	ownerDir, _ := hostedCloneSetup(t)
+	gitPID, childPID := hangingGit(t, "")
+	setCloneLimits(t, 3*time.Second, 30*time.Second)
 
 	started := time.Now()
-	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress)
+	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
 
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Errorf("err = %v, want a time-out", err)
+	why := "Stopped the clone: it took more than 3 seconds"
+	stoppedClone(t, ownerDir, err, time.Since(started), why, gitPID, childPID)
+}
+
+func TestCloneRepoAsAgentUser_StopsItsOwnCloneWhenTheDiskFills(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	gitPID, childPID := hangingGit(t, "echo 95 > "+fake.DiskFile())
+	setCloneLimits(t, time.Minute, time.Minute)
+
+	started := time.Now()
+	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
+
+	stoppedClone(t, ownerDir, err, time.Since(started), "Stopped the clone: the disk is 95% full", gitPID, childPID)
+}
+
+func TestCloneRepoAsAgentUser_ReadsTheRealDisk(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	fake.UseRealDisk(t)
+	gitPID, childPID := hangingGit(t, "")
+	setCloneLimits(t, time.Minute, time.Minute)
+
+	started := time.Now()
+	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, 0)
+
+	stoppedClone(t, ownerDir, err, time.Since(started), "Stopped the clone: the disk is ", gitPID, childPID)
+	df, dfErr := exec.Command("df", "-P", ownerDir).Output()
+	lines := strings.Split(strings.TrimSpace(string(df)), "\n")
+	fields := strings.Fields(lines[len(lines)-1])
+	if dfErr != nil || len(fields) < 4 {
+		t.Fatalf("df -P: %v %q", dfErr, df)
 	}
-	if took := time.Since(started); took > 5*time.Second {
-		t.Errorf("the clone ended after %s, want soon after its time-out", took)
+	used, _ := strconv.Atoi(fields[2])
+	available, _ := strconv.Atoi(fields[3])
+	want := (used*100 + used + available - 1) / (used + available)
+	match := regexp.MustCompile(`the disk is ([0-9]+)% full`).FindStringSubmatch(fmt.Sprint(err))
+	if got, _ := strconv.Atoi(match[min(1, len(match)-1)]); len(match) < 2 || got < want-1 || got > want+1 {
+		t.Errorf("err = %v, want the disk %d%% full, as df shows it", err, want)
+	}
+}
+
+// Should the script itself hang, nairid stops waiting for it after the grace.
+func TestCloneRepoAsAgentUser_GivesUpOnTheScriptAfterTheGrace(t *testing.T) {
+	ownerDir, _ := hostedCloneSetup(t)
+	testsupport.PutFirstOnPath(t, "date", "#!/bin/sh\necho 1000\n")
+	hangingGit(t, "")
+	setCloneLimits(t, time.Second, time.Second)
+
+	started := time.Now()
+	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
+
+	if err == nil || !strings.Contains(err.Error(), "did not end within 2s") {
+		t.Errorf("err = %v, want nairid to give up after 2s", err)
+	}
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("nairid gave up after %s", took)
+	}
+}
+
+// The agent user's own git config can make the clone print anything, the login too.
+func TestCloneRepoAsAgentUser_ErrorHoldsOnlyTheEndOfTheOutputWithTheLoginMasked(t *testing.T) {
+	ownerDir, _ := hostedCloneSetup(t)
+	testsupport.PutFirstOnPath(t, "git", "#!/bin/sh\n{ echo \"first $GH_TOKEN\"\n"+
+		"head -c 100000 /dev/zero | tr '\\000' x\necho; echo \"last $GH_TOKEN\"; } >&2\nexit 1\n")
+	logs := testsupport.CaptureLog(t)
+
+	err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
+
+	if err == nil {
+		t.Fatal("the clone succeeded")
+	}
+	if text := err.Error(); len(text) > maxCloneOutput+100 || strings.Contains(text, testLogin) ||
+		!strings.HasSuffix(text, "last ***") {
+		t.Errorf("the error is %d bytes, holds the login: %v, ends with %q",
+			len(text), strings.Contains(text, testLogin), text[max(0, len(text)-40):])
+	}
+	if strings.Contains(logs.String(), testLogin) {
+		t.Error("the login is in the log")
+	}
+}
+
+// The kept end starts inside a login, and holds a whole login later, which masking makes shorter.
+func TestOutputEnd_DropsALoginCutByTheStartOfWhatIsKept(t *testing.T) {
+	output := &outputEnd{keep: maxCloneOutput + len(testLogin)}
+	middle := strings.Repeat("y", maxCloneOutput+2-len(testLogin)-10)
+	_, _ = output.Write([]byte(strings.Repeat("x", 100) + testLogin + middle + testLogin + strings.Repeat("z", 10)))
+
+	text := output.text(testLogin)
+
+	if strings.Contains(text, testLogin[5:]) || !strings.HasSuffix(text, "***zzzzzzzzzz") {
+		t.Errorf("kept %q ... %q", text[:min(30, len(text))], text[max(0, len(text)-20):])
+	}
+}
+
+// Something can come to the repo's folder between the script's check and its move, and the move then puts the
+// clone into it. The script says so and changes nothing more.
+func TestCloneRepoAsAgentUser_FailsWhenTheMoveDoesNotGiveTheClone(t *testing.T) {
+	realMv, err := exec.LookPath("mv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, put := range []string{"folder", "link"} {
+		t.Run(put, func(t *testing.T) {
+			ownerDir, _ := hostedCloneSetup(t)
+			outside := resolvedTempDir(t)
+			create := "mkdir ./web && echo agent-work > ./web/work.txt"
+			if put == "link" {
+				create = "ln -s " + outside + " ./web"
+			}
+			testsupport.PutFirstOnPath(t, "mv", "#!/bin/sh\n"+create+"\nexec "+realMv+" \"$@\"\n")
+
+			err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
+
+			if err == nil || !strings.Contains(err.Error(), "web does not hold the clone after the move") {
+				t.Errorf("err = %v, want the move to fail", err)
+			}
+			movedInto := outside
+			if put == "folder" {
+				movedInto = filepath.Join(ownerDir, "web")
+				if data, _ := os.ReadFile(filepath.Join(movedInto, "work.txt")); string(data) != "agent-work\n" {
+					t.Errorf("the agent's file holds %q", data)
+				}
+			}
+			if !exists(filepath.Join(movedInto, webTempName, ".git", "HEAD")) {
+				t.Error("the clone moved into the folder was not left as it is")
+			}
+		})
+	}
+}
+
+func TestRemoveCloneLeftover(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	writeTestFile(t, filepath.Join(ownerDir, webTempName, ".git", "half"))
+	kept := filepath.Join(resolvedTempDir(t), "keep.txt")
+	writeTestFile(t, kept)
+	if err := os.Symlink(filepath.Dir(kept), filepath.Join(ownerDir, ".cli+nairid-clone")); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(resolvedTempDir(t), "acme")
+	if err := os.Symlink(ownerDir, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := RemoveCloneLeftover(link, webTempName); err == nil {
+		t.Error("removed through a link")
+	}
+	for _, tempName := range []string{webTempName, ".cli+nairid-clone"} {
+		if err := RemoveCloneLeftover(ownerDir, tempName); err != nil {
+			t.Errorf("RemoveCloneLeftover(%s): %v", tempName, err)
+		}
+	}
+
+	if entries, _ := os.ReadDir(ownerDir); len(entries) != 0 {
+		t.Errorf("left %v", entries)
+	}
+	if !exists(kept) {
+		t.Error("the file behind the link was removed")
+	}
+	if !strings.Contains(fake.SudoCalls(), "rm -rf") {
+		t.Error("the leftover was not removed through sudo")
 	}
 }
 
@@ -259,7 +478,7 @@ func TestCloneRepoAsAgentUser_OnlyAsTheAgentUser(t *testing.T) {
 	ownerDir, fake := hostedCloneSetup(t)
 	t.Setenv("AGENT_EXEC_USER", "")
 
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err == nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err == nil {
 		t.Error("the clone ran with no agent user")
 	}
 	if calls := fake.GitArgs(); len(calls) != 0 || fake.SudoCalls() != "" {
@@ -269,7 +488,7 @@ func TestCloneRepoAsAgentUser_OnlyAsTheAgentUser(t *testing.T) {
 
 func TestIsCloneOf(t *testing.T) {
 	ownerDir, fake := hostedCloneSetup(t)
-	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress); err != nil {
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 	clone := filepath.Join(ownerDir, "web")
@@ -295,6 +514,11 @@ func TestIsCloneOf(t *testing.T) {
 	for _, env := range fake.GitEnv()[callsBefore:] {
 		if !strings.HasPrefix(env, "HOME=/home/agentrunner ") || strings.Contains(env, testLogin) {
 			t.Errorf("git looked with %q, want the agent user's home and no login", env)
+		}
+	}
+	for _, look := range []string{"'rev-parse' '--show-toplevel'", "'config' '--get' 'remote.origin.url'"} {
+		if !strings.Contains(fake.SudoCalls(), look) {
+			t.Errorf("%s did not run through sudo", look)
 		}
 	}
 }

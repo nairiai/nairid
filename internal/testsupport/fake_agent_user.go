@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -12,7 +13,7 @@ import (
 // FakeAgentUser lets the commands nairid runs as the agent user run here. Its sudo drops "-n -u <user>" and
 // records each call. Its git records each call, the HOME it runs with and its GH_TOKEN, then runs the real
 // git with no system config, the file transport only, and https://github.com/<owner>/<repo>.git read from
-// MakeRemote's bare repos, so nothing leaves this machine.
+// MakeRemote's bare repos, so nothing leaves this machine. Its df shows a disk 50% full, or as set.
 type FakeAgentUser struct {
 	dir     string
 	remotes string
@@ -42,7 +43,17 @@ func InstallFakeAgentUser(t *testing.T, gitConfig ...string) *FakeAgentUser {
 		"printf 'HOME=%s GH_TOKEN=%s\\n' \"$HOME\" \"${GH_TOKEN-unset}\" >> " + quote(f.record("git-env")) + "\n" +
 		"GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file exec " + quote(realGit) + " " + strings.Join(configArgs, " ") +
 		" \"$@\"\n"
-	for name, script := range map[string]string{"sudo": sudo, "git": git} {
+	realDf, err := exec.LookPath("df")
+	if err != nil {
+		t.Fatal(err)
+	}
+	df := "#!/bin/sh\nif [ -f " + quote(f.record("disk")) + " ]; then used=$(cat " + quote(f.record("disk")) +
+		"); printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/fake 100 %s %s %s%% /\\n' " +
+		"\"$used\" $((100 - used)) \"$used\"; else exec " + quote(realDf) + " \"$@\"; fi\n"
+	if err := os.WriteFile(f.record("disk"), []byte("50"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, script := range map[string]string{"sudo": sudo, "git": git, "df": df} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -101,6 +112,35 @@ func (f *FakeAgentUser) GitArgs() []string { return f.lines("git-args") }
 
 // GitEnv is "HOME=<home> GH_TOKEN=<value, or unset>" for each git call, in the order of GitArgs.
 func (f *FakeAgentUser) GitEnv() []string { return f.lines("git-env") }
+
+// SetDiskUsedPercent sets how full df shows the disk.
+func (f *FakeAgentUser) SetDiskUsedPercent(t *testing.T, percent int) {
+	t.Helper()
+	if err := os.WriteFile(f.record("disk"), []byte(strconv.Itoa(percent)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DiskFile is the file that holds how full df shows the disk, for a fake command to change.
+func (f *FakeAgentUser) DiskFile() string { return f.record("disk") }
+
+// UseRealDisk has df show the real disk.
+func (f *FakeAgentUser) UseRealDisk(t *testing.T) {
+	t.Helper()
+	if err := os.Remove(f.record("disk")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// PutFirstOnPath puts an executable called name with script first on PATH, before the fake ones.
+func PutFirstOnPath(t *testing.T, name, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
 
 // GitPath is the fake git, for a wrapper put before it on PATH.
 func (f *FakeAgentUser) GitPath() string { return filepath.Join(f.dir, "bin", "git") }
