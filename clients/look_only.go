@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -21,11 +20,11 @@ type FolderMark struct {
 func (g *GitClient) MarkFolder(dir string) (FolderMark, error) {
 	mark := FolderMark{At: time.Now()}
 	mark.head, _ = repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "HEAD")
-	visited, err := headReflog(dir)
+	entries, err := headReflog(dir)
 	if err != nil {
 		return mark, err
 	}
-	mark.reflog = len(visited)
+	mark.reflog = len(entries)
 	mark.refs, err = refsIn(dir)
 	return mark, err
 }
@@ -37,35 +36,36 @@ type LookOnlyChanges struct {
 	Pushed       []string // the branches pushed to origin
 }
 
-// ChangesSince compares dir with mark, with git commands that only read. A new commit is one HEAD
-// pointed to during the turn that is newer than the mark and on no ref the mark saw, so a branch
-// fetched and checked out is not one. A push is a ref of origin that git moved "by push" to a commit
-// this folder made or stood on during the turn.
+// ChangesSince compares dir with mark, with git commands that only read. A new commit is one git made
+// in the folder during the turn, by HEAD's record (see makesACommit); moving to commits made elsewhere,
+// by a pull, a checkout or a reset, is not. A push is a ref of origin that git moved "by push" to a
+// commit HEAD pointed to during the turn, or, for the branch the folder is on, to where it began.
 func (g *GitClient) ChangesSince(dir string, mark FolderMark) (LookOnlyChanges, error) {
 	var changes LookOnlyChanges
-	visited, err := headReflog(dir)
+	entries, err := headReflog(dir)
 	if err != nil {
 		return changes, err
 	}
-	visited = visited[:max(0, len(visited)-mark.reflog)]
-	made, err := commitsMadeSince(dir, mark, visited)
-	if err != nil {
-		return changes, err
+	var made []string
+	visited := map[string]bool{}
+	for _, entry := range entries[:max(0, len(entries)-mark.reflog)] {
+		visited[entry.commit] = true
+		if makesACommit(entry.subject) {
+			made = append(made, entry.commit)
+		}
 	}
-	ours := map[string]bool{mark.head: true}
-	for _, commit := range slices.Concat(visited, made) {
-		ours[commit] = true
-	}
-	if head, err := repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "HEAD"); err == nil {
-		ours[head] = true
-	}
+	current, _ := currentBranchIn(dir)
 	refs, err := refsIn(dir)
 	if err != nil {
 		return changes, err
 	}
 	for _, ref := range slices.Sorted(maps.Keys(refs)) {
 		branch, onOrigin := strings.CutPrefix(ref, "refs/remotes/origin/")
-		if !onOrigin || branch == "HEAD" || refs[ref] == mark.refs[ref] || !ours[refs[ref]] {
+		commit := refs[ref]
+		if !onOrigin || branch == "HEAD" || commit == mark.refs[ref] {
+			continue
+		}
+		if !visited[commit] && (branch != current || commit != mark.head) {
 			continue
 		}
 		if how, err := repoGitOutput(dir, "reflog", "show", "-n", "1", "--format=%gs", ref, "--"); err == nil && how == "update by push" {
@@ -77,6 +77,25 @@ func (g *GitClient) ChangesSince(dir string, mark FolderMark) (LookOnlyChanges, 
 		changes.CommitBranch = branchHolding(dir, made[0])
 	}
 	return changes, nil
+}
+
+// makesACommit reports whether an entry of HEAD's record is git making a commit in the folder. Seen
+// by run (git 2.50): "commit", "commit (amend)", "commit (merge)", "commit (cherry-pick)", "commit
+// (initial)", "cherry-pick", "revert", "am", a rebase's "(pick)", "(reword)", "(squash)", "(fixup)" and
+// "(continue)", also under "pull --rebase", and a merge or pull that is "Merge made by" a strategy.
+// Not: "checkout", "reset", a merge or pull that is a "Fast-forward", and a rebase's "(start)",
+// "(finish)", "(abort)" or "fast-forward". Anything else is not counted.
+func makesACommit(subject string) bool {
+	action, message, _ := strings.Cut(subject, ": ")
+	if strings.HasPrefix(action, "commit") || action == "cherry-pick" || action == "revert" || action == "am" {
+		return true
+	}
+	for _, step := range []string{"(pick)", "(reword)", "(squash)", "(fixup)", "(continue)"} {
+		if strings.HasSuffix(action, step) {
+			return true
+		}
+	}
+	return strings.HasPrefix(message, "Merge made by")
 }
 
 // PushedEarlier reports whether git's record of origin's branch shows a push from this clone.
@@ -91,12 +110,22 @@ func (g *GitClient) CurrentBranchIn(dir string) string {
 	return branch
 }
 
-func headReflog(dir string) ([]string, error) {
-	out, err := repoGitOutput(dir, "reflog", "show", "--format=%H", "HEAD", "--")
+// reflogEntry is one entry of HEAD's record: the commit HEAD moved to, and git's note of why.
+type reflogEntry struct{ commit, subject string }
+
+// headReflog is HEAD's record, newest first.
+func headReflog(dir string) ([]reflogEntry, error) {
+	out, err := repoGitOutput(dir, "reflog", "show", "--format=%H %gs", "HEAD", "--")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the record of HEAD in %s: %w", dir, err)
 	}
-	return strings.Fields(out), nil
+	var entries []reflogEntry
+	for _, line := range strings.Split(out, "\n") {
+		if commit, subject, ok := strings.Cut(line, " "); ok || commit != "" {
+			entries = append(entries, reflogEntry{commit, subject})
+		}
+	}
+	return entries, nil
 }
 
 func refsIn(dir string) (map[string]string, error) {
@@ -111,29 +140,6 @@ func refsIn(dir string) (map[string]string, error) {
 		}
 	}
 	return refs, nil
-}
-
-// commitsMadeSince lists, newest first, the commits among visited and their parents that are newer
-// than the mark and on no ref the mark saw.
-func commitsMadeSince(dir string, mark FolderMark, visited []string) ([]string, error) {
-	if len(visited) == 0 {
-		return nil, nil
-	}
-	var revs strings.Builder
-	for _, commit := range visited {
-		revs.WriteString(commit + "\n")
-	}
-	for _, commit := range mark.refs {
-		revs.WriteString("^" + commit + "\n")
-	}
-	cmd := newRepoCommand("git", "rev-list", "--stdin", "--max-age="+strconv.FormatInt(mark.At.Unix(), 10))
-	cmd.Dir = dir
-	cmd.Stdin = strings.NewReader(revs.String())
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the new commits of %s: %w", dir, err)
-	}
-	return strings.Fields(string(out)), nil
 }
 
 // branchHolding is the branch dir is on when it holds commit, or else the first branch that does.
