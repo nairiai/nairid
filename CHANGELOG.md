@@ -1,3 +1,11 @@
+## [v0.0.143] - 2026-12-03
+
+### Bugfixes
+
+- A job whose turn was cut short (pod kill, OOM) can be continued ([#274](https://github.com/nairiai/nairid/pull/274))
+  - The pull before a follow-up keeps the uncommitted edits of the cut-short turn, instead of failing every time with "cannot pull with rebase: You have unstaged changes"
+  - If those edits conflict with new commits on the branch, they are set aside in git stash and the turn fails with a message asking to send it again; the next message starts from the latest branch
+
 ## [v0.0.142] - 2026-11-27
 
 ### Features
