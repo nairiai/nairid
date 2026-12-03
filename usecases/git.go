@@ -362,6 +362,7 @@ func (g *GitUseCase) resetAndPullDefaultBranch() (string, error) {
 		return "", fmt.Errorf("failed to fetch from origin: %w", err)
 	}
 
+	g.gitClient.KeepCommitsNotOnOrigin(defaultBranch)
 	originRef := fmt.Sprintf("origin/%s", defaultBranch)
 	if err := g.gitClient.ResetHardToRef(originRef); err != nil {
 		log.Error("❌ Failed to reset to %s: %v", originRef, err)
@@ -373,9 +374,11 @@ func (g *GitUseCase) resetAndPullDefaultBranch() (string, error) {
 	return defaultBranch, nil
 }
 
-// toolFolder is the folder the turn's tool ran in. Its session is asked for the texts from there,
-// because Claude Code and OpenCode keep their sessions per folder.
-func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID, toolFolder string, released func() bool) (*AutoCommitResult, error) {
+// AutoCommitChangesIfNeeded commits and pushes the turn's work. toolFolder is the folder the turn's
+// tool ran in. Its session is asked for the texts from there, because Claude Code and OpenCode keep
+// their sessions per folder. jobBranch is the branch nairid made for the job: when the default
+// branch cannot be checked, only that branch is pushed.
+func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID, toolFolder, jobBranch string, released func() bool) (*AutoCommitResult, error) {
 	log.Info("📋 Starting to auto-commit changes if needed")
 
 	// Check if we're in repo mode
@@ -453,7 +456,7 @@ func (g *GitUseCase) AutoCommitChangesIfNeeded(threadLink, sessionID, toolFolder
 		return nil, ErrJobReleased
 	}
 	// Push current branch to remote
-	if err := g.gitClient.PushBranch(currentBranch); err != nil {
+	if err := g.gitClient.PushBranch(currentBranch, jobBranch); err != nil {
 		log.Error("❌ Failed to push branch %s: %v", currentBranch, err)
 		return nil, fmt.Errorf("failed to push branch %s: %w", currentBranch, err)
 	}
@@ -986,7 +989,9 @@ func (g *GitUseCase) CleanupStaleBranches() error {
 	}
 	deletedCount := 0
 	for _, branch := range branchesToDelete {
-		if err := g.gitClient.DeleteLocalBranch(branch); err != nil {
+		if err := g.gitClient.DeleteLocalBranch(branch); errors.Is(err, clients.ErrBranchNotOnGitHub) {
+			continue
+		} else if err != nil {
 			log.Error("❌ Failed to delete stale branch %s: %v", branch, err)
 			// Continue with other branches even if one fails
 			continue
@@ -1200,11 +1205,14 @@ func (g *GitUseCase) AbandonJobAndCleanup(jobID, branchName string) error {
 	}
 
 	if branchExists {
-		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
+		err := g.gitClient.DeleteLocalBranch(branchName)
+		if err != nil && !errors.Is(err, clients.ErrBranchNotOnGitHub) {
 			log.Error("❌ Failed to delete local branch %s: %v", branchName, err)
 			return fmt.Errorf("failed to delete local branch: %w", err)
 		}
-		log.Info("🗑️ Deleted local branch: %s", branchName)
+		if err == nil {
+			log.Info("🗑️ Deleted local branch: %s", branchName)
+		}
 	}
 
 	log.Info("✅ Successfully abandoned job and cleaned up")
@@ -1511,46 +1519,61 @@ func (g *GitUseCase) moveUntouchedJobToDefaultBranch(worktreePath, branchName st
 
 const stoppedWorkCommitMessage = "WIP: turn stopped"
 
-// CommitStoppedWork keeps what a stopped turn left behind as a WIP commit on the job's branch and
-// pushes it, so the work survives the idle-job cleanup. No commit message is asked of Claude and no
-// PR is opened: the user asked for the work to stop.
-func (g *GitUseCase) CommitStoppedWork(worktreePath, branchName string) error {
+// CommitStoppedWork is SaveJobWork with the commit message of a turn that was cut short. It returns
+// the branch the job is on afterwards.
+func (g *GitUseCase) CommitStoppedWork(worktreePath, branchName string) (string, error) {
+	saved, err := g.SaveJobWork(worktreePath, branchName, stoppedWorkCommitMessage, nil)
+	if saved.Branch == "" {
+		return branchName, err
+	}
+	return saved.Branch, err
+}
+
+// MoveWorkToPushableBranch runs at the end of a turn, before its work is committed. When nairid may
+// not push the branch the turn left checked out in dir ("" for the repository itself), the work
+// moves to a new job branch, which it returns. Otherwise it returns "". jobBranch is the branch
+// nairid made for the job.
+func (g *GitUseCase) MoveWorkToPushableBranch(dir, jobBranch string) (string, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
-		return nil
+		return "", nil
 	}
-	dir := worktreePath
 	if dir == "" {
 		dir = repoContext.RepoPath
 	}
-	hasChanges, err := g.gitClient.HasUncommittedChangesInWorktree(dir)
-	if err != nil {
-		return fmt.Errorf("failed to check for uncommitted changes: %w", err)
-	}
-	if !hasChanges {
-		return nil
-	}
 	currentBranch, err := g.gitClient.GetCurrentBranchInWorktree(dir)
 	if err != nil {
-		return fmt.Errorf("failed to get current branch: %w", err)
+		return "", nil // no branch checked out: the commit step reports it, as before
 	}
-	if currentBranch != branchName {
-		return fmt.Errorf(
-			"the turn left %q checked out instead of the job's branch %q, so nothing was committed",
-			currentBranch,
-			branchName,
-		)
+	branch, _, err := g.branchToPush(dir, currentBranch, jobBranch)
+	if err != nil || branch == currentBranch {
+		return "", err
 	}
-	if err := g.gitClient.AddAllInWorktree(dir); err != nil {
-		return fmt.Errorf("failed to stage the stopped work: %w", err)
+	return branch, nil
+}
+
+// branchToPush returns the branch the work in dir is pushed to: the checked-out one, or, when
+// nairid may not push that one, a new job branch made at the same commit. Uncommitted work comes
+// along, and the branch that was checked out is left as it is. It also returns the push target it
+// learned, nil when it did not ask: the job's own branch needs no answer here, as its push asks.
+func (g *GitUseCase) branchToPush(dir, currentBranch, jobBranch string) (string, *clients.PushTarget, error) {
+	if currentBranch == jobBranch && clients.IsJobBranchName(currentBranch) {
+		return currentBranch, nil, nil
 	}
-	if err := g.gitClient.CommitInWorktree(dir, stoppedWorkCommitMessage); err != nil {
-		return fmt.Errorf("failed to commit the stopped work: %w", err)
+	target := g.gitClient.LearnPushTarget(dir)
+	refusal := target.Allows(dir, currentBranch, jobBranch)
+	if refusal == nil {
+		return currentBranch, target, nil
 	}
-	if err := g.gitClient.PushBranchFromWorktree(dir, branchName); err != nil {
-		return fmt.Errorf("failed to push the stopped work: %w", err)
+	newBranch, err := g.generateRandomBranchName()
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to generate branch name: %w", err)
 	}
-	return nil
+	if err := g.gitClient.CreateAndCheckoutBranchInWorktree(dir, newBranch); err != nil {
+		return "", nil, fmt.Errorf("failed to move the work off %q: %w", currentBranch, err)
+	}
+	log.Warn("🌿 %v; the work goes to the new branch %s", refusal, newBranch)
+	return newBranch, target, nil
 }
 
 // CleanupJobWorktree removes the worktree for a completed or abandoned job
@@ -1584,7 +1607,9 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 	}
 
 	if branchExists {
-		if err := g.gitClient.DeleteLocalBranch(branchName); err != nil {
+		if err := g.gitClient.DeleteLocalBranch(branchName); errors.Is(err, clients.ErrBranchNotOnGitHub) {
+			log.Info("Kept branch %s", branchName)
+		} else if err != nil {
 			log.Warn("⚠️ Failed to delete local branch %s: %v", branchName, err)
 			// Continue anyway - branch cleanup is best effort
 		} else {
@@ -1727,9 +1752,10 @@ func (g *GitUseCase) WorktreeExists(worktreePath string) bool {
 	return g.gitClient.WorktreeExists(worktreePath)
 }
 
-// AutoCommitChangesInWorktreeIfNeeded auto-commits changes in a specific worktree
+// AutoCommitChangesInWorktreeIfNeeded auto-commits changes in a specific worktree, as
+// AutoCommitChangesIfNeeded does.
 func (g *GitUseCase) AutoCommitChangesInWorktreeIfNeeded(
-	threadLink, sessionID, worktreePath string,
+	threadLink, sessionID, worktreePath, jobBranch string,
 	released func() bool,
 ) (*AutoCommitResult, error) {
 	log.Info("📋 Starting to auto-commit changes in worktree: %s", worktreePath)
@@ -1808,7 +1834,7 @@ func (g *GitUseCase) AutoCommitChangesInWorktreeIfNeeded(
 		return nil, ErrJobReleased
 	}
 	// Push current branch from worktree
-	if err := g.gitClient.PushBranchFromWorktree(worktreePath, currentBranch); err != nil {
+	if err := g.gitClient.PushBranchFromWorktree(worktreePath, currentBranch, jobBranch, nil); err != nil {
 		log.Error("❌ Failed to push branch from worktree: %v", err)
 		return nil, fmt.Errorf("failed to push branch from worktree: %w", err)
 	}

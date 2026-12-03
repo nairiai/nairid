@@ -65,6 +65,20 @@ type JobData struct {
 	// Whether the coding tool's session began in the job's folder. False for a job of an agent with no
 	// repository, and for a job an older version began: its tool began in WorktreePath, or where nairid was started.
 	SessionInJobFolder bool `json:"session_in_job_folder,omitempty"`
+	// Whether the job's Claude Code session began with Nairi's rules in its system prompt. Claude Code keeps
+	// the system prompt of a session's first turn, so a session begun without them gets them in front of each message.
+	SessionHasRules bool `json:"session_has_rules,omitempty"`
+	// Whether the job's last turn ended with work that is not on GitHub yet. Work found in a folder before
+	// a turn is this job's to save only then. An older version pushed at the end of every turn.
+	UnsavedWork bool `json:"unsaved_work,omitempty"`
+	// When the job's last turn began or ended. In the repository that all jobs share, the job with the
+	// latest one owns the work found there while its UnsavedWork is true, also after a restart.
+	LastTurnAt time.Time `json:"last_turn_at,omitzero"`
+	// Whether the job's last save that failed left none of its files in its folder: they were committed,
+	// or set aside under its id. Files found in its folder later are then not its own.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
+	// Whether the job's thread was told once that the agent runs in secure mode.
+	SecureModeTold bool `json:"secure_mode_told,omitempty"`
 	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
 	Repos []JobRepo `json:"repos,omitempty"`
 }
@@ -291,6 +305,43 @@ func (a *AppState) SetJobPullRequestID(jobID string, prID string) (bool, error) 
 		return false, nil
 	}
 	data.PullRequestID = prID
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
+// SetJobBranchName updates only the branch of an existing job under the lock, like SetJobPullRequestID.
+// Returns false if the job no longer exists.
+func (a *AppState) SetJobBranchName(jobID, branchName string) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	data.BranchName = branchName
+
+	if err := a.persistStateLocked(); err != nil {
+		return true, fmt.Errorf("failed to persist state: %w", err)
+	}
+
+	return true, nil
+}
+
+// ChangeJob changes an existing job under the lock, for callers whose copy of the job may be older
+// than what is stored. Returns false if the job no longer exists.
+func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	data, exists := a.jobs[jobID]
+	if !exists {
+		return false, nil
+	}
+	change(data)
+	data.PullRequests = storedPullRequests(data.PullRequests)
 
 	if err := a.persistStateLocked(); err != nil {
 		return true, fmt.Errorf("failed to persist state: %w", err)

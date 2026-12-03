@@ -822,6 +822,13 @@ func startExtraRepoClones(
 	extraClones.TryInBackground()
 }
 
+// inSecureMode says whether the agent cannot push or open PRs by itself: Claude Code asks before each
+// command and Codex runs in a sandbox without network unless the permissions are bypassed. Cursor
+// always runs with --force, and OpenCode only runs with the permissions bypassed.
+func inSecureMode(agentType, permissionMode string) bool {
+	return permissionMode != "bypassPermissions" && agentType != "cursor"
+}
+
 func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
 
@@ -1010,6 +1017,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
+	messageHandler.SetSecureMode(inSecureMode(agentType, permissionMode))
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -43,6 +44,7 @@ type agentRun struct {
 // recordingAgent finishes a turn at once, or fails it when told to, and records how it was run.
 type recordingAgent struct {
 	services.CLIAgent
+	name      string
 	mu        sync.Mutex
 	starts    []agentRun
 	continues []agentRun
@@ -87,7 +89,7 @@ func (a *recordingAgent) ContinueConversationWithProgress(
 }
 
 func (a *recordingAgent) Model() string     { return "" }
-func (a *recordingAgent) AgentName() string { return "claude" }
+func (a *recordingAgent) AgentName() string { return cmp.Or(a.name, "claude") }
 
 func (a *recordingAgent) runs() (starts, continues []agentRun) {
 	a.mu.Lock()

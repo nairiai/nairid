@@ -1,26 +1,21 @@
 package handlers
 
 import (
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gammazero/workerpool"
 
-	"nairid/clients"
 	"nairid/core"
 	"nairid/models"
-	"nairid/services"
 )
 
 const openedPRURL = "https://github.com/acme/api/pull/42"
@@ -282,45 +277,6 @@ func TestAStartDroppedBeforeItRanKeepsThePRListAndTheStart(t *testing.T) {
 	}
 }
 
-// editingAgent changes a file on every turn after its quiet ones, and writes whatever text nairid asks it for.
-type editingAgent struct {
-	services.CLIAgent
-	repo       string
-	quietTurns int
-	turns      int
-}
-
-func (a *editingAgent) edit(workDir string) (*services.CLIAgentResult, error) {
-	a.turns++
-	if a.turns > a.quietTurns {
-		change := filepath.Join(cmp.Or(workDir, a.repo), fmt.Sprintf("change-%d.txt", a.turns))
-		if err := os.WriteFile(change, []byte("change"), 0o600); err != nil {
-			return nil, err
-		}
-	}
-	return &services.CLIAgentResult{Output: "done", SessionID: "session-1"}, nil
-}
-
-func (a *editingAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
-) (*services.CLIAgentResult, error) {
-	return a.edit(workDir)
-}
-
-func (a *editingAgent) ContinueConversationWithProgress(
-	_ context.Context, _, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
-) (*services.CLIAgentResult, error) {
-	return a.edit(workDir)
-}
-
-func (a *editingAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Fix the login test"}, nil
-}
-
-func (a *editingAgent) Model() string     { return "" }
-func (a *editingAgent) AgentName() string { return "claude" }
-
-// fakeGitHub stands in for the GitHub CLI: the branch has no PR until nairid opens #42.
 func fakeGitHub(t *testing.T, createOutput string) (pullRequestsOpened func() int) {
 	t.Helper()
 	bin := t.TempDir()
@@ -341,99 +297,5 @@ func fakeGitHub(t *testing.T, createOutput string) (pullRequestsOpened func() in
 	return func() int {
 		content, _ := os.ReadFile(opened)
 		return strings.Count(string(content), "opened")
-	}
-}
-
-func TestThePRNairidOpensGoesIntoTheJobsList(t *testing.T) {
-	for _, mode := range []struct{ name, maxConcurrency string }{
-		{name: "one job at a time", maxConcurrency: "1"},
-		{name: "several jobs at a time", maxConcurrency: "2"},
-	} {
-		for _, opener := range []struct {
-			name       string
-			quietTurns int
-		}{
-			{name: "the first turn", quietTurns: 0},
-			{name: "a follow-up", quietTurns: 1},
-		} {
-			t.Run(mode.name+", opened in "+opener.name, func(t *testing.T) {
-				git := gitWithoutUserConfig(t)
-				remote, repo := t.TempDir(), t.TempDir()
-				git(remote, "init", "-q", "--bare", "-b", "main")
-				git(repo, "init", "-q", "-b", "main")
-				git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-				git(repo, "remote", "add", "origin", remote)
-				git(repo, "push", "-q", "-u", "origin", "main")
-				pullRequestsOpened := fakeGitHub(t, openedPRURL)
-
-				t.Setenv("HOME", t.TempDir())
-				t.Setenv("AGENT_EXEC_USER", "")
-				t.Setenv("MAX_CONCURRENCY", mode.maxConcurrency)
-				gitClient := clients.NewGitClient()
-				gitClient.SetRepoPathProvider(func() string { return repo })
-				handler, _ := handlerWithOutbox(t, &editingAgent{repo: repo, quietTurns: opener.quietTurns}, gitClient)
-				handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: repo})
-				assertTheJobsPRs := func(turn int) {
-					t.Helper()
-					var want []models.JobPullRequest
-					wantID := ""
-					if turn > opener.quietTurns {
-						want = []models.JobPullRequest{{Number: 42, URL: openedPRURL}}
-						wantID = "42"
-					}
-					job, _ := handler.appState.GetJobData("j1")
-					if !slices.Equal(job.PullRequests, want) || job.PullRequestID != wantID {
-						t.Errorf("after turn %d the job has PRs %+v and pull_request_id %q, want %+v and %q",
-							turn, job.PullRequests, job.PullRequestID, want, wantID)
-					}
-				}
-
-				if err := handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1")); err != nil {
-					t.Fatalf("start: %v", err)
-				}
-				assertTheJobsPRs(1)
-				for turn := 2; turn <= 3; turn++ {
-					if err := handler.handleUserMessage(context.Background(), followUpTo("j1", fmt.Sprintf("cmsg_%d", turn))); err != nil {
-						t.Fatalf("follow-up %d: %v", turn, err)
-					}
-					assertTheJobsPRs(turn)
-				}
-				if opened := pullRequestsOpened(); opened != 1 {
-					t.Errorf("nairid opened %d PRs, want 1", opened)
-				}
-			})
-		}
-	}
-}
-
-func TestGhOutputThatIsNotJustTheLinkKeepsThePRWithoutAURL(t *testing.T) {
-	git := gitWithoutUserConfig(t)
-	remote, repo := t.TempDir(), t.TempDir()
-	git(remote, "init", "-q", "--bare", "-b", "main")
-	git(repo, "init", "-q", "-b", "main")
-	git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-	git(repo, "remote", "add", "origin", remote)
-	git(repo, "push", "-q", "-u", "origin", "main")
-	ghOutput := "Warning: 1 uncommitted change\n" + openedPRURL
-	fakeGitHub(t, ghOutput)
-
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("AGENT_EXEC_USER", "")
-	t.Setenv("MAX_CONCURRENCY", "1")
-	gitClient := clients.NewGitClient()
-	gitClient.SetRepoPathProvider(func() string { return repo })
-	handler, box := handlerWithOutbox(t, &editingAgent{repo: repo}, gitClient)
-	handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: repo})
-
-	if err := handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1")); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-
-	job, _ := handler.appState.GetJobData("j1")
-	if want := []models.JobPullRequest{{Number: 42}}; !slices.Equal(job.PullRequests, want) || job.PullRequestID != "42" {
-		t.Errorf("the job has PRs %+v and pull_request_id %q, want %+v and \"42\"", job.PullRequests, job.PullRequestID, want)
-	}
-	if want := "Agent opened a [pull request](" + ghOutput + ")"; !slices.Contains(systemMessagesAfter(t, box, "cmsg_1"), want) {
-		t.Errorf("the thread should get the same text as before, %q", want)
 	}
 }

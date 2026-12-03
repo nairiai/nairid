@@ -6,7 +6,6 @@ import (
 	"nairid/clients"
 	"nairid/core"
 	"nairid/core/log"
-	"nairid/models"
 )
 
 // timeoutForTurn is how long one CLI run of the job may take. It is resolved on every turn so
@@ -38,13 +37,4 @@ func sessionLeftByTimeout(runErr error) string {
 		return ""
 	}
 	return timeoutErr.SessionID
-}
-
-// The turn that resumes a timed-out session runs `git pull --rebase`, which refuses a dirty
-// worktree, so the work is committed first.
-func (mh *MessageHandler) saveTimedOutWork(jobData models.JobData, runErr error) {
-	if sessionLeftByTimeout(runErr) == "" {
-		return
-	}
-	mh.saveUnfinishedWork(jobData, "The run timed out, and saving its work so far failed")
 }

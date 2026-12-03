@@ -85,7 +85,7 @@ func (r *stoppedJobRepo) remoteHead(branch string) string {
 func TestCommitStoppedWork_PushesAFirstTurnToTheJobsBranch(t *testing.T) {
 	r := newStoppedJobRepo(t)
 
-	if err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err != nil {
+	if _, err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err != nil {
 		t.Fatalf("CommitStoppedWork: %v", err)
 	}
 
@@ -103,7 +103,7 @@ func TestCommitStoppedWork_PushesAFirstTurnToTheJobsBranch(t *testing.T) {
 	}
 
 	// Nothing to commit is not an error and adds no commit.
-	if err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err != nil {
+	if _, err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err != nil {
 		t.Fatalf("second CommitStoppedWork: %v", err)
 	}
 	if count := r.git(r.worktree, "rev-list", "--count", "HEAD"); count != "2" {
@@ -116,7 +116,7 @@ func TestCommitStoppedWork_InTheRepositoryItself(t *testing.T) {
 	r.git(r.repo, "checkout", "-q", "-b", "repo-branch", "origin/main")
 	writeHalfDoneFile(t, r.repo)
 
-	if err := r.useCase.CommitStoppedWork("", "repo-branch"); err != nil {
+	if _, err := r.useCase.CommitStoppedWork("", "repo-branch"); err != nil {
 		t.Fatalf("CommitStoppedWork: %v", err)
 	}
 
@@ -125,19 +125,23 @@ func TestCommitStoppedWork_InTheRepositoryItself(t *testing.T) {
 	}
 }
 
-func TestCommitStoppedWork_LeavesAnotherCheckedOutBranchAlone(t *testing.T) {
+// Work found on the default branch, whichever branch the job has stored, moves to a new branch.
+func TestCommitStoppedWork_MovesWorkOnTheDefaultBranchToANewBranch(t *testing.T) {
 	r := newStoppedJobRepo(t)
 	mainBefore := r.remoteHead("main")
 	writeHalfDoneFile(t, r.repo)
 
-	err := r.useCase.CommitStoppedWork("", "repo-branch")
-	if err == nil || !strings.Contains(err.Error(), `"main" checked out instead of the job's branch "repo-branch"`) {
-		t.Fatalf("got %v, want an error naming both branches", err)
+	branch, err := r.useCase.CommitStoppedWork("", "repo-branch")
+	if err != nil || !strings.HasPrefix(branch, "nairid/") {
+		t.Fatalf("got %q, %v; want the work on a new nairid/ branch", branch, err)
+	}
+	if subject := r.git(r.remote, "log", "-1", "--format=%s", branch); subject != "WIP: turn stopped" {
+		t.Errorf("remote %s head = %q, want the WIP commit", branch, subject)
 	}
 	if mainAfter := r.remoteHead("main"); mainAfter != mainBefore {
 		t.Errorf("origin/main moved from %q to %q", mainBefore, mainAfter)
 	}
-	if subject := r.git(r.repo, "log", "-1", "--format=%s"); subject != "base" {
+	if subject := r.git(r.repo, "log", "-1", "--format=%s", "main"); subject != "base" {
 		t.Errorf("main got a commit %q", subject)
 	}
 }
@@ -149,7 +153,7 @@ func TestCommitStoppedWork_ReportsACommitAHookRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err == nil {
+	if _, err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err == nil {
 		t.Fatal("want the hook's rejection reported")
 	}
 	if onRemote := r.remoteHead("agent-branch"); onRemote != "" {
@@ -161,7 +165,7 @@ func TestCommitStoppedWork_DoesNothingOutsideRepoMode(t *testing.T) {
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: false})
 	useCase := NewGitUseCase(nil, nil, appState)
-	if err := useCase.CommitStoppedWork(t.TempDir(), "agent-branch"); err != nil {
+	if _, err := useCase.CommitStoppedWork(t.TempDir(), "agent-branch"); err != nil {
 		t.Fatalf("CommitStoppedWork outside repo mode: %v", err)
 	}
 }
@@ -176,7 +180,7 @@ func TestAutoCommitInWorktree_AJobGivenToAnotherAgentIsNotPushed(t *testing.T) {
 	r := newStoppedJobRepo(t)
 	r.useCase.claudeService = commitMessageAgent{}
 
-	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, func() bool { return true })
+	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, "agent-branch", func() bool { return true })
 
 	if !errors.Is(err, ErrJobReleased) {
 		t.Fatalf("want ErrJobReleased, got %v", err)
@@ -224,7 +228,7 @@ func TestAutoCommitInWorktree_AJobGivenToAnotherAgentWhileItsPRIsWrittenGetsNoPR
 	switched := &atomic.Bool{}
 	r.useCase.claudeService = switchedWhileWritingThePR{switched: switched}
 
-	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, switched.Load)
+	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, "agent-branch", switched.Load)
 
 	if !errors.Is(err, ErrJobReleased) {
 		t.Fatalf("want ErrJobReleased, got %v", err)
