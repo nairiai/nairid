@@ -1,9 +1,12 @@
 package env
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -93,28 +96,94 @@ func GetConfigDir() (string, error) {
 
 // GetOutboundAttachmentsDir returns the directory path for storing outbound attachments for a given job
 // and creates the directory if it doesn't exist. Per-job subdirectories prevent file leakage between concurrent jobs.
+// The job ID must be a plain file name, so the folder is always one level below the attachments folder.
+// The job's folder is always a real folder: anything else in its place is removed, never what it points to,
+// and a fresh folder is made. Everything below the attachments folder is done through a handle opened in it.
 func GetOutboundAttachmentsDir(jobID string) (string, error) {
+	if !isPlainFileName(jobID) {
+		return "", fmt.Errorf("job ID %q can't be used as a folder name", jobID)
+	}
 	configDir, err := GetConfigDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get config directory: %w", err)
 	}
 
 	attachmentsDir := filepath.Join(configDir, "attachments")
-	dir := filepath.Join(attachmentsDir, jobID)
-	if err := os.MkdirAll(dir, 0775); err != nil {
+	if err := os.MkdirAll(attachmentsDir, 0775); err != nil {
 		return "", fmt.Errorf("failed to create outbound attachments directory: %w", err)
 	}
+	attachments, err := os.OpenRoot(attachmentsDir)
+	if err != nil {
+		return "", fmt.Errorf("failed to open outbound attachments directory: %w", err)
+	}
+	defer func() { _ = attachments.Close() }()
+
+	attachmentsFolder, err := attachments.OpenFile(".", os.O_RDONLY|openWithoutBlocking, 0)
+	if err != nil {
+		return "", fmt.Errorf("failed to open outbound attachments directory: %w", err)
+	}
+	defer func() { _ = attachmentsFolder.Close() }()
+	jobFolder, err := openRealFolder(attachments, jobID)
+	if err != nil {
+		return "", fmt.Errorf("failed to create outbound attachments directory: %w", err)
+	}
+	defer func() { _ = jobFolder.Close() }()
 
 	// Explicitly chmod to ensure group-writable regardless of umask.
 	// In managed mode, eksecd runs as ccagent but agents run as agentrunner
 	// (which is in the ccagent group). Without group-write, agents can't save files.
-	for _, d := range []string{attachmentsDir, dir} {
-		if err := os.Chmod(d, 0775); err != nil {
-			return "", fmt.Errorf("failed to set permissions on %s: %w", d, err)
+	// The chmod acts on the opened folder, so it never follows a link.
+	for _, folder := range []*os.File{attachmentsFolder, jobFolder} {
+		if err := folder.Chmod(0775); err != nil {
+			return "", fmt.Errorf("failed to set permissions on %s: %w", folder.Name(), err)
 		}
 	}
 
-	return dir, nil
+	return filepath.Join(attachmentsDir, jobID), nil
+}
+
+var errNotARealFolder = errors.New("not a real folder")
+
+// openRealFolder opens name in root as a real folder. An entry in its place that is a link or anything else
+// is removed itself, never what it points to, and a fresh folder is made.
+func openRealFolder(root *os.Root, name string) (*os.File, error) {
+	info, err := root.Lstat(name)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return nil, err
+	case !isRealFolder(info):
+		log.Warn("Replacing the outbound attachments folder of job %s: it was not a folder", name)
+		if err := root.Remove(name); err != nil {
+			return nil, err
+		}
+	}
+	if err := root.Mkdir(name, 0775); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+
+	checked, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	folder, err := root.OpenFile(name, os.O_RDONLY|openWithoutBlocking, 0)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := folder.Stat(); err != nil || !isRealFolder(checked) || !os.SameFile(checked, opened) {
+		_ = folder.Close()
+		return nil, errNotARealFolder
+	}
+	return folder, nil
+}
+
+// isRealFolder is false for a link to a folder and for a Windows junction.
+func isRealFolder(info fs.FileInfo) bool {
+	return info.Mode().Type() == fs.ModeDir
+}
+
+func isPlainFileName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`)
 }
 
 func (em *EnvManager) Load() error {
