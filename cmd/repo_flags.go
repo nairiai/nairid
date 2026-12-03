@@ -104,17 +104,19 @@ func checkRepoFolder(flag string) (repoFolder, error) {
 		return repoFolder{}, errors.New("the repository has no remote called origin")
 	}
 	identifier, err := git.GetRepositoryIdentifier()
-	if err == nil {
-		var name usecases.RepoName
-		if name, err = usecases.ParseRepoName(identifier); err == nil {
-			return repoFolder{flag: flag, path: path, name: name}, nil
-		}
-	} else {
-		err = errors.New("its address is not https://github.com/owner/repo or git@github.com:owner/repo")
+	if err != nil {
+		return repoFolder{}, errors.New(
+			"nairid cannot read the address of the repository's origin: give it as https://github.com/owner/repo or git@github.com:owner/repo")
 	}
-	return repoFolder{}, fmt.Errorf(
-		"the repository's origin is not on github.com (%v). When --repo is given more than once, every repository must be on github.com",
-		err)
+	if !strings.HasPrefix(strings.ToLower(identifier), "github.com/") {
+		return repoFolder{}, errors.New(
+			"the repository's origin is not on github.com. When --repo is given more than once, every repository must be on github.com")
+	}
+	name, err := usecases.ParseRepoName(identifier)
+	if err != nil {
+		return repoFolder{}, fmt.Errorf("the repository's origin on github.com cannot be used: %w", err)
+	}
+	return repoFolder{flag: flag, path: path, name: name}, nil
 }
 
 // checkRepoFolderAgainst refuses a folder whose repo an earlier --repo already gives, or whose owner is not the

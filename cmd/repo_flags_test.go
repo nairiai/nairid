@@ -4,7 +4,6 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -376,7 +375,7 @@ func TestRepoFlags_AFolderThatCannotBeUsedStopsTheStartAndNamesItsFlag(t *testin
 	g.repo(t, filepath.Join(parent, "upper-api"), "https://github.com/ACME/API.git")
 	g.repo(t, filepath.Join(parent, "spelled-web"), "https://github.com/Acme/web.git")
 	t.Chdir(parent)
-	notOnGitHub := "the repository's origin is not on github.com (%s). When --repo is given more than once, every repository must be on github.com"
+	notOnGitHub := "the repository's origin is not on github.com. When --repo is given more than once, every repository must be on github.com"
 
 	for _, tt := range []struct {
 		name      string
@@ -397,13 +396,12 @@ func TestRepoFlags_AFolderThatCannotBeUsedStopsTheStartAndNamesItsFlag(t *testin
 			`--repo "` + web + `/": the folder ` + web + `/ is not the top folder of its git repository`},
 		{"a repository without origin", []string{api, "no-origin"}, `--repo "no-origin": the repository has no remote called origin`},
 		{"a repository on gitlab.com", []string{api, "gitlab-web"},
-			`--repo "gitlab-web": ` + fmt.Sprintf(notOnGitHub, "the repo is not named as github.com/owner/repo")},
-		{"a home repository on gitlab.com", []string{"gitlab-web", api},
-			`--repo "gitlab-web": ` + fmt.Sprintf(notOnGitHub, "the repo is not named as github.com/owner/repo")},
+			`--repo "gitlab-web": ` + notOnGitHub},
+		{"a home repository on gitlab.com", []string{"gitlab-web", api}, `--repo "gitlab-web": ` + notOnGitHub},
 		{"an origin address nairid does not read", []string{api, "ssh-web"},
-			`--repo "ssh-web": ` + fmt.Sprintf(notOnGitHub, "its address is not https://github.com/owner/repo or git@github.com:owner/repo")},
+			`--repo "ssh-web": nairid cannot read the address of the repository's origin: give it as https://github.com/owner/repo or git@github.com:owner/repo`},
 		{"a repo name nairid cannot make a folder of", []string{api, "dot-web"},
-			`--repo "dot-web": ` + fmt.Sprintf(notOnGitHub, "the repo has a name that may not end with '.', which Windows drops")},
+			`--repo "dot-web": the repository's origin on github.com cannot be used: the repo has a name that may not end with '.', which Windows drops`},
 		{"a repository of another owner", []string{api, "other-web"},
 			`--repo "other-web" is the repository other/web, of another owner than the first --repo, acme/api: all repositories of one agent must have one owner`},
 		{"one folder by two paths", []string{api, "acme-api"},
