@@ -321,6 +321,7 @@ func RestoreAppState(statePath string) (*models.AppState, string, error) {
 			done[msgID] = time.Now()
 		}
 	}
+	appState.RestoreWaitingStarts(loadedState.WaitingStarts)
 	// One write for everything: a crash mid-restore must not leave a file missing any part.
 	if err := appState.Restore(loadedState.Jobs, loadedState.QueuedMessages, done, loadedState.Outbox); err != nil {
 		log.Warn("⚠️ Failed to persist restored state: %v", err)

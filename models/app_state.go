@@ -208,6 +208,14 @@ type PersistedState struct {
 	// ProcessedMessageID → when its turn finished. Redeliveries of these are acked, not rerun.
 	DoneMessages map[string]time.Time      `json:"done_messages,omitempty"`
 	Outbox       map[string]*OutboxMessage `json:"outbox,omitempty"`
+	// ProcessedMessageID → a start that waits for its job folder. Written only while one waits.
+	WaitingStarts map[string]WaitingStart `json:"waiting_starts,omitempty"`
+}
+
+// WaitingStart is a start that waits for its job folder: since when, and whether its thread was told.
+type WaitingStart struct {
+	Since time.Time `json:"since"`
+	Told  bool      `json:"told,omitempty"`
 }
 
 // LoadedState represents the result of loading persisted state from disk
@@ -218,6 +226,7 @@ type LoadedState struct {
 	SeenMessages   map[string]time.Time
 	DoneMessages   map[string]time.Time
 	Outbox         map[string]*OutboxMessage
+	WaitingStarts  map[string]WaitingStart
 	Loaded         bool // Indicates whether state was successfully loaded from disk
 }
 
@@ -228,6 +237,7 @@ type AppState struct {
 	queuedMessages map[string]*QueuedMessage
 	doneMessages   map[string]time.Time
 	outbox         map[string]*OutboxMessage
+	waitingStarts  map[string]WaitingStart
 	statePath      string
 	repoContext    *RepositoryContext
 	mutex          sync.RWMutex
@@ -241,6 +251,7 @@ func NewAppState(agentID string, statePath string) *AppState {
 		queuedMessages: make(map[string]*QueuedMessage),
 		doneMessages:   make(map[string]time.Time),
 		outbox:         make(map[string]*OutboxMessage),
+		waitingStarts:  make(map[string]WaitingStart),
 		statePath:      statePath,
 		repoContext:    &RepositoryContext{}, // Initialize with empty context
 	}
@@ -597,6 +608,63 @@ func (a *AppState) CleanupDoneMessages(cutoff time.Time) error {
 	return nil
 }
 
+// GetWaitingStart gives the saved wait of a start, if it waits.
+func (a *AppState) GetWaitingStart(processedMessageID string) (WaitingStart, bool) {
+	a.mutex.RLock()
+	defer a.mutex.RUnlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	return start, waits
+}
+
+// TellWaitingStart saves that a start waits since since, unless it waits already, and that its thread is
+// told. It says whether the thread was told before, and writes only when that changes. Waits that began before
+// forgetBefore are forgotten.
+func (a *AppState) TellWaitingStart(processedMessageID string, since, forgetBefore time.Time) (toldBefore bool, err error) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	start, waits := a.waitingStarts[processedMessageID]
+	if waits && start.Told {
+		return true, nil
+	}
+	if !waits {
+		start.Since = since
+	}
+	for id, other := range a.waitingStarts {
+		if other.Since.Before(forgetBefore) {
+			delete(a.waitingStarts, id)
+		}
+	}
+	start.Told = true
+	a.waitingStarts[processedMessageID] = start
+	if err := a.persistStateLocked(); err != nil {
+		return false, fmt.Errorf("failed to persist state: %w", err)
+	}
+	return false, nil
+}
+
+// ForgetWaitingStart forgets the wait of a start that runs or gave up.
+func (a *AppState) ForgetWaitingStart(processedMessageID string) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	if _, waits := a.waitingStarts[processedMessageID]; !waits {
+		return nil
+	}
+	delete(a.waitingStarts, processedMessageID)
+	if err := a.persistStateLocked(); err != nil {
+		return fmt.Errorf("failed to persist state: %w", err)
+	}
+	return nil
+}
+
+// RestoreWaitingStarts puts back the waits a state file held. The Restore that follows writes them.
+func (a *AppState) RestoreWaitingStarts(starts map[string]WaitingStart) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	for id, start := range starts {
+		a.waitingStarts[id] = start
+	}
+}
+
 func (a *AppState) AddOutboxMessage(msg OutboxMessage) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
@@ -650,6 +718,7 @@ func (a *AppState) persistStateLocked() error {
 		QueuedMessages: a.queuedMessages,
 		DoneMessages:   a.doneMessages,
 		Outbox:         a.outbox,
+		WaitingStarts:  a.waitingStarts,
 	}
 
 	// Marshal to JSON with pretty printing
@@ -794,6 +863,7 @@ func LoadState(statePath string) (*LoadedState, error) {
 		SeenMessages:   state.SeenMessages,
 		DoneMessages:   state.DoneMessages,
 		Outbox:         state.Outbox,
+		WaitingStarts:  state.WaitingStarts,
 		Loaded:         true,
 	}, nil
 }

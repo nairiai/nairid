@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"nairid/clients"
@@ -113,44 +112,52 @@ func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 	return nil
 }
 
-type heldStart struct {
-	since time.Time
-	told  atomic.Bool
-}
-
 // noteMessageSeen keeps when a message of an agent with job folders first came, so a start that waits gives up
-// within the hour the backend offers it again.
+// within the hour the backend offers it again. A start that waits saves it in the state file.
 func (mh *MessageHandler) noteMessageSeen(processedMessageID string) {
 	if mh.jobFolders == nil || processedMessageID == "" {
 		return
 	}
 	now := time.Now()
-	mh.heldStarts.Range(func(key, value any) bool {
-		if now.Sub(value.(*heldStart).since) > jobStartHoldForgetTime {
-			mh.heldStarts.Delete(key)
+	mh.messagesSeen.Range(func(key, value any) bool {
+		if now.Sub(value.(time.Time)) > jobStartHoldForgetTime {
+			mh.messagesSeen.Delete(key)
 		}
 		return true
 	})
-	mh.heldStarts.LoadOrStore(processedMessageID, &heldStart{since: now})
+	mh.messagesSeen.LoadOrStore(processedMessageID, now)
 }
 
 func (mh *MessageHandler) forgetHeldStart(processedMessageID string) {
-	mh.heldStarts.Delete(processedMessageID)
+	mh.messagesSeen.Delete(processedMessageID)
+	if err := mh.appState.ForgetWaitingStart(processedMessageID); err != nil {
+		log.Warn("⚠️ Failed to forget the wait of message %s: %v", processedMessageID, err)
+	}
 }
 
-// holdJobStart leaves the message to be tried again, telling the thread once. After about an hour, or at once
-// when trying again cannot help, the thread gets the second text and the message is answered.
+// holdJobStart leaves the message to be tried again, telling the thread once, also across a restart. After
+// about an hour, or at once when trying again cannot help, the thread gets the second text and the message is
+// answered.
 func (mh *MessageHandler) holdJobStart(payload models.StartConversationPayload, waitsText, gaveUpText string, gaveUp bool) error {
-	value, _ := mh.heldStarts.LoadOrStore(payload.ProcessedMessageID, &heldStart{since: time.Now()})
-	held := value.(*heldStart)
-	if gaveUp || time.Since(held.since) >= jobStartHoldLimit {
+	since := time.Now()
+	if seen, ok := mh.messagesSeen.Load(payload.ProcessedMessageID); ok {
+		since = seen.(time.Time)
+	}
+	if waiting, waits := mh.appState.GetWaitingStart(payload.ProcessedMessageID); waits {
+		since = waiting.Since
+	}
+	if gaveUp || time.Since(since) >= jobStartHoldLimit {
 		log.Warn("⏸️ Job %s did not start: %s", payload.JobID, gaveUpText)
 		mh.forgetHeldStart(payload.ProcessedMessageID)
 		mh.sendNotice(gaveUpText, payload.ProcessedMessageID, payload.JobID)
 		return nil
 	}
 	log.Warn("⏸️ Job %s waits: %s", payload.JobID, waitsText)
-	if !held.told.Swap(true) {
+	toldBefore, err := mh.appState.TellWaitingStart(payload.ProcessedMessageID, since, time.Now().Add(-jobStartHoldForgetTime))
+	if err != nil {
+		log.Warn("⚠️ Failed to save that job %s waits, a restart may tell its thread again: %v", payload.JobID, err)
+	}
+	if !toldBefore {
 		mh.sendNotice(waitsText, payload.ProcessedMessageID, payload.JobID)
 	}
 	return errJobStartWaits

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -289,5 +290,62 @@ func TestAStartAfterACrashWhileItsFolderWasMadeIsMadeAgainOrWaits(t *testing.T) 
 	}
 	if got := f.git(repos[1].WorktreePath, "status", "--porcelain"); got != before {
 		t.Errorf("the kept folder changed from %q to %q", before, got)
+	}
+}
+
+// The reviewer's case: a start that waits is told once, and keeps the time its wait began, also when nairid
+// restarts in between: what a restart leaves is the state file.
+func TestAWaitingStartIsToldOnceAndKeepsItsHourAcrossARestart(t *testing.T) {
+	f := newJobFolderFixture(t)
+	var statePath string
+	t.Cleanup(models.SetAfterPersistForTest(func(path string) { statePath = path }))
+	f.handler.SetJobFolders(fakeJobFolders{usecases.ErrDiskAlmostFull})
+	start := startOf("j1", "cmsg_1")
+
+	f.handler.HandleMessage(start)
+	f.handler.HandleMessage(start)
+	began, waits := f.handler.appState.GetWaitingStart("cmsg_1")
+	if !waits || !began.Told {
+		t.Fatalf("the wait is not saved as told: %+v", began)
+	}
+	restored, _, err := RestoreAppState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.handler.appState, f.handler.messagesSeen = restored, sync.Map{}
+	f.handler.HandleMessage(start)
+
+	texts, _ := f.sent(t)
+	if len(texts) != 1 || texts[0] != diskFullWaitsText {
+		t.Errorf("after two tries, a restart and one try the thread got %q, want %q once", texts, diskFullWaitsText)
+	}
+	if after, _ := restored.GetWaitingStart("cmsg_1"); !after.Since.Equal(began.Since) {
+		t.Errorf("the wait began at %v before the restart and at %v after it", began.Since, after.Since)
+	}
+
+	anHourAgo(t, restored, "cmsg_1")
+	f.handler.HandleMessage(start)
+	if texts, _ := f.sent(t); len(texts) != 2 || texts[1] != diskFullGaveUpText {
+		t.Errorf("after the hour the thread got %q", texts)
+	}
+	if _, waits := restored.GetWaitingStart("cmsg_1"); waits {
+		t.Error("the wait is still saved after the start gave up")
+	}
+}
+
+// A one-repo agent, or a start that never waits, writes no new key into the state file.
+func TestTheStateFileGetsNoWaitingStartsUnlessAStartWaits(t *testing.T) {
+	f := newJobFolderFixture(t)
+	var statePath string
+	t.Cleanup(models.SetAfterPersistForTest(func(path string) { statePath = path }))
+
+	f.start(t, "j1", "cmsg_1")
+
+	state, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(state), "waiting_starts") {
+		t.Errorf("the state file has waiting_starts:\n%s", state)
 	}
 }

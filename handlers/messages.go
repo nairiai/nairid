@@ -44,8 +44,8 @@ type MessageHandler struct {
 	waitingTold sync.Map
 	// Set for an agent with two or more repos: its new jobs get a job folder.
 	jobFolders JobFolderMaker
-	// Starts that wait for their job folder, by message.
-	heldStarts sync.Map
+	// When each message of an agent with job folders first came.
+	messagesSeen sync.Map
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.

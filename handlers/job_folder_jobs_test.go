@@ -339,8 +339,7 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 				t.Error("the waiting message was answered or shown as being worked on")
 			}
 
-			held, _ := f.handler.heldStarts.Load("cmsg_1")
-			held.(*heldStart).since = time.Now().Add(-jobStartHoldLimit)
+			anHourAgo(t, f.handler.appState, "cmsg_1")
 			f.handler.HandleMessage(start)
 
 			texts, reasons := f.sent(t)
@@ -359,6 +358,17 @@ func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// anHourAgo moves the start of a saved wait back by the time a start waits at most.
+func anHourAgo(t *testing.T, appState *models.AppState, processedMessageID string) {
+	t.Helper()
+	if err := appState.ForgetWaitingStart(processedMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := appState.TellWaitingStart(processedMessageID, time.Now().Add(-jobStartHoldLimit), time.Time{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
