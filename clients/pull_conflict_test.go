@@ -60,8 +60,8 @@ func TestPullLatestInWorktree_AStoppedPullThatCannotBeUndoneIsNotAConflictToMove
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	err = NewGitClient().PullLatestInWorktree(clonePath)
-	if err == nil || errors.Is(err, ErrPullConflict) {
-		t.Fatalf("got %v, want an error that is not ErrPullConflict", err)
+	if !errors.Is(err, ErrPullNotUndone) || errors.Is(err, ErrPullConflict) {
+		t.Fatalf("got %v, want ErrPullNotUndone and not ErrPullConflict", err)
 	}
 	for _, gitText := range []string{"CONFLICT", "hint:", "Output:"} {
 		if strings.Contains(err.Error(), gitText) {

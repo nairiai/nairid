@@ -24,6 +24,8 @@ type pullConflictJob struct {
 	seen   []string
 	// seenCommitted is f.txt as the agent found it, which its first turn committed.
 	seenCommitted []string
+	// branches is, at each turn, the job's stored branch and the folder's branch.
+	branches [][2]string
 }
 
 func newPullConflictJob(t *testing.T, maxConcurrency, file string, conflict bool) *pullConflictJob {
@@ -33,7 +35,10 @@ func newPullConflictJob(t *testing.T, maxConcurrency, file string, conflict bool
 	saw := func(dir string) {
 		content, _ := os.ReadFile(filepath.Join(dir, file))
 		committed, _ := os.ReadFile(filepath.Join(dir, "f.txt"))
+		folderBranch, _ := exec.Command("git", "-C", dir, "branch", "--show-current").Output()
+		stored, _ := j.r.handler.appState.GetJobData("j1")
 		j.mu.Lock()
+		j.branches = append(j.branches, [2]string{stored.BranchName, strings.TrimSpace(string(folderBranch))})
 		j.seen = append(j.seen, string(content))
 		j.seenCommitted = append(j.seenCommitted, string(committed))
 		j.mu.Unlock()
@@ -150,6 +155,11 @@ func TestAConflictWithNewCommitsOnTheJobsBranchNeverStopsTheJob(t *testing.T) {
 				for i, content := range j.seen {
 					if content != "interrupted\n" {
 						t.Errorf("turn %d: the agent found %q in %s, want what it last wrote there", i+2, content, kind.file)
+					}
+				}
+				for i, branches := range j.branches {
+					if branches[0] != branches[1] {
+						t.Errorf("turn %d: during the turn the job's stored branch is %q, the folder is on %q", i+2, branches[0], branches[1])
 					}
 				}
 				if kind.file != "f.txt" {

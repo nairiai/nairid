@@ -32,6 +32,7 @@ type TurnRulesInput struct {
 	HasRepository bool
 	MessageLink   string // "" for a job with no thread, such as one from the public API or the dashboard
 	OpenPRURL     string
+	FreshBranch   string // the note of a turn that starts on a fresh branch
 }
 
 // TurnRules is the fixed text the tool gets with every turn.
@@ -45,6 +46,9 @@ func TurnRules(in TurnRulesInput) string {
 	rules := fmt.Sprintf(mayChangeCodeRuleStart, pullRequestFooterLine(in.MessageLink))
 	if in.OpenPRURL != "" {
 		rules += fmt.Sprintf(openPullRequestLine, in.OpenPRURL)
+	}
+	if in.FreshBranch != "" {
+		rules += in.FreshBranch + "\n"
 	}
 	return rules + endOfNairisRules
 }
