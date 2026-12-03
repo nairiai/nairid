@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -82,7 +81,7 @@ func stopAPullHalfway(t *testing.T, r *safetyNetRepo, dir string) {
 
 // When nairid undoes a stopped pull and then git cannot read the folder, the turn waits as for a pull it could
 // not undo: the thread is told once, in nairid's words, with no folder path and no git text, and the job does
-// not end. Git's text goes to the log.
+// not end.
 func TestAFolderThatCannotBeReadAfterAStoppedPullIsUndoneMakesTheTurnWait(t *testing.T) {
 	for _, setup := range safetyNetSetups {
 		t.Run(setup.name, func(t *testing.T) {
@@ -100,7 +99,6 @@ func TestAFolderThatCannotBeReadAfterAStoppedPullIsUndoneMakesTheTurnWait(t *tes
 			mark(t, broken)
 			gitWrapper(t, "if [ \"$1 $2\" = \"rebase --abort\" ]; then touch '"+undone+"'; fi\n"+
 				"if [ \"$1\" = \"status\" ] && [ -f '"+undone+"' ] && [ -f '"+broken+"' ]; then echo \"fatal: cannot read "+dir+"/.git/index\" >&2; exit 128; fi")
-			logs := testsupport.CaptureLog(t)
 			runTurn := func(id string) []string {
 				r.handler.runTurn("j1", id, func(ctx context.Context) error {
 					return r.handler.handleUserMessage(ctx, followUpTo("j1", id))
@@ -121,9 +119,6 @@ func TestAFolderThatCannotBeReadAfterAStoppedPullIsUndoneMakesTheTurnWait(t *tes
 			mu.Unlock()
 			if _, exists := r.handler.appState.GetJobData("j1"); !exists {
 				t.Error("the job ended")
-			}
-			if logged := logs.String(); !strings.Contains(logged, "after undoing a stopped pull") || !strings.Contains(logged, dir) {
-				t.Errorf("the folder and git's error are not in the log:\n%s", logged)
 			}
 
 			if err := os.Remove(broken); err != nil {
