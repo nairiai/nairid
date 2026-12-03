@@ -1155,9 +1155,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
 	cr.jobFolders = startJobFolders(gitUseCase, messageHandler, repoContext.RepoPath, extraClones)
 	if repoFolders != nil {
-		if cr.jobFolders, err = startJobFoldersInRepoFolders(gitUseCase, messageHandler.SetJobFolders, repoFolders); err != nil {
-			return nil, err
-		}
+		cr.jobFolders = startJobFoldersInRepoFolders(gitUseCase, messageHandler.SetJobFolders, repoFolders)
 	}
 
 	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
@@ -1379,6 +1377,10 @@ func main() {
 		}
 		if err := checkOtherReposReadable(cmdRunner.repoFolders); err != nil {
 			fmt.Fprintf(os.Stderr, "Git environment validation failed: %v\n", err)
+			os.Exit(1)
+		}
+		if err := guardRepoFolders(cmdRunner.gitUseCase, cmdRunner.repoFolders); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 			os.Exit(1)
 		}
 

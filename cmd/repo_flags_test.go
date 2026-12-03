@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -180,8 +181,12 @@ func newLogLines(logs *testsupport.LogBuffer, step func()) string {
 	return logs.String()[before:]
 }
 
-// The git calls of a start with one --repo, recorded on the code before --repo could be given several times. A
-// repo that is not on github.com starts. The steps for several --repo run no git and log nothing.
+// pushGuardCalls are the git calls that put nairid's pre-push hook into a repository, all of them reads.
+var pushGuardCalls = []string{"config --get core.hooksPath", "rev-parse --git-path hooks", "grep --cached -q -F filter=lfs -- :(glob)**/.gitattributes"}
+
+// The git calls of a start with one --repo, up to its pre-push hook, recorded on the code before --repo could be
+// given several times. A repo that is not on github.com starts. The steps for several --repo run no git, log
+// nothing and write nothing.
 func TestOneRepoFlag_StartRunsTheSameGitAsBefore(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	home := g.repo(t, filepath.Join(parent, "api"), "https://gitlab.com/acme/api.git")
@@ -189,18 +194,24 @@ func TestOneRepoFlag_StartRunsTheSameGitAsBefore(t *testing.T) {
 	logs := testsupport.CaptureLog(t)
 
 	var folders []repoFolder
-	var checkErr, jobFoldersErr, lockErr, readableErr error
+	var checkErr, lockErr, readableErr, guardErr error
 	var jobFolders *usecases.AgentJobFolders
 	var locks []*utils.DirLock
 	logged := newLogLines(logs, func() { folders, checkErr = checkRepoFolders(repoFlags, false) })
 	start, err := startHomeRepo(t, homeRepoFlag(repoFlags))
 	logged += newLogLines(logs, func() {
-		jobFolders, jobFoldersErr = startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {
+		jobFolders = startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {
 			t.Error("one --repo got job folders")
 		}, folders)
 		locks, lockErr = lockOtherRepoFolders(folders, "")
 		readableErr = checkOtherReposReadable(folders)
+		guardErr = guardRepoFolders(start.gitUseCase, folders)
 	})
+	hookPath := filepath.Join(home, ".git", "hooks", "pre-push")
+	if _, err := os.Lstat(hookPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the steps for several --repo wrote the home repo's pre-push hook: %v", err)
+	}
+	start.gitUseCase.InstallPushGuard()
 
 	if err != nil {
 		t.Fatalf("a start with one --repo on gitlab.com should pass its checks: %v", err)
@@ -217,17 +228,36 @@ func TestOneRepoFlag_StartRunsTheSameGitAsBefore(t *testing.T) {
 		home + ": ls-remote origin HEAD",
 		home + ": remote get-url origin",
 	}
+	for _, call := range pushGuardCalls {
+		want = append(want, home+": "+call)
+	}
 	if got := g.recorded(t); !slices.Equal(got, want) {
 		t.Errorf("git calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	if folders != nil || checkErr != nil || jobFolders != nil || jobFoldersErr != nil || locks != nil || lockErr != nil ||
-		readableErr != nil {
+	if !hasPushGuard(t, home) {
+		t.Error("the home repo has no pre-push hook of nairid")
+	}
+	if folders != nil || checkErr != nil || jobFolders != nil || locks != nil || lockErr != nil || readableErr != nil ||
+		guardErr != nil {
 		t.Errorf("one --repo went through the steps for several: %v %v %v %v %v %v %v",
-			folders, checkErr, jobFolders, jobFoldersErr, locks, lockErr, readableErr)
+			folders, checkErr, jobFolders, locks, lockErr, readableErr, guardErr)
 	}
 	if logged != "" {
 		t.Errorf("the steps for several --repo logged with one:\n%s", logged)
 	}
+}
+
+// hasPushGuard says whether the repository at dir has nairid's pre-push hook.
+func hasPushGuard(t *testing.T, dir string) bool {
+	t.Helper()
+	hook, err := os.ReadFile(filepath.Join(dir, ".git", "hooks", "pre-push"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.HasPrefix(string(hook), "#!/bin/sh\n# nairid pre-push guard\n")
 }
 
 func TestNoRepoFlag_RunsNothingNew(t *testing.T) {
@@ -470,7 +500,8 @@ func folderState(t *testing.T, g *recordingGit, dir string) string {
 	return state.String()
 }
 
-// The start reads every folder, and reads repos 2 to 5 on GitHub only after the home repo's own checks.
+// The checks of the start only read every folder, and read repos 2 to 5 on GitHub only after the home repo's
+// own checks.
 func TestRepoFlags_TheStartOnlyReadsEveryFolder(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	api := g.githubRepo(t, parent, "acme/api")
@@ -604,10 +635,7 @@ func TestRepoFlags_AJobGetsAJobFolderMadeFromTheFolders(t *testing.T) {
 		t.Fatal(err)
 	}
 	var set handlers.JobFolderMaker
-	jobFolders, err := startJobFoldersInRepoFolders(start.gitUseCase, func(maker handlers.JobFolderMaker) { set = maker }, folders)
-	if err != nil {
-		t.Fatal(err)
-	}
+	jobFolders := startJobFoldersInRepoFolders(start.gitUseCase, func(maker handlers.JobFolderMaker) { set = maker }, folders)
 	if jobFolders == nil || set != handlers.JobFolderMaker(jobFolders) {
 		t.Fatal("two --repo should give the message handler job folders")
 	}
@@ -635,12 +663,15 @@ func TestRepoFlags_AJobGetsAJobFolderMadeFromTheFolders(t *testing.T) {
 	}
 	for _, call := range g.recorded(t) {
 		dir, args, _ := strings.Cut(call, ": ")
-		if dir != web {
+		if dir != web || slices.Contains(pushGuardCalls, args) {
 			continue
 		}
 		if subcommand, _, _ := strings.Cut(args, " "); !slices.Contains([]string{"fetch", "remote", "worktree"}, subcommand) {
 			t.Errorf("making the job folder ran %q in the person's folder", call)
 		}
+	}
+	if !hasPushGuard(t, web) {
+		t.Error("the person's folder has no pre-push hook of nairid once a job folder holds a worktree of it")
 	}
 	webAfter := strings.Split(folderState(t, g, web), "\n")
 	for _, line := range strings.Split(webBefore, "\n") {
@@ -663,13 +694,244 @@ func TestRepoFlags_AFolderWhereNairidDeletesFoldersStopsTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	jobFolders, err := startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {
-		t.Error("a refused start set job folders")
-	}, folders)
+	err = guardRepoFolders(start.gitUseCase, folders)
 
 	want := "the --repo folders cannot hold jobs: the clone of acme/web may not be in " +
 		filepath.Join(os.Getenv("HOME"), ".eksec_worktrees") + ", where nairid deletes folders"
-	if err == nil || err.Error() != want || jobFolders != nil {
-		t.Errorf("got %v, %v\nwant %s", jobFolders, err, want)
+	if err == nil || err.Error() != want {
+		t.Errorf("got %v\nwant %s", err, want)
+	}
+	for _, dir := range []string{api, inside} {
+		if hasPushGuard(t, dir) {
+			t.Errorf("the refused start wrote a pre-push hook into %s", dir)
+		}
+	}
+}
+
+var fiveRepoNames = []string{"acme/api", "acme/web", "acme/cli", "acme/docs", "acme/site"}
+
+// clonedRepo makes the folder <parent>/<owner>-<repo> as git clone leaves it: origin is
+// https://github.com/<owner>/<repo>.git, and the clone knows that origin's default branch is main.
+func (g *recordingGit) clonedRepo(t *testing.T, parent, name string) string {
+	t.Helper()
+	dir := g.githubRepo(t, parent, name)
+	g.run(t, dir, "update-ref", "refs/remotes/origin/main", "HEAD")
+	g.run(t, dir, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	return dir
+}
+
+// remoteMain is where main is in the GitHub repo name.
+func (g *recordingGit) remoteMain(t *testing.T, name string) string {
+	t.Helper()
+	out, err := exec.Command(g.realGit, "--git-dir", filepath.Join(g.remotes, "github.com", name+".git"), "rev-parse", "main").Output()
+	if err != nil {
+		t.Fatalf("main of %s: %v", name, err)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// toolPush runs git push in dir as the coding tool of a job in a job folder runs it: with nairid's push guard
+// variable and git's ceiling set.
+func toolPush(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"push"}, args...)...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), clients.PushGuardVariable+"=1", clients.GitCeilingVariable+"="+filepath.Dir(filepath.Dir(filepath.Dir(dir))),
+		"GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// severalReposStart runs what nairid runs at a start with two or more --repo, in its order, up to the clean-up of
+// the job folders: the checks and the job folders in NewCmdRunner, then the locks, the checks, the pre-push hooks
+// and the clean-up in main. It gives the error that stops the start.
+func severalReposStart(t *testing.T, repoFlags []string) (*usecases.AgentJobFolders, error) {
+	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir())
+	folders, err := checkRepoFolders(repoFlags, false)
+	if err != nil {
+		return nil, err
+	}
+	start, err := startHomeRepo(t, homeRepoFlag(repoFlags))
+	if err != nil {
+		return nil, err
+	}
+	jobFolders := startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {}, folders)
+	locks, err := lockOtherRepoFolders(folders, "")
+	if err != nil {
+		return nil, err
+	}
+	t.Cleanup(func() { unlockRepoFolders(locks) })
+	if err := checkOtherReposReadable(folders); err != nil {
+		return nil, err
+	}
+	if err := guardRepoFolders(start.gitUseCase, folders); err != nil {
+		return nil, err
+	}
+	start.gitUseCase.InstallPushGuard()
+	if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
+		t.Fatal(err)
+	}
+	return jobFolders, nil
+}
+
+// After all its checks the start puts nairid's pre-push hook into every folder, before any job, as into the home
+// repo. It reads to do so, and changes nothing else a person sees.
+func TestRepoFlags_TheStartPutsThePrePushHookIntoEveryFolder(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	var repoFlags []string
+	before := map[string]string{}
+	for _, name := range fiveRepoNames {
+		dir := g.clonedRepo(t, parent, name)
+		repoFlags = append(repoFlags, dir)
+		before[dir] = folderState(t, g, dir)
+	}
+	folders, err := checkRepoFolders(repoFlags, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, err := startHomeRepo(t, repoFlags[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.recorded(t)
+
+	if err := guardRepoFolders(start.gitUseCase, folders); err != nil {
+		t.Fatal(err)
+	}
+
+	var want []string
+	for _, dir := range repoFlags {
+		for _, call := range pushGuardCalls {
+			want = append(want, dir+": "+call)
+		}
+	}
+	if got := g.recorded(t); !slices.Equal(got, want) {
+		t.Errorf("git calls:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, dir := range repoFlags {
+		if !hasPushGuard(t, dir) {
+			t.Errorf("%s has no pre-push hook of nairid", dir)
+		}
+		if after := folderState(t, g, dir); after != before[dir] {
+			t.Errorf("the start changed %s:\nbefore:\n%s\nafter:\n%s", dir, before[dir], after)
+		}
+	}
+}
+
+// A start stopped by any check writes no pre-push hook, into no folder.
+func TestRepoFlags_AStoppedStartWritesNoPrePushHook(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	api := g.clonedRepo(t, parent, "acme/api")
+	web := g.clonedRepo(t, parent, "acme/web")
+	if err := os.RemoveAll(filepath.Join(g.remotes, "github.com", "acme", "web.git")); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := severalReposStart(t, []string{api, web})
+
+	if want := `--repo "` + web + `": cannot access remote repository`; err == nil || !strings.HasPrefix(err.Error(), want) {
+		t.Fatalf("got %v, want it to start with %s", err, want)
+	}
+	for _, dir := range []string{api, web} {
+		if hasPushGuard(t, dir) {
+			t.Errorf("the stopped start wrote a pre-push hook into %s", dir)
+		}
+	}
+}
+
+// With 2 and with 5 --repo, a push to the default branch by the coding tool is refused from every repo folder of
+// a job folder, and the push of the job's branch goes through.
+func TestRepoFlags_APushToTheDefaultBranchFromEveryRepoFolderOfAJobFolderIsRefused(t *testing.T) {
+	tried, refused := 0, 0
+	for _, count := range []int{2, 5} {
+		t.Run(fmt.Sprintf("%d --repo", count), func(t *testing.T) {
+			g, parent := repoFlagsTest(t)
+			var repoFlags []string
+			for _, name := range fiveRepoNames[:count] {
+				repoFlags = append(repoFlags, g.clonedRepo(t, parent, name))
+			}
+			jobFolders, err := severalReposStart(t, repoFlags)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, repos, done, err := jobFolders.MakeJobFolder("job_1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			done()
+			if len(repos) != count {
+				t.Fatalf("the job folder has %d repos, want %d", len(repos), count)
+			}
+			for i, repo := range repos {
+				g.run(t, repo.WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work")
+				before := g.remoteMain(t, fiveRepoNames[i])
+				tried++
+				out, err := toolPush(repo.WorktreePath, "origin", "HEAD:main")
+				if err != nil && strings.Contains(out, "nairid refused this push: main is the default branch") &&
+					g.remoteMain(t, fiveRepoNames[i]) == before {
+					refused++
+				} else {
+					t.Errorf("the push to main from %s was not refused by nairid's hook: %v\n%s", repo.Repo, err, out)
+				}
+				if out, err := toolPush(repo.WorktreePath, "origin", "HEAD:refs/heads/"+repo.BranchName); err != nil {
+					t.Errorf("the push of the job's branch from %s failed: %v\n%s", repo.Repo, err, out)
+				}
+			}
+		})
+	}
+	t.Logf("pushes to the default branch tried from a repo folder of a job folder: %d, refused: %d", tried, refused)
+	if tried != 7 || refused != tried {
+		t.Errorf("tried %d pushes and %d were refused, want 7 and 7", tried, refused)
+	}
+}
+
+// A folder with a pre-push hook of its own keeps it as it is, and nairid warns once that it has no hook there, as
+// for the home repo. A push to the default branch from that repo folder is then not stopped by nairid.
+func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	logs := testsupport.CaptureLog(t)
+	var repoFlags []string
+	for _, name := range fiveRepoNames {
+		repoFlags = append(repoFlags, g.clonedRepo(t, parent, name))
+	}
+	ownHookPath := filepath.Join(repoFlags[2], ".git", "hooks", "pre-push")
+	ran := filepath.Join(t.TempDir(), "ran")
+	ownHook := "#!/bin/sh\necho ran >> " + shellQuoted(ran) + "\nexit 0\n"
+	if err := os.WriteFile(ownHookPath, []byte(ownHook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	jobFolders, err := severalReposStart(t, repoFlags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, repos, done, err := jobFolders.MakeJobFolder("job_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+
+	if hook, err := os.ReadFile(ownHookPath); err != nil || string(hook) != ownHook {
+		t.Errorf("the folder's own pre-push hook changed: %v\n%s", err, hook)
+	}
+	warning := "No pre-push hook against pushes to the default branch: the repository has its own pre-push hook, " + ownHookPath
+	if got := strings.Count(logs.String(), warning); got != 1 {
+		t.Errorf("warned %d times about the folder's own hook, want once:\n%s", got, logs.String())
+	}
+	for i, repo := range repos {
+		g.run(t, repo.WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work")
+		out, err := toolPush(repo.WorktreePath, "origin", "HEAD:main")
+		refusedByNairid := err != nil && strings.Contains(out, "nairid refused this push")
+		if i == 2 {
+			if refusedByNairid || err != nil {
+				t.Errorf("the push from the folder with its own hook: %v\n%s", err, out)
+			}
+			if _, err := os.Stat(ran); err != nil {
+				t.Errorf("the folder's own hook did not run: %v", err)
+			}
+		} else if !refusedByNairid {
+			t.Errorf("the push to main from %s was not refused by nairid's hook: %v\n%s", repo.Repo, err, out)
+		}
 	}
 }

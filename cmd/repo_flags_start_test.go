@@ -98,7 +98,7 @@ func checkCallOrder(t *testing.T, function string, positions map[string]token.Po
 }
 
 // The folders are checked before nairid asks the backend for anything or writes anything, and the job folders
-// are set before jobs are recovered.
+// are set before jobs are recovered. Setting them writes nothing.
 func TestNewCmdRunner_ChecksTheRepoFoldersFirstAndSetsTheirJobFoldersBeforeRecovery(t *testing.T) {
 	positions := callPositions(t, "NewCmdRunner")
 	checkCallOrder(t, "NewCmdRunner", positions, "homeRepoFlag", "resolveRepositoryContext")
@@ -108,13 +108,14 @@ func TestNewCmdRunner_ChecksTheRepoFoldersFirstAndSetsTheirJobFoldersBeforeRecov
 	checkCallOrder(t, "NewCmdRunner", positions, "startJobFoldersInRepoFolders", "RecoverJobs")
 }
 
-// Repos 2 to 5 are locked with the home repo, and read on GitHub after the home repo's own checks and before
-// nairid changes anything in the home repo.
+// Repos 2 to 5 are locked with the home repo, and read on GitHub after the home repo's own checks. Their pre-push
+// hooks are written after every check and before nairid changes anything in the home repo.
 func TestStart_LocksAndReadsTheOtherReposBeforeAnyChange(t *testing.T) {
 	positions := callPositions(t, "main")
 	checkCallOrder(t, "main", positions, "lockOtherRepoFolders", "acquireNamespaceLock", "ValidateGitEnvironment")
 	checkCallOrder(t, "main", positions, "ValidateGitEnvironment", "checkOtherReposReadable")
-	checkCallOrder(t, "main", positions, "checkOtherReposReadable",
+	checkCallOrder(t, "main", positions, "checkOtherReposReadable", "guardRepoFolders")
+	checkCallOrder(t, "main", positions, "guardRepoFolders",
 		"InstallPushGuard", "CleanupOrphanedWorktrees", "CleanupStaleBranches", "CleanupOrphanedJobFolders",
 		"startSocketIOClientWithRetry")
 }

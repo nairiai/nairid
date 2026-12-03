@@ -194,24 +194,37 @@ func checkOtherReposReadable(folders []repoFolder) error {
 }
 
 // startJobFoldersInRepoFolders gives every new job of an agent started with two or more --repo a job folder,
-// made from those folders. They are the person's own: nairid never clones, resets or cleans them. The job
-// folders' own checks run now, so a folder they cannot use stops the start.
+// made from those folders. They are the person's own: nairid never clones, resets or cleans them.
 func startJobFoldersInRepoFolders(
 	gitUseCase *usecases.GitUseCase, setJobFolders func(handlers.JobFolderMaker), folders []repoFolder,
-) (*usecases.AgentJobFolders, error) {
+) *usecases.AgentJobFolders {
 	if len(folders) < 2 {
-		return nil, nil
+		return nil
 	}
+	jobFolders := gitUseCase.NewAgentJobFolders(agentReposIn(folders), func() usecases.ClonesState { return usecases.ClonesReady })
+	setJobFolders(jobFolders)
+	return jobFolders
+}
+
+// guardRepoFolders runs the job folders' own checks on the --repo folders, after all other checks of the start,
+// so a folder they cannot use stops it with nothing written. Then each folder gets nairid's pre-push hook, by the
+// rules the home repo gets it by.
+func guardRepoFolders(gitUseCase *usecases.GitUseCase, folders []repoFolder) error {
+	if len(folders) < 2 {
+		return nil
+	}
+	if _, err := gitUseCase.NewJobFolders(agentReposIn(folders)); err != nil {
+		return fmt.Errorf("the --repo folders cannot hold jobs: %w", err)
+	}
+	return nil
+}
+
+func agentReposIn(folders []repoFolder) []usecases.AgentRepo {
 	repos := make([]usecases.AgentRepo, 0, len(folders))
 	for _, folder := range folders {
 		repos = append(repos, usecases.AgentRepo{Name: folder.name, ClonePath: folder.path})
 	}
-	if _, err := gitUseCase.NewJobFolders(repos); err != nil {
-		return nil, fmt.Errorf("the --repo folders cannot hold jobs: %w", err)
-	}
-	jobFolders := gitUseCase.NewAgentJobFolders(repos, func() usecases.ClonesState { return usecases.ClonesReady })
-	setJobFolders(jobFolders)
-	return jobFolders, nil
+	return repos
 }
 
 // absoluteRepoPath is a --repo folder as nairid works in it: an absolute path as it is given, a relative one
