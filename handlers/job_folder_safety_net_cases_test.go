@@ -1,0 +1,414 @@
+package handlers
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"nairid/core"
+	"nairid/models"
+	"nairid/usecases"
+)
+
+// leave writes a file into a folder of the job folder of jobID, as the agent would.
+func (f *jobFolderFixture) leave(t *testing.T, jobID, folder, name string) {
+	t.Helper()
+	path := filepath.Join(f.folderOf(jobID), folder, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(name+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// turnLeaving runs a follow-up whose run leaves the files named, as "acme/web/a.txt".
+func (f *jobFolderFixture) turnLeaving(t *testing.T, jobID, processedMessageID string, files ...string) {
+	t.Helper()
+	f.agent.duringRun = func(string) {
+		for _, file := range files {
+			f.leave(t, jobID, filepath.Dir(file), filepath.Base(file))
+		}
+	}
+	defer func() { f.agent.duringRun = nil }()
+	f.reply(t, jobID, processedMessageID)
+}
+
+// newTexts are the system messages sent since the count told.
+func (f *jobFolderFixture) newTexts(t *testing.T, told *int) []string {
+	t.Helper()
+	texts, _ := f.sent(t)
+	got := texts[*told:]
+	*told = len(texts)
+	return got
+}
+
+func openPR(number int, repo string) string {
+	return fmt.Sprintf(`[{"number":%d,"url":"https://github.com/%s/pull/%d","createdAt":%q,"isCrossRepository":false}]`,
+		number, repo, number, time.Now().UTC().Add(time.Minute).Format(time.RFC3339))
+}
+
+func TestEachPRTheAgentOpensInAJobFolderGetsItsMessageOnceAlsoAcrossARestart(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
+	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branch, "acme/web")}; !slices.Equal(got, want) {
+		t.Fatalf("the first turn told %q, want %q", got, want)
+	}
+
+	// The agent opens a PR in each repo during the next turn.
+	f.openPRs(t, "api", openPR(3, "acme/api"))
+	f.openPRs(t, "web", openPR(7, "acme/web"))
+	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/w2.txt")
+	want := []string{
+		"Agent opened a [pull request](https://github.com/acme/api/pull/3)",
+		"Agent opened a [pull request](https://github.com/acme/web/pull/7)",
+	}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Fatalf("the turn that opened the PRs told %q, want %q", got, want)
+	}
+
+	f.reply(t, "j1", "cmsg_4")
+	if got := f.newTexts(t, &told); len(got) != 0 {
+		t.Errorf("a turn with nothing new told %q, want nothing", got)
+	}
+
+	f.restart(t)
+	told = 0
+	f.turnLeaving(t, "j1", "cmsg_5", "acme/web/w3.txt")
+	got := f.newTexts(t, &told)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "New commit added: [") ||
+		!strings.HasSuffix(got[0], " in acme/web [#7](https://github.com/acme/web/pull/7)") {
+		t.Errorf("after a restart the turn told %q, want one New commit added in acme/web linking #7", got)
+	}
+	for _, text := range got {
+		if strings.Contains(text, "Agent opened") {
+			t.Errorf("after a restart a PR got its message again: %q", text)
+		}
+	}
+	job := f.job(t, "j1")
+	if prs := job.Repos[0].PullRequests; len(prs) != 1 || prs[0].Number != 3 {
+		t.Errorf("acme/api is saved with PRs %+v, want #3", prs)
+	}
+	if prs := job.Repos[1].PullRequests; len(prs) != 1 || prs[0].Number != 7 {
+		t.Errorf("acme/web is saved with PRs %+v, want #7", prs)
+	}
+	if job.PullRequestID != "" && job.PullRequestID != "none" {
+		t.Errorf("the job's one-repo PR is %q, want it left alone", job.PullRequestID)
+	}
+}
+
+func TestSecureModesHowToAllowIsToldOncePerJobFolderJob(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.handler.SetSecureMode(true)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
+	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" +
+		fmt.Sprintf(secureModeText, secureModeDocsURL)}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Fatalf("the first save told %q, want %q", got, want)
+	}
+
+	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/w2.txt")
+	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web")}; !slices.Equal(got, want) {
+		t.Errorf("the second save told %q, want %q", got, want)
+	}
+}
+
+func TestFilesOutsideTheReposOfAJobFolderAreToldOnceAndKeepItsFolder(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt", "./notes.md", "scratch/plan.txt", "acme/extra.txt",
+		"./<!channel>.md", "./z.txt")
+	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" +
+		"Files outside the repositories were not saved to GitHub: acme/extra.txt, notes.md, scratch and 2 more. They are still in the agent's folder."}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Fatalf("the turn told %q, want %q", got, want)
+	}
+
+	f.turnLeaving(t, "j1", "cmsg_3", "./more.md")
+	if got := f.newTexts(t, &told); len(got) != 0 {
+		t.Errorf("the next turn told %q, want nothing", got)
+	}
+
+	f.restart(t)
+	f.turnLeaving(t, "j1", "cmsg_4", "./again.md")
+	told = 0
+	if got := f.newTexts(t, &told); len(got) != 0 {
+		t.Errorf("after a restart the turn told %q, want nothing", got)
+	}
+
+	if err := f.handler.appState.RemoveJob("j1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.folderOf("j1"), "notes.md")); err != nil {
+		t.Errorf("the clean-up removed the files outside the repos: %v", err)
+	}
+}
+
+func TestOnlyRulesFilesAsNairidWroteThemAreNotFilesOutsideTheRepos(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	f.reply(t, "j1", "cmsg_2")
+	if got := f.newTexts(t, &told); len(got) != 0 {
+		t.Fatalf("a turn in a job folder with only nairid's files told %q", got)
+	}
+
+	f.turnLeaving(t, "j1", "cmsg_3", "./"+usecases.JobFolderFiles[0])
+	want := []string{fmt.Sprintf(outsideFilesText, usecases.JobFolderFiles[0])}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Errorf("a changed rules file told %q, want %q", got, want)
+	}
+}
+
+func TestAJobFolderJobEndingWithWorkItCannotSaveKeepsItsFolderAndIsToldOnce(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	webRemote := f.remoteOf(t, f.web)
+	if err := os.WriteFile(filepath.Join(webRemote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt")
+	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}; !slices.Equal(got, want) {
+		t.Fatalf("the turn told %q, want %q", got, want)
+	}
+
+	job := f.job(t, "j1")
+	f.handler.saveBeforeJobEnds(*job)
+	want := []string{fmt.Sprintf(jobEndedUnsavedText, "branch "+branch+" in acme/web")}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Errorf("the job's end told %q, want %q", got, want)
+	}
+	if err := f.handler.appState.RemoveJob("j1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.jobFolders.CleanupOrphanedJobFolders(); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec.Command("git", "-C", filepath.Join(f.folderOf("j1"), "acme", "web"), "cat-file", "-e", "HEAD:w.txt").Run(); err != nil {
+		t.Errorf("the work that could not be saved is gone: %v", err)
+	}
+}
+
+func TestAJobFolderJobThatEndsSavesItsWorkFirst(t *testing.T) {
+	for name, ends := range map[string]func(f *jobFolderFixture, t *testing.T) []string{
+		"when it is idle": func(f *jobFolderFixture, t *testing.T) []string {
+			f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+			texts, _ := f.sent(t)
+			return texts
+		},
+		"when the agent no longer has one of its repos": func(f *jobFolderFixture, t *testing.T) []string {
+			f.handler.jobFolders = f.handler.gitUseCase.NewAgentJobFolders(f.agentRepos(t, "acme/api"),
+				func() usecases.ClonesState { return usecases.ClonesReady })
+			f.handler.HandleMessage(followUpTo("j1", "cmsg_3"))
+			texts, reasons := f.sent(t)
+			if len(reasons) != 1 || reasons[0] != jobFolderJobEndsText {
+				t.Errorf("the job ended with %q, want %q", reasons, jobFolderJobEndsText)
+			}
+			return texts
+		},
+		"when recovery finds its turn too old": func(f *jobFolderFixture, t *testing.T) []string {
+			if _, err := f.handler.appState.ChangeJob("j1", func(job *models.JobData) {
+				job.UpdatedAt = time.Now().Add(-25 * time.Hour)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.recover(t)
+			texts, _ := f.sent(t)
+			if !slices.Contains(texts, "The agent restarted and could not resume this conversation. Please send your message again.") {
+				t.Errorf("the thread of the too old job got %q", texts)
+			}
+			if _, exists := f.handler.appState.GetJobData("j1"); exists {
+				t.Error("the too old job is still saved")
+			}
+			return texts
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newJobFolderFixture(t)
+			f.start(t, "j1", "cmsg_1")
+			branch := f.job(t, "j1").BranchName
+			f.crashDuringFollowUp(t, "j1", "cmsg_2", func() { f.leave(t, "j1", "acme/web", "w.txt") })
+			toldBefore := f.restart(t)
+
+			texts := ends(f, t)
+
+			saved := fmt.Sprintf(repoWorkSavedText, branch, "acme/web")
+			if !slices.Contains(texts, saved) || slices.Contains(toldBefore, saved) {
+				t.Errorf("the thread got %q, then %q, want %q once the job ends", toldBefore, texts, saved)
+			}
+			for _, text := range texts {
+				if strings.HasPrefix(text, "Nairi could not save") {
+					t.Errorf("the thread got %q", text)
+				}
+			}
+			git := exec.Command("git", "-C", f.remoteOf(t, f.web), "cat-file", "-e", "refs/heads/"+branch+":w.txt")
+			if err := git.Run(); err != nil {
+				t.Errorf("the work is not on GitHub: %v", err)
+			}
+		})
+	}
+}
+
+func TestALookOnlyJobFolderJobCommitsAndPushesNothing(t *testing.T) {
+	f := newJobFolderFixture(t)
+	pushes := recordGitPushes(t)
+	start := startOf("j1", "cmsg_1")
+	payload := start.Payload.(models.StartConversationPayload)
+	payload.Mode = models.AgentModeAsk
+	start.Payload = payload
+	f.agent.writeTo = "acme/web"
+	if err := f.handler.handleStartConversation(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	f.reply(t, "j1", "cmsg_2")
+
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	if pushed := pushes(); len(pushed) != 0 {
+		t.Errorf("git pushed %q", pushed)
+	}
+	if calls := f.ghCalls(); len(calls) != 0 {
+		t.Errorf("gh ran %q", calls)
+	}
+	if status := f.git(web, "status", "--porcelain"); status != "" {
+		t.Errorf("acme/web holds %q, want the look-only turn's file set aside", status)
+	}
+	if subject := f.git(web, "log", "-1", "--format=%s"); subject != "base" {
+		t.Errorf("acme/web got the commit %q", subject)
+	}
+	if refs := f.git(web, "for-each-ref", "--format=%(refname)", "refs/nairid/set-aside/"+usecases.NoJob+"/"); refs == "" {
+		t.Error("the look-only turn's file is not set aside")
+	}
+	if texts, _ := f.sent(t); len(texts) != 0 {
+		t.Errorf("the thread got %q", texts)
+	}
+}
+
+func TestAFilePutIntoARepoFolderBetweenTurnsIsSetAsideAndNeverPushed(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	f.leave(t, "j1", "acme/web", "by-hand.txt")
+
+	f.reply(t, "j1", "cmsg_2")
+
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	if status := f.git(web, "status", "--porcelain"); status != "" {
+		t.Errorf("acme/web holds %q, want the file set aside", status)
+	}
+	if remoteBranch(f.remoteOf(t, f.web), branch) != "" {
+		t.Error("the file put there by hand was pushed")
+	}
+	if refs := f.git(web, "for-each-ref", "--format=%(refname)", "refs/nairid/set-aside/"+usecases.NoJob+"/"); refs == "" {
+		t.Error("the file put there by hand is not set aside")
+	}
+	if texts, _ := f.sent(t); len(texts) != 0 {
+		t.Errorf("the thread got %q", texts)
+	}
+}
+
+// A repo folder swapped for a link to another folder is not saved from: its work could be another job's.
+func TestTheSafetyNetSavesNothingThroughALinkPlantedInTheJobFolder(t *testing.T) {
+	for name, target := range map[string]func(f *jobFolderFixture, t *testing.T) string{
+		"a link to the clone":                     func(f *jobFolderFixture, t *testing.T) string { return f.web },
+		"a link to another job's repo":            func(f *jobFolderFixture, t *testing.T) string { return filepath.Join(f.folderOf("j2"), "acme", "web") },
+		"an owner folder linked to another job's": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newJobFolderFixture(t)
+			pushes := recordGitPushes(t)
+			f.start(t, "j1", "cmsg_1")
+			f.start(t, "j2", "cmsg_9")
+			job := f.job(t, "j1")
+			f.leave(t, "j2", "acme/web", "other-job.txt")
+			if err := os.WriteFile(filepath.Join(f.web, "in-clone.txt"), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if target == nil {
+				owner := filepath.Join(f.folderOf("j1"), "acme")
+				if err := os.Rename(owner, owner+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(f.folderOf("j2"), "acme"), owner); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				web := filepath.Join(f.folderOf("j1"), "acme", "web")
+				if err := os.Rename(web, web+"-moved"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target(f, t), web); err != nil {
+					t.Fatal(err)
+				}
+			}
+			told, _ := f.sent(t)
+
+			f.handler.saveUnfinishedWork(*job)
+
+			if pushed := pushes(); len(pushed) != 0 {
+				t.Errorf("git pushed %q", pushed)
+			}
+			texts, _ := f.sent(t)
+			want := fmt.Sprintf(repoCouldNotSaveText, "acme/web", errRepoFolderChanged.Error())
+			if got := texts[len(told):]; !slices.Contains(got, want) && !slices.ContainsFunc(got, func(text string) bool {
+				return strings.Contains(text, want)
+			}) {
+				t.Errorf("the thread got %q, want %q", got, want)
+			}
+			if stored := f.job(t, "j1"); !stored.UnsavedWork {
+				t.Error("the job is saved as having all its work on GitHub")
+			}
+		})
+	}
+}
+
+func TestATurnStoppedBeforeItsSessionInAJobFolderSavesItsWork(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.agent.session = ""
+	stopped, stop := context.WithCancel(context.Background())
+	f.agent.duringRun = func(workDir string) {
+		f.leave(t, "j1", "acme/web", "half.txt")
+		stop()
+	}
+
+	err := f.handler.handleStartConversation(stopped, startOf("j1", "cmsg_1"))
+	if _, ok := core.IsTurnStopped(err); !ok {
+		t.Fatalf("start returned %v, want the turn stopped", err)
+	}
+
+	job := f.job(t, "j1")
+	git := exec.Command("git", "-C", f.remoteOf(t, f.web), "log", "-1", "--format=%s", job.BranchName)
+	subject, err := git.Output()
+	if err != nil || strings.TrimSpace(string(subject)) != usecases.StoppedWorkCommitMessage {
+		t.Errorf("the remote's %s holds %q (%v), want the stopped turn's commit", job.BranchName, subject, err)
+	}
+	if texts, _ := f.sent(t); !slices.Contains(texts, fmt.Sprintf(repoWorkSavedText, job.BranchName, "acme/web")) {
+		t.Errorf("the thread got %q", texts)
+	}
+	if job.ClaudeSessionID != "" || len(job.Repos) != 2 || job.WorktreePath != f.folderOf("j1") {
+		t.Errorf("the stopped job is saved with session %q, repos %+v and folder %q", job.ClaudeSessionID, job.Repos, job.WorktreePath)
+	}
+}
