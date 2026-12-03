@@ -70,20 +70,14 @@ func (f *jobFolderFixture) restart(t *testing.T) []string {
 	return toldBefore
 }
 
-// recover runs recovery after a restart and waits for the recovered turn of jobID.
-func (f *jobFolderFixture) recover(t *testing.T, jobID string) {
+// recover runs recovery after a restart and waits until every recovered turn, with its safety net, is over.
+func (f *jobFolderFixture) recover(t *testing.T) {
 	t.Helper()
-	dispatcher := NewJobDispatcher(f.handler, workerpool.New(1), f.handler.appState)
+	pool := workerpool.New(1)
+	dispatcher := NewJobDispatcher(f.handler, pool, f.handler.appState)
 	f.handler.SetJobEvictor(dispatcher)
 	RecoverJobs(f.handler.appState, f.handler.gitUseCase, dispatcher, f.handler)
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		if job, exists := f.handler.appState.GetJobData(jobID); !exists || job.Status != models.JobStatusInProgress {
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("the recovered turn of %s did not end", jobID)
+	pool.StopWait()
 }
 
 // crashDuringFollowUp runs a follow-up whose run leaves work and then never comes back, as when nairid dies
@@ -213,7 +207,7 @@ func runSafetyNetCase(t *testing.T, names []string, unsaved string, end turnEnd,
 		if len(thread) != 0 {
 			t.Fatalf("the turn that died told the thread %q", thread)
 		}
-		f.recover(t, "j1")
+		f.recover(t)
 		thread, _ = f.sent(t)
 	}
 
