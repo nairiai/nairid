@@ -46,13 +46,11 @@ func usesJobFolder(job *models.JobData) bool {
 	return job != nil && len(job.Repos) >= 2
 }
 
-// startsInJobFolder says whether a start gets a job folder: a job laid out in one, or a new job of an agent with
-// two or more repos. An open job laid out as one repo keeps its layout.
+// startsInJobFolder says whether a start gets a job folder: a job laid out in one, or a job of an agent with two
+// or more repos that was never saved. A saved job laid out as one repo keeps its layout, also one stopped before
+// its session, which has none.
 func (mh *MessageHandler) startsInJobFolder(previous *models.JobData) bool {
-	if usesJobFolder(previous) {
-		return true
-	}
-	return mh.jobFolders != nil && (previous == nil || (previous.BranchName == "" && previous.WorktreePath == ""))
+	return usesJobFolder(previous) || mh.jobFolders != nil && previous == nil
 }
 
 type jobFolderStart struct {

@@ -15,6 +15,7 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
+	"nairid/core"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -395,5 +396,32 @@ func TestTheRulesAndPromptOfAOneRepoJobStayAsTheyWere(t *testing.T) {
 		if got := repositoryInformation(repoContext, "/w/acme-api", repos); got != wantSection {
 			t.Errorf("the repository part of the system prompt with the repos %+v is\n%s", repos, got)
 		}
+	}
+}
+
+// The reviewer's case: a one-repo job stopped before its session keeps no branch and no folder. When the agent
+// has job folders by its next message, the job still starts over as one repo, where its work was set aside.
+func TestAOneRepoJobStoppedBeforeItsSessionDoesNotMoveToAJobFolderLater(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.handler.SetJobFolders(nil)
+	f.agent.session = ""
+	stopped, stop := context.WithCancel(context.Background())
+	stop()
+	if _, ok := core.IsTurnStopped(f.handler.handleStartConversation(stopped, startOf("j1", "cmsg_1"))); !ok {
+		t.Fatal("the first turn was not stopped")
+	}
+	if job := f.job(t, "j1"); job.BranchName != "" || job.WorktreePath != "" || len(job.Repos) != 0 {
+		t.Fatalf("the stopped one-repo job kept the layout %+v", job)
+	}
+
+	f.handler.SetJobFolders(f.jobFolders)
+	f.agent.session = "session-1"
+	f.reply(t, "j1", "cmsg_2")
+
+	if job := f.job(t, "j1"); len(job.Repos) != 0 || job.WorktreePath == f.folderOf("j1") || f.agent.lastWorkDir() != f.api {
+		t.Errorf("the job started over in %q with the repos %+v, want the home clone %s", f.agent.lastWorkDir(), job.Repos, f.api)
+	}
+	if _, err := os.Lstat(f.folderOf("j1")); err == nil {
+		t.Error("a job folder was made for the one-repo job")
 	}
 }
