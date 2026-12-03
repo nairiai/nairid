@@ -626,33 +626,6 @@ func (g *GitClient) IsGitHubCLIAvailable() error {
 	return nil
 }
 
-func (g *GitClient) HasExistingPR(branchName string) (bool, error) {
-	log.Info("📋 Starting to check for existing PR for branch: %s", branchName)
-
-	// Use GitHub CLI to list PRs for the current branch
-	cmd := newRepoCommand("gh", "pr", "list", "--head", branchName, "--json", "number")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "check existing PR")
-
-	if err != nil {
-		log.Error("❌ Failed to check for existing PR for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return false, fmt.Errorf("failed to check for existing PR: %w\nOutput: %s", err, string(output))
-	}
-
-	// If output is "[]" (empty JSON array), no PRs exist for this branch
-	outputStr := strings.TrimSpace(string(output))
-	hasPR := outputStr != "[]" && outputStr != ""
-
-	if hasPR {
-		log.Info("✅ Found existing PR for branch: %s", branchName)
-	} else {
-		log.Info("✅ No existing PR found for branch: %s", branchName)
-	}
-
-	log.Info("📋 Completed successfully - checked for existing PR")
-	return hasPR, nil
-}
-
 var urlCredentialsRe = regexp.MustCompile(`(https?://)[^/@\s]+@`)
 
 func RedactURLCredentials(s string) string {
