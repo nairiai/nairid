@@ -31,6 +31,10 @@ type JobEvictor interface {
 	ReleaseCompletion(jobID string)
 }
 
+// turnEndPause is how long a turn waits after it queues its reply and before it saves the work, so the reply
+// reaches the thread before the notice of the save. A var so tests can shorten it.
+var turnEndPause = 200 * time.Millisecond
+
 type MessageHandler struct {
 	claudeService   services.CLIAgent
 	gitUseCase      *usecases.GitUseCase
@@ -637,7 +641,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// this turn stay queued so a restart still runs them.
 
 	// Add delay to ensure git activity message comes after assistant message
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(turnEndPause)
 	mh.saveWorkAndLookUpPR(completedJob, payload.ProcessedMessageID, usecases.SavedWorkCommitMessage)
 
 	log.Info("📋 Completed successfully - handled start conversation message")
@@ -1031,7 +1035,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// this turn stay queued so a restart still runs them.
 
 	// Add delay to ensure git activity message comes after assistant message
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(turnEndPause)
 	mh.saveWorkAndLookUpPR(completedJob, payload.ProcessedMessageID, usecases.SavedWorkCommitMessage)
 
 	log.Info("📋 Completed successfully - handled user message")

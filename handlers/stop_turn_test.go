@@ -81,6 +81,7 @@ func (a *stoppableAgent) AgentName() string {
 type outbox struct {
 	mu       sync.Mutex
 	messages []models.BaseMessage
+	arrived  []time.Time            // when each of messages reached the outbox
 	queue    chan<- OutgoingMessage // the sender's queue this outbox reads, for flush
 }
 
@@ -141,6 +142,7 @@ func newStopFixture(t *testing.T) *stopFixture {
 			if msg, ok := outgoing.Data.(models.BaseMessage); ok {
 				box.mu.Lock()
 				box.messages = append(box.messages, msg)
+				box.arrived = append(box.arrived, time.Now())
 				box.mu.Unlock()
 			}
 		}

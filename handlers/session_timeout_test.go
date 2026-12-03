@@ -226,6 +226,7 @@ func handlerWithOutbox(t *testing.T, agent services.CLIAgent, gitClient *clients
 			if msg, ok := outgoing.Data.(models.BaseMessage); ok {
 				box.mu.Lock()
 				box.messages = append(box.messages, msg)
+				box.arrived = append(box.arrived, time.Now())
 				box.mu.Unlock()
 			}
 		}
