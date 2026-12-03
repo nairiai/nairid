@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 // withoutMachineGitConfig keeps settings like push.autoSetupRemote on the machine running the
@@ -346,9 +348,7 @@ func TestPullLatestInWorktree_ABranchNameIsNeverReadAsAnOption(t *testing.T) {
 	defer cleanup()
 	ran := filepath.Join(t.TempDir(), "ran")
 	uploadPack := filepath.Join(t.TempDir(), "upload-pack")
-	if err := os.WriteFile(uploadPack, []byte("#!/bin/sh\ntouch "+ran+"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, uploadPack, "#!/bin/sh\ntouch "+ran+"\nexit 1\n")
 	branch := "--upload-pack=" + uploadPack
 	mustGit(t, clone, "update-ref", "refs/heads/"+branch, "HEAD")
 	mustGit(t, clone, "symbolic-ref", "HEAD", "refs/heads/"+branch)

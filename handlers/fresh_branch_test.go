@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 )
@@ -66,9 +67,7 @@ func newFreshBranchRepo(t *testing.T, maxConcurrency string) *freshBranchRepo {
 		"  cat '" + in("branch-prs.json") + "' ;;\n" +
 		"\"pr list\"*) cat '" + in("prs.json") + "' ;;\n" +
 		"esac\n"
-	if err := os.WriteFile(in("gh"), []byte(gh), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, in("gh"), gh)
 	r.prsOfBranch(`[]`)
 	return r
 }
@@ -131,9 +130,7 @@ func (r *freshBranchRepo) refuseCommits(refuse bool) {
 		_ = os.Remove(hook)
 		return
 	}
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
+	testsupport.WriteScript(r.t, hook, "#!/bin/sh\nexit 1\n")
 }
 
 func (r *freshBranchRepo) folderOf(jobID string) string {

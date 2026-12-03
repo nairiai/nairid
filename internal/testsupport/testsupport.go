@@ -16,9 +16,7 @@ import (
 func InstallFakeCLI(t *testing.T, name string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	WriteScript(t, filepath.Join(dir, name), "#!/bin/sh\nexit 0\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -29,9 +27,7 @@ func InstallArgvRecordingCLI(t *testing.T, name string) func() []string {
 	dir := t.TempDir()
 	argvFile := filepath.Join(dir, "argv")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argvFile + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	WriteScript(t, filepath.Join(dir, name), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func() []string {
 		t.Helper()

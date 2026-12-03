@@ -13,6 +13,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -270,9 +271,7 @@ func TestNotingTheFolderOnlyReads(t *testing.T) {
 			wrapper := t.TempDir()
 			calls := filepath.Join(wrapper, "calls")
 			script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 			t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			r.handler.markLookOnlyFolder("j1", models.AgentModeAsk, r.job("j1").WorktreePath)

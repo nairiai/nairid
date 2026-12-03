@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nairid/internal/testsupport"
 )
 
 // askedRemote makes every ask of origin for its branches run uploadPack, a shell script, first. The push itself
@@ -15,9 +17,7 @@ import (
 func (r *guardedRepo) askedRemote(t *testing.T, uploadPack string) {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "upload-pack")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+uploadPack+"\nexec git-upload-pack \"$@\"\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, script, "#!/bin/sh\n"+uploadPack+"\nexec git-upload-pack \"$@\"\n")
 	r.git(r.repo, "config", "remote.origin.uploadpack", script)
 }
 

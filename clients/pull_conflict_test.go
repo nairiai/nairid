@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 // A stopped pull that cannot be undone is not ErrPullConflict: the job must not move to a new branch and
@@ -54,9 +56,7 @@ func TestPullLatestInWorktree_AStoppedPullThatCannotBeUndoneIsNotAConflictToMove
 	}
 	wrapper := t.TempDir()
 	script := "#!/bin/sh\nif [ \"$1 $2\" = \"rebase --abort\" ]; then exit 1; fi\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	err = NewGitClient().PullLatestInWorktree(clonePath)

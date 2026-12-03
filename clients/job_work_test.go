@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 func stashTestRepo(t *testing.T) (git func(args ...string) string, repo string) {
@@ -153,9 +155,7 @@ func fakeGHAnswering(t *testing.T, answer string) {
 	t.Helper()
 	bin := t.TempDir()
 	script := "#!/bin/sh\ncat <<'EOF'\n" + answer + "\nEOF\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "gh"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

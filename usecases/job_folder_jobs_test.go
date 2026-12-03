@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -133,9 +134,7 @@ func TestMakeJobFolder_WritesNoRulesFileThroughALinkAHookPutThere(t *testing.T) 
 	outside := filepath.Join(t.TempDir(), "outside.md")
 	writeFileIn(t, outside, "not the job's")
 	hook := "#!/bin/sh\nln -s '" + outside + "' ../../CLAUDE.md\n"
-	if err := os.WriteFile(filepath.Join(f.web, ".git", "hooks", "post-checkout"), []byte(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(f.web, ".git", "hooks", "post-checkout"), hook)
 
 	folder, _, done := f.makeJobFolder(t, f.jobFolders(t), "job_1")
 	done()

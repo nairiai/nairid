@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 var bothSetups = []string{"one job at a time", "job folder"}
@@ -379,9 +381,7 @@ func TestAResetOfACleanDefaultBranchRunsNoGitCallToKeepCommits(t *testing.T) {
 	wrapper := t.TempDir()
 	calls := filepath.Join(wrapper, "calls")
 	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	if _, err := r.uc.resetAndPullDefaultBranch(); err != nil {

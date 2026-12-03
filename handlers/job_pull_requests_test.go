@@ -15,6 +15,7 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -290,9 +291,7 @@ func fakeGitHub(t *testing.T, createOutput string) (pullRequestsOpened func() in
 		"\"pr create\") echo opened >> '" + opened + "'; cat '" + created + "' ;;\n" +
 		"\"pr view\") case \"$*\" in *\"--json url\"*) echo " + openedPRURL + " ;; esac ;;\n" +
 		"esac\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "gh"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func() int {
 		content, _ := os.ReadFile(opened)

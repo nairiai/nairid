@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 // No pull nairid runs stashes: not with --autostash, not with git stash. Edits a turn left are saved for their
@@ -63,9 +65,7 @@ func TestNoPullStashesTheEditsInTheFolder(t *testing.T) {
 			wrapper := t.TempDir()
 			calls := filepath.Join(wrapper, "calls")
 			script := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\nexec '" + realGit + "' \"$@\"\n"
-			if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 			t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 			client := NewGitClient()

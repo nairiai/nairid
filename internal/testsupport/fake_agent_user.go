@@ -54,9 +54,7 @@ func InstallFakeAgentUser(t *testing.T, gitConfig ...string) *FakeAgentUser {
 		t.Fatal(err)
 	}
 	for name, script := range map[string]string{"sudo": sudo, "git": git, "df": df} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		WriteScript(t, filepath.Join(bin, name), script)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return f
@@ -136,9 +134,7 @@ func (f *FakeAgentUser) UseRealDisk(t *testing.T) {
 func PutFirstOnPath(t *testing.T, name, script string) {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	WriteScript(t, filepath.Join(dir, name), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

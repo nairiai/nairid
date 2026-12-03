@@ -54,9 +54,7 @@ func installRecordingGit(t *testing.T) *recordingGit {
 		"export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file\n" +
 		"[ \"$1 $2\" = 'remote get-url' ] && exec " + shellQuoted(realGit) + " \"$@\"\n" +
 		"exec " + shellQuoted(realGit) + " " + strings.Join(rewrites, " ") + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "git"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return g
 }

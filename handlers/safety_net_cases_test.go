@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -37,9 +38,7 @@ func setAsideRefsOf(r *safetyNetRepo, owner string) string {
 
 func refuseCommitsWhileMarked(t *testing.T, r *safetyNetRepo) (marker string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(r.repo, ".git", "hooks", "pre-commit"), []byte(refuseCommitWhileMarked), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(r.repo, ".git", "hooks", "pre-commit"), refuseCommitWhileMarked)
 	return filepath.Join(r.repo, ".git", "refuse-commit")
 }
 
@@ -312,9 +311,7 @@ func TestNoGitTextReachesAThread(t *testing.T) {
 	agent := &turnScriptAgent{}
 	r := newSafetyNetRepo(t, "2", agent)
 	hook := "#!/bin/sh\necho 'error: see https://github.com/acme/api/pull/9 and <!channel>'\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(r.repo, ".git", "hooks", "pre-commit"), []byte(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(r.repo, ".git", "hooks", "pre-commit"), hook)
 	agent.turns = []func(string){writeIn(t, "h.txt")}
 	for _, notice := range r.start("j1", "cmsg_1", models.AgentModeExecute) {
 		if strings.Contains(notice, "github.com") || strings.Contains(notice, "channel") || strings.ContainsAny(notice, "<>") {

@@ -24,6 +24,7 @@ import (
 	"nairid/clients"
 	"nairid/core"
 	"nairid/core/env"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
@@ -655,9 +656,7 @@ func TestASecondStartForAJobWhoseWorkspaceIsGoneStartsFresh(t *testing.T) {
 			git(repo, "push", "-q", "-u", "origin", "main")
 
 			ghDir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(ghDir, "gh"), []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(ghDir, "gh"), "#!/bin/sh\necho '[]'\n")
 			t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("AGENT_EXEC_USER", "")

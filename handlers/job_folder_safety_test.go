@@ -15,6 +15,7 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -106,9 +107,7 @@ func gitLog(t *testing.T) (logPath string) {
 	bin := t.TempDir()
 	logPath = filepath.Join(t.TempDir(), "git.log")
 	script := "#!/bin/sh\nprintf '%s\\t%s\\n' \"$PWD\" \"$*\" >> '" + logPath + "'\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "git"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return logPath
 }

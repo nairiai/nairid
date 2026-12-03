@@ -1,10 +1,11 @@
 package handlers
 
 import (
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 // A repo of a job folder whose work cannot be saved is told once while nothing changes. It is told again for new
@@ -79,9 +80,7 @@ func TestACouldNotSaveLineOfAJobFolderRepoIsToldOncePerState(t *testing.T) {
 	f.turnLeaving(t, "j1", "cmsg_8", "acme/web/turn8.txt")
 	expect("turn 8, refused again", couldNotSave("the push was refused"))
 	hooks := filepath.Join(f.git(web, "rev-parse", "--path-format=absolute", "--git-common-dir"), "hooks")
-	if err := os.WriteFile(filepath.Join(hooks, "pre-commit"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n")
 	f.turnLeaving(t, "j1", "cmsg_9", "acme/web/turn9.txt")
 	expect("turn 9, another reason", couldNotSave("the commit was refused"))
 	f.reply(t, "j1", "cmsg_10")

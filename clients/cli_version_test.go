@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"nairid/internal/testsupport"
 )
 
 func TestCLIVersionAtLeast(t *testing.T) {
@@ -58,9 +60,7 @@ func installFakeCLI(t *testing.T, name, script string) {
 	}
 	t.Setenv("AGENT_EXEC_USER", "")
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(dir, name), "#!/bin/sh\n"+script+"\n")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

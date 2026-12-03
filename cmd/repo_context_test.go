@@ -10,6 +10,7 @@ import (
 
 	"nairid/clients"
 	claudeclient "nairid/clients/claude"
+	"nairid/internal/testsupport"
 )
 
 func isolateRepoContextTest(t *testing.T, agentExecUser string) {
@@ -28,9 +29,7 @@ func installFakeSudo(t *testing.T) {
 	t.Helper()
 	dir := t.TempDir()
 	script := "#!/bin/sh\n[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] || exit 97\nshift 2\nexec \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "sudo"), []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(dir, "sudo"), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -133,9 +132,7 @@ func TestResolveRepositoryContext_SelfHostedRepoFolderGivesClaudeTheNoAttributio
 	fakeDir := t.TempDir()
 	argsFile := filepath.Join(fakeDir, "args")
 	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
-	if err := os.WriteFile(filepath.Join(fakeDir, "claude"), []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(fakeDir, "claude"), script)
 	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CLAUDE_ARGS_FILE", argsFile)
 

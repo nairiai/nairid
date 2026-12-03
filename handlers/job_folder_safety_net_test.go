@@ -17,6 +17,7 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -33,9 +34,7 @@ func recordGitPushes(t *testing.T) (pushes func() []string) {
 	log := filepath.Join(dir, "pushes")
 	script := "#!/bin/sh\nfor arg in \"$@\"; do if [ \"$arg\" = push ]; then echo \"$*\" >> '" + log + "'; break; fi; done\n" +
 		"exec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(dir, "git"), script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func() []string {
 		written, _ := os.ReadFile(log)
@@ -157,9 +156,7 @@ func runSafetyNetCase(t *testing.T, names []string, unsaved string, end turnEnd,
 	switch remote {
 	case pushRefused:
 		hook := filepath.Join(remotes[odd], "hooks", "pre-receive")
-		if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testsupport.WriteScript(t, hook, "#!/bin/sh\nexit 1\n")
 	case defaultUnknown:
 		// A push that does not go to the one URL that is asked: nairid cannot check the default branch.
 		f.git(f.clones[odd], "config", "remote.origin.pushurl", "file://"+remotes[odd])

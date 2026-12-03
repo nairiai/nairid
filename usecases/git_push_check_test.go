@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 )
 
 // serveOverHTTP serves the bare remote through git http-backend (smart HTTP, push enabled) and
@@ -389,9 +390,7 @@ func TestNeverPushDefault_PushSendsNoTagsOrPushOptions(t *testing.T) {
 	r.git(r.remote, "config", "receive.advertisePushOptions", "true")
 	received := filepath.Join(t.TempDir(), "options")
 	hook := "#!/bin/sh\ni=0\nwhile [ $i -lt ${GIT_PUSH_OPTION_COUNT:-0} ]; do eval echo \\$GIT_PUSH_OPTION_$i >> " + received + "; i=$((i+1)); done\n"
-	if err := os.WriteFile(filepath.Join(r.remote, "hooks", "post-receive"), []byte(hook), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(r.remote, "hooks", "post-receive"), hook)
 	r.git(dir, "config", "push.followTags", "true")
 	r.git(dir, "config", "push.pushOption", "merge_request.create")
 	r.write(dir, "one.txt", "1\n")
@@ -636,9 +635,7 @@ func TestNeverPushDefault_LookupsPerTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = ls-remote ] && echo x >> " + calls + "; done\nexec " + gitPath + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(shim, "git"), script)
 	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
 	count := func() int {
 		data, _ := os.ReadFile(calls)

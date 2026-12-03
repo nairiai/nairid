@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"nairid/internal/testsupport"
 )
 
 // lookWorktree is a job's worktree of a clone of a bare remote, on nairid/job_1 cut from origin/main, with
@@ -170,9 +172,7 @@ func TestWorkNotOnGitHub_RunsNoCommandFromTheFoldersConfig(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte("#!/bin/sh\ntouch "+filepath.Join(marks, mark)+"\nexit 1\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
+		testsupport.WriteScript(t, path, "#!/bin/sh\ntouch "+filepath.Join(marks, mark)+"\nexit 1\n")
 	}
 	script(filepath.Join(hooks, "post-index-change"), "hook-ran")
 	script(filepath.Join(marks, "fsmonitor"), "fsmonitor-ran")
@@ -233,9 +233,7 @@ func TestWorkNotOnGitHub_FetchesNoMissingObject(t *testing.T) {
 	tree := git(worktree, "rev-parse", "HEAD^{tree}")
 	marks := resolvedTempDir(t)
 	uploadPack := filepath.Join(marks, "upload-pack")
-	if err := os.WriteFile(uploadPack, []byte("#!/bin/sh\ntouch "+filepath.Join(marks, "fetched")+"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, uploadPack, "#!/bin/sh\ntouch "+filepath.Join(marks, "fetched")+"\nexit 1\n")
 	git(clone, "config", "core.repositoryformatversion", "1")
 	git(clone, "config", "extensions.partialClone", "origin")
 	git(clone, "config", "remote.origin.promisor", "true")
@@ -281,9 +279,7 @@ func TestGetDefaultBranchWithTimeout_GivesUpLikeAFetch(t *testing.T) {
 	}
 	wrapper := t.TempDir()
 	script := "#!/bin/sh\nif [ \"$1\" = remote ]; then exec sleep 30; fi\nexec \"" + realGit + "\" \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 	originalTimeout, originalWaitDelay := FetchOriginTimeout, FetchOriginWaitDelay
 	FetchOriginTimeout, FetchOriginWaitDelay = 200*time.Millisecond, 300*time.Millisecond

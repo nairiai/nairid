@@ -16,6 +16,7 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 )
@@ -141,9 +142,7 @@ case "$*" in
 "pr list"*) echo '[{"number":41,"state":"MERGED","isCrossRepository":false}]' ;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(ghDir, "gh"), []byte(gh), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(ghDir, "gh"), gh)
 	t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("AGENT_EXEC_USER", "")

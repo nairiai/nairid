@@ -15,6 +15,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
@@ -91,9 +92,7 @@ func newSafetyNetRepo(t *testing.T, maxConcurrency string, agent *turnScriptAgen
 	r.openPRs(`[]`)
 	script := "#!/bin/sh\necho \"$*\" >> '" + filepath.Join(r.ghDir, "calls") + "'\n" +
 		"case \"$1 $2\" in \"pr list\") cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;; esac\n"
-	if err := os.WriteFile(filepath.Join(r.ghDir, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(r.ghDir, "gh"), script)
 	t.Setenv("PATH", r.ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	agent.repo = r.repo
 	gitClient := clients.NewGitClient()
@@ -122,9 +121,7 @@ func (r *safetyNetRepo) refuseEveryPush(refuse bool) {
 		_ = os.Remove(hook)
 		return
 	}
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\necho 'pushes are closed' >&2\nexit 1\n"), 0o755); err != nil {
-		r.t.Fatal(err)
-	}
+	testsupport.WriteScript(r.t, hook, "#!/bin/sh\necho 'pushes are closed' >&2\nexit 1\n")
 }
 
 // setAside lists the refs of work nairid set aside for owner.
@@ -494,9 +491,7 @@ func TestWorkOfAnotherJobThatCannotBeSavedComesBackAtItsNextTurn(t *testing.T) {
 		func(dir string) { _, err := os.Stat(filepath.Join(dir, "a.txt")); seenByA = err == nil },
 	}
 	preCommit := filepath.Join(r.repo, ".git", "hooks", "pre-commit")
-	if err := os.WriteFile(preCommit, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, preCommit, "#!/bin/sh\nexit 1\n")
 	r.start("j1", "cmsg_1", models.AgentModeExecute)
 
 	r.start("j2", "cmsg_2", models.AgentModeExecute)
@@ -638,9 +633,7 @@ func TestThePushedBranchIsStoredBeforeThePRLookup(t *testing.T) {
 				"  touch '" + started + "'\n" +
 				"  i=0; while [ ! -f '" + goOn + "' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n" +
 				"  cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;;\nesac\n"
-			if err := os.WriteFile(filepath.Join(r.ghDir, "gh"), []byte(script), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(r.ghDir, "gh"), script)
 			turnDone := make(chan error, 1)
 			go func() {
 				turnDone <- r.handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1"))

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -26,9 +27,7 @@ func TestAJobFolderNairidCannotReadIsNotPulled(t *testing.T) {
 		"  echo \"$*\" >> '" + calls + "'\n" +
 		"  if [ \"$1 $2 $3\" = \"rev-list --count HEAD\" ]; then exit 128; fi\n" +
 		"fi\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(wrapper, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(wrapper, "git"), script)
 	t.Setenv("PATH", wrapper+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var seen string
 	agent.turns = []func(string){

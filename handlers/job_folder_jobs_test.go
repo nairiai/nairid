@@ -15,6 +15,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
@@ -154,9 +155,7 @@ func (f *jobFolderFixture) fakeGitHubCLI(t *testing.T) {
 	f.ghDir = t.TempDir()
 	script := "#!/bin/sh\nrepo=$(basename \"$(pwd)\")\necho \"$repo $*\" >> '" + filepath.Join(f.ghDir, "calls") + "'\n" +
 		"case \"$1 $2\" in \"pr list\") cat '" + f.ghDir + "'/prs-\"$repo\".json 2>/dev/null || echo '[]' ;; *) exit 1 ;; esac\n"
-	if err := os.WriteFile(filepath.Join(f.ghDir, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(f.ghDir, "gh"), script)
 	t.Setenv("PATH", f.ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 

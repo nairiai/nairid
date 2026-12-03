@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 )
 
@@ -146,9 +147,7 @@ func TestCommitStoppedWork_MovesWorkOnTheDefaultBranchToANewBranch(t *testing.T)
 func TestCommitStoppedWork_ReportsACommitAHookRejected(t *testing.T) {
 	r := newStoppedJobRepo(t)
 	hook := filepath.Join(r.repo, ".git", "hooks", "pre-commit")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, hook, "#!/bin/sh\nexit 1\n")
 
 	if _, err := r.useCase.CommitStoppedWork(r.worktree, "agent-branch"); err == nil {
 		t.Fatal("want the hook's rejection reported")
@@ -176,9 +175,7 @@ func fakeGH(t *testing.T) (openedPRs func() string) {
 		"\"pr list\") echo '[]' ;;\n" +
 		"\"pr create\") echo \"$@\" >> " + opened + "; echo https://github.com/acme/app/pull/42 ;;\n" +
 		"*) exit 1 ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "gh"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	return func() string {
 		content, _ := os.ReadFile(opened)

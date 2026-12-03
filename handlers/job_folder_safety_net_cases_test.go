@@ -14,6 +14,7 @@ import (
 
 	"nairid/clients"
 	"nairid/core"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -190,9 +191,7 @@ func TestAJobFolderJobEndingWithWorkItCannotSaveKeepsItsFolderAndIsToldOnce(t *t
 	f.start(t, "j1", "cmsg_1")
 	branch := f.job(t, "j1").BranchName
 	webRemote := f.remoteOf(t, f.web)
-	if err := os.WriteFile(filepath.Join(webRemote, "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(webRemote, "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n")
 	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt")
 	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}; !slices.Equal(got, want) {
 		t.Fatalf("the turn told %q, want %q", got, want)
@@ -453,9 +452,7 @@ func hangPushesIn(t *testing.T, folder string, wait time.Duration) {
 	bin := t.TempDir()
 	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" push \"*) [ \"$(basename \"$(pwd -P)\")\" = %s ] && sleep %d ;; esac\nexec '%s' \"$@\"\n",
 		folder, int(wait.Seconds()), realGit)
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(bin, "git"), script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
@@ -611,9 +608,7 @@ func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *t
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newJobFolderFixture(t)
-			if err := os.WriteFile(filepath.Join(f.remoteOf(t, f.web), "hooks", "pre-receive"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(f.remoteOf(t, f.web), "hooks", "pre-receive"), "#!/bin/sh\nexit 1\n")
 			told := 0
 			f.start(t, "j1", "cmsg_1")
 			web := filepath.Join(f.folderOf("j1"), "acme", "web")
@@ -664,9 +659,7 @@ func (f *jobFolderFixture) refusePushes(t *testing.T, clone string, refuse bool)
 		}
 		return
 	}
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, hook, "#!/bin/sh\nexit 1\n")
 }
 
 // requireSetAsideNotPushed fails unless the file name put into folder of job j1 by hand is set aside under

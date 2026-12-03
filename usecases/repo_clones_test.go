@@ -447,9 +447,7 @@ func TestExtraRepoClones_TryInBackgroundNeverWaitsAndRunsOnePassAtATime(t *testi
 	gate := filepath.Join(t.TempDir(), "git")
 	script := "#!/bin/sh\ncase \" $* \" in *\" clone \"*) touch " + began + "; while [ ! -e " + release +
 		" ]; do sleep 0.05; done;; esac\nexec " + f.fake.GitPath() + " \"$@\"\n"
-	if err := os.WriteFile(gate, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, gate, script)
 	t.Setenv("PATH", filepath.Dir(gate)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	clones := f.clones(t, "acme/web")
 

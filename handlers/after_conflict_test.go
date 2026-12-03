@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 )
@@ -82,9 +83,7 @@ func prsPerBranch(t *testing.T, r *safetyNetRepo) func(branch string, number int
 		"  f='" + r.ghDir + "'/prs-$(printf %s \"$head\" | tr / _).json\n" +
 		"  if [ -f \"$f\" ]; then cat \"$f\"; else echo '[]'; fi\n" +
 		"fi\n"
-	if err := os.WriteFile(filepath.Join(r.ghDir, "gh"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(r.ghDir, "gh"), script)
 	return func(branch string, number int) {
 		body := fmt.Sprintf(`[{"number":%d,"url":"https://github.com/acme/api/pull/%d","createdAt":%q,"isCrossRepository":false}]`,
 			number, number, time.Now().UTC().Format(time.RFC3339))
@@ -104,9 +103,7 @@ func gitWrapper(t *testing.T, script string) {
 	}
 	dir := t.TempDir()
 	body := "#!/bin/sh\n" + script + "\nexec '" + realGit + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	testsupport.WriteScript(t, filepath.Join(dir, "git"), body)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
