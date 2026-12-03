@@ -98,7 +98,11 @@ func checkRepoFolder(flag string) (repoFolder, error) {
 		return repoFolder{}, fmt.Errorf("the folder %s is not a git repository", path)
 	}
 	if git.IsGitRepositoryRoot() != nil {
-		return repoFolder{}, fmt.Errorf("the folder %s is not the top folder of its git repository", path)
+		return repoFolder{}, notTheTopFolder(path)
+	}
+	if gitData, err := os.Lstat(filepath.Join(path, ".git")); err != nil || !gitData.IsDir() {
+		return repoFolder{}, fmt.Errorf("the folder %s is a linked worktree, or keeps its git data in another folder. "+
+			"nairid guards only a main clone against a push to the default branch: give the folder of the main clone instead", path)
 	}
 	if _, err := git.GetRemoteURL(); err != nil {
 		return repoFolder{}, errors.New("the repository has no remote called origin")
@@ -119,8 +123,26 @@ func checkRepoFolder(flag string) (repoFolder, error) {
 	return repoFolder{flag: flag, path: path, name: name}, nil
 }
 
+// notTheTopFolder says why a git repository at path fails the top-folder check, which is the home repo's.
+func notTheTopFolder(path string) error {
+	if info, err := os.Lstat(path); err == nil && info.Mode()&fs.ModeSymlink != 0 {
+		if target, err := filepath.EvalSymlinks(path); err == nil {
+			return fmt.Errorf("%s is a link: give the folder it leads to, %s, instead", path, target)
+		}
+	}
+	if trimmed := strings.TrimRight(path, "/"); trimmed != path && trimmed != "" {
+		return fmt.Errorf("give the folder without the slash at the end: %s", trimmed)
+	}
+	if _, err := os.Lstat(filepath.Join(path, ".git")); errors.Is(err, fs.ErrNotExist) {
+		if head, err := os.Stat(filepath.Join(path, "HEAD")); err == nil && head.Mode().IsRegular() {
+			return fmt.Errorf("the folder %s is a bare repository, which has no files to work in: give a clone with files instead", path)
+		}
+	}
+	return fmt.Errorf("the folder %s is not the top folder of its git repository", path)
+}
+
 // checkRepoFolderAgainst refuses a folder whose repo an earlier --repo already gives, or whose owner is not the
-// home repo's.
+// home repo's, also when only spelled in another case.
 func checkRepoFolderAgainst(earlier []repoFolder, folder repoFolder) error {
 	for _, other := range earlier {
 		if strings.EqualFold(other.name.String(), folder.name.String()) {
@@ -130,6 +152,10 @@ func checkRepoFolderAgainst(earlier []repoFolder, folder repoFolder) error {
 	if len(earlier) > 0 && !strings.EqualFold(earlier[0].name.Owner(), folder.name.Owner()) {
 		return fmt.Errorf("%s is the repository %s, of another owner than the first --repo, %s: all repositories of one agent must have one owner",
 			folder, folder.name, earlier[0].name)
+	}
+	if len(earlier) > 0 && earlier[0].name.Owner() != folder.name.Owner() {
+		return fmt.Errorf("%s spells the owner %s, and the first --repo spells it %s: spell it the same way in the origin of every repository",
+			folder, folder.name.Owner(), earlier[0].name.Owner())
 	}
 	return nil
 }
@@ -157,6 +183,9 @@ func lockOtherRepoFolders(folders []repoFolder, cwd string) ([]*utils.DirLock, e
 		lock, err := utils.NewDirLock(folder.path)
 		if err == nil {
 			err = lock.TryLock()
+		}
+		if errors.Is(err, utils.ErrDirLocked) {
+			err = errors.New("another nairid is already running with this folder")
 		}
 		if err != nil {
 			unlockRepoFolders(locks)
@@ -202,19 +231,27 @@ func startJobFoldersInRepoFolders(
 		return nil
 	}
 	jobFolders := gitUseCase.NewAgentJobFolders(agentReposIn(folders), func() usecases.ClonesState { return usecases.ClonesReady })
+	jobFolders.UseThePersonsClones()
 	setJobFolders(jobFolders)
 	return jobFolders
 }
 
 // guardRepoFolders runs the job folders' own checks on the --repo folders, after all other checks of the start,
 // so a folder they cannot use stops it with nothing written. Then each folder gets nairid's pre-push hook, by the
-// rules the home repo gets it by.
+// rules the home repo gets it by, and each folder that cannot have it is named in one line.
 func guardRepoFolders(gitUseCase *usecases.GitUseCase, folders []repoFolder) error {
 	if len(folders) < 2 {
 		return nil
 	}
-	if _, err := gitUseCase.NewJobFolders(agentReposIn(folders)); err != nil {
+	jobFolders, err := gitUseCase.NewJobFolders(agentReposIn(folders))
+	if err != nil {
 		return fmt.Errorf("the --repo folders cannot hold jobs: %w", err)
+	}
+	unguarded := jobFolders.Unguarded()
+	for _, folder := range folders {
+		if why, ok := unguarded[filepath.Clean(folder.path)]; ok {
+			log.Warn("⚠️ %s: nairid does not stop a push to the default branch from this repository, because %v", folder, why)
+		}
 	}
 	return nil
 }

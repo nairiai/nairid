@@ -1158,20 +1158,27 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		cr.jobFolders = startJobFoldersInRepoFolders(gitUseCase, messageHandler.SetJobFolders, repoFolders)
 	}
 
-	// Recover in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
-	// This enables crash recovery - we only want to recover jobs once when the program starts
-	handlers.RecoverJobs(
-		appState,
-		gitUseCase,
-		cr.dispatcher,
-		messageHandler,
-	)
+	cr.recoverJobs(false)
 
 	// Started last: it downloads the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)
 	return cr, nil
+}
+
+// recoverJobsAtStart is handlers.RecoverJobs. Tests stand in for it.
+var recoverJobsAtStart = handlers.RecoverJobs
+
+// recoverJobs recovers in-progress jobs and queued messages on program startup (NOT on Socket.io reconnect)
+// This enables crash recovery - we only want to recover jobs once when the program starts. A recovered job can
+// write into its repo folders, so a start with two or more --repo recovers only once main has locked and checked
+// every folder; checked says whether it has.
+func (cr *CmdRunner) recoverJobs(checked bool) {
+	if checked != (cr.repoFolders != nil) {
+		return
+	}
+	recoverJobsAtStart(cr.appState, cr.gitUseCase, cr.dispatcher, cr.messageHandler)
 }
 
 // createCLIAgent creates the appropriate CLI agent based on the agent type
@@ -1385,6 +1392,7 @@ func main() {
 		}
 
 		cmdRunner.gitUseCase.InstallPushGuard()
+		cmdRunner.recoverJobs(true)
 
 		// Cleanup orphaned worktrees first (must happen before branch cleanup)
 		// Worktrees lock branches, so we must remove worktrees before deleting their branches

@@ -12,6 +12,8 @@ import (
 
 	"github.com/jessevdk/go-flags"
 
+	"nairid/handlers"
+	"nairid/models"
 	"nairid/usecases"
 )
 
@@ -105,11 +107,15 @@ func TestNewCmdRunner_ChecksTheRepoFoldersFirstAndSetsTheirJobFoldersBeforeRecov
 	checkCallOrder(t, "NewCmdRunner", positions, "checkRepoFolders",
 		"fetchAndSetToken", "fetchAndApplyEnvVars", "fetchArtifacts", "processAgentRules", "writeMCPConfigs",
 		"processSkills", "processPermissions", "resolveRepositoryContext")
-	checkCallOrder(t, "NewCmdRunner", positions, "startJobFoldersInRepoFolders", "RecoverJobs")
+	checkCallOrder(t, "NewCmdRunner", positions, "startJobFoldersInRepoFolders", "recoverJobs")
+	if positions["RecoverJobs"].IsValid() {
+		t.Error("NewCmdRunner recovers jobs itself, not through recoverJobs, which waits for main's checks with several --repo")
+	}
 }
 
 // Repos 2 to 5 are locked with the home repo, and read on GitHub after the home repo's own checks. Their pre-push
-// hooks are written after every check and before nairid changes anything in the home repo.
+// hooks are written after every check and before nairid changes anything in the home repo. Jobs of a start with
+// several --repo are recovered only after all of that.
 func TestStart_LocksAndReadsTheOtherReposBeforeAnyChange(t *testing.T) {
 	positions := callPositions(t, "main")
 	checkCallOrder(t, "main", positions, "lockOtherRepoFolders", "acquireNamespaceLock", "ValidateGitEnvironment")
@@ -118,4 +124,36 @@ func TestStart_LocksAndReadsTheOtherReposBeforeAnyChange(t *testing.T) {
 	checkCallOrder(t, "main", positions, "guardRepoFolders",
 		"InstallPushGuard", "CleanupOrphanedWorktrees", "CleanupStaleBranches", "CleanupOrphanedJobFolders",
 		"startSocketIOClientWithRetry")
+	checkCallOrder(t, "main", positions, "InstallPushGuard", "recoverJobs")
+	checkCallOrder(t, "main", positions, "recoverJobs",
+		"CleanupOrphanedWorktrees", "CleanupStaleBranches", "CleanupOrphanedJobFolders", "startSocketIOClientWithRetry")
+}
+
+// A start with no --repo or one recovers its jobs where it always did, in NewCmdRunner. A start with several
+// recovers them only once main has locked and checked every folder.
+func TestRecoverJobs_WithSeveralRepoFlagsWaitsForMainsChecks(t *testing.T) {
+	var recovered []string
+	original := recoverJobsAtStart
+	recoverJobsAtStart = func(*models.AppState, *usecases.GitUseCase, *handlers.JobDispatcher, *handlers.MessageHandler) {
+		recovered = append(recovered, "recovered")
+	}
+	t.Cleanup(func() { recoverJobsAtStart = original })
+
+	for _, tt := range []struct {
+		name    string
+		folders []repoFolder
+		want    []bool
+	}{
+		{"no --repo or one", nil, []bool{true, false}},
+		{"several --repo", []repoFolder{{flag: "api"}, {flag: "web"}}, []bool{false, true}},
+	} {
+		cr := &CmdRunner{repoFolders: tt.folders}
+		for i, checked := range []bool{false, true} {
+			recovered = nil
+			cr.recoverJobs(checked)
+			if got := len(recovered) == 1; got != tt.want[i] {
+				t.Errorf("%s: recoverJobs(%v) recovered %v, want %v", tt.name, checked, got, tt.want[i])
+			}
+		}
+	}
 }

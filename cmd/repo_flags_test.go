@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,8 +22,8 @@ import (
 	"nairid/utils"
 )
 
-// recordingGit is a git first on PATH that writes the folder it runs in and its arguments, never its
-// environment, then runs the real git with no system or user config. https://github.com/<owner>/<repo>.git and
+// recordingGit is a git first on PATH that writes the folder it runs in and its arguments, leaving out every
+// argument of the form NAME=value and never its environment, then runs the real git with no system or user config. https://github.com/<owner>/<repo>.git and
 // https://gitlab.com/<owner>/<repo>.git read from local bare repos, and only the file transport is allowed, so
 // nothing leaves this machine.
 type recordingGit struct {
@@ -48,7 +49,8 @@ func installRecordingGit(t *testing.T) *recordingGit {
 		rewrites = append(rewrites, "-c", shellQuoted("url.file://"+filepath.Join(g.remotes, host)+"/.insteadOf=https://"+host+"/"))
 	}
 	// git remote get-url shows a rewritten address, so it alone runs without the rewrites.
-	script := "#!/bin/sh\nprintf '%s: %s\\n' \"$(pwd -P)\" \"$*\" >> " + shellQuoted(g.calls) + "\n" +
+	script := "#!/bin/sh\nrecorded=''\nfor arg in \"$@\"; do case \"$arg\" in [A-Za-z_]*=*) ;; *) recorded=\"$recorded $arg\" ;; esac; done\n" +
+		"printf '%s:%s\\n' \"$(pwd -P)\" \"$recorded\" >> " + shellQuoted(g.calls) + "\n" +
 		"export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file\n" +
 		"[ \"$1 $2\" = 'remote get-url' ] && exec " + shellQuoted(realGit) + " \"$@\"\n" +
 		"exec " + shellQuoted(realGit) + " " + strings.Join(rewrites, " ") + " \"$@\"\n"
@@ -127,10 +129,12 @@ func (g *recordingGit) recorded(t *testing.T) []string {
 }
 
 // repoFlagsTest isolates a start from this machine: no git config, no repo mode left over, a fake gh, a home
-// folder of its own, and nairid started in an empty folder. It returns the folder the repos go in.
+// folder and a temp folder of its own, and nairid started in an empty folder. It returns the folder the repos go
+// in.
 func repoFlagsTest(t *testing.T) (*recordingGit, string) {
 	t.Helper()
 	isolateRepoContextTest(t, "")
+	t.Setenv("TMPDIR", t.TempDir())
 	g := installRecordingGit(t)
 	testsupport.InstallFakeCLI(t, "gh")
 	t.Setenv("GH_TOKEN", "")
@@ -181,8 +185,9 @@ func newLogLines(logs *testsupport.LogBuffer, step func()) string {
 	return logs.String()[before:]
 }
 
-// pushGuardCalls are the git calls that put nairid's pre-push hook into a repository, all of them reads.
-var pushGuardCalls = []string{"config --get core.hooksPath", "rev-parse --git-path hooks", "grep --cached -q -F filter=lfs -- :(glob)**/.gitattributes"}
+// pushGuardCalls are the git calls that put nairid's pre-push hook into a repository, all of them reads, as the
+// recording git writes them: without the argument filter=lfs.
+var pushGuardCalls = []string{"config --get core.hooksPath", "rev-parse --git-path hooks", "grep --cached -q -F -- :(glob)**/.gitattributes"}
 
 // The git calls of a start with one --repo, up to its pre-push hook, recorded on the code before --repo could be
 // given several times. A repo that is not on github.com starts. The steps for several --repo run no git, log
@@ -244,6 +249,33 @@ func TestOneRepoFlag_StartRunsTheSameGitAsBefore(t *testing.T) {
 	}
 	if logged != "" {
 		t.Errorf("the steps for several --repo logged with one:\n%s", logged)
+	}
+}
+
+// A linked worktree as the one --repo starts as it always did: nairid writes no pre-push hook for it and logs one
+// warning. With several --repo it is refused.
+func TestOneRepoFlag_ALinkedWorktreeStartsAsBefore(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	api := g.githubRepo(t, parent, "acme/api")
+	linked := filepath.Join(parent, "api-worktree")
+	g.run(t, api, "worktree", "add", "-q", "-b", "mine", linked)
+	logs := testsupport.CaptureLog(t)
+
+	folders, err := checkRepoFolders([]string{linked}, false)
+	if folders != nil || err != nil {
+		t.Fatalf("one --repo went through the steps for several: %v, %v", folders, err)
+	}
+	start, err := startHomeRepo(t, linked)
+	if err != nil {
+		t.Fatalf("a linked worktree as the one --repo should start: %v", err)
+	}
+	start.gitUseCase.InstallPushGuard()
+
+	if hasPushGuard(t, api) {
+		t.Error("nairid wrote a pre-push hook for the linked worktree")
+	}
+	if want := "No pre-push hook against pushes to the default branch: git runs this repository's hooks from"; !strings.Contains(logs.String(), want) {
+		t.Errorf("the start did not warn %q:\n%s", want, logs.String())
 	}
 }
 
@@ -404,6 +436,10 @@ func TestRepoFlags_AFolderThatCannotBeUsedStopsTheStartAndNamesItsFlag(t *testin
 	g.repo(t, filepath.Join(parent, "other-web"), "https://github.com/other/web.git")
 	g.repo(t, filepath.Join(parent, "upper-api"), "https://github.com/ACME/API.git")
 	g.repo(t, filepath.Join(parent, "spelled-web"), "https://github.com/Acme/web.git")
+	g.run(t, web, "worktree", "add", "-q", "-b", "mine", filepath.Join(parent, "web-worktree"))
+	bare := filepath.Join(parent, "bare.git")
+	g.run(t, parent, "init", "-q", "--bare", "-b", "main", bare)
+	g.run(t, bare, "remote", "add", "origin", "https://github.com/acme/bare.git")
 	t.Chdir(parent)
 	notOnGitHub := "the repository's origin is not on github.com. When --repo is given more than once, every repository must be on github.com"
 
@@ -421,9 +457,17 @@ func TestRepoFlags_AFolderThatCannotBeUsedStopsTheStartAndNamesItsFlag(t *testin
 		{"a folder inside a repository", []string{api, "acme-web/src"},
 			`--repo "acme-web/src": the folder ` + filepath.Join(web, "src") + ` is not the top folder of its git repository`},
 		{"a link to a repository, as for the home repo", []string{api, "web-link"},
-			`--repo "web-link": the folder ` + filepath.Join(parent, "web-link") + ` is not the top folder of its git repository`},
+			`--repo "web-link": ` + filepath.Join(parent, "web-link") + ` is a link: give the folder it leads to, ` + web + `, instead`},
 		{"an absolute path with a slash at the end, as for the home repo", []string{api, web + "/"},
-			`--repo "` + web + `/": the folder ` + web + `/ is not the top folder of its git repository`},
+			`--repo "` + web + `/": give the folder without the slash at the end: ` + web},
+		{"a bare repository", []string{api, "bare.git"},
+			`--repo "bare.git": the folder ` + bare + ` is a bare repository, which has no files to work in: give a clone with files instead`},
+		{"a linked worktree", []string{api, "web-worktree"},
+			`--repo "web-worktree": the folder ` + filepath.Join(parent, "web-worktree") + ` is a linked worktree, or keeps its git data in another folder. ` +
+				"nairid guards only a main clone against a push to the default branch: give the folder of the main clone instead"},
+		{"a linked worktree as the home repo", []string{"web-worktree", api},
+			`--repo "web-worktree": the folder ` + filepath.Join(parent, "web-worktree") + ` is a linked worktree, or keeps its git data in another folder. ` +
+				"nairid guards only a main clone against a push to the default branch: give the folder of the main clone instead"},
 		{"a repository without origin", []string{api, "no-origin"}, `--repo "no-origin": the repository has no remote called origin`},
 		{"a repository on gitlab.com", []string{api, "gitlab-web"},
 			`--repo "gitlab-web": ` + notOnGitHub},
@@ -439,7 +483,7 @@ func TestRepoFlags_AFolderThatCannotBeUsedStopsTheStartAndNamesItsFlag(t *testin
 		{"one repository in two clones, in other case", []string{api, "acme-web", "upper-api"},
 			`--repo "` + api + `" and --repo "upper-api" are both the repository ACME/API: give each repository once`},
 		{"one owner spelled in two ways", []string{api, "spelled-web"},
-			"the --repo folders cannot be used together: the first and the second repo spell one owner in two ways: on a Mac both are one folder"},
+			`--repo "spelled-web" spells the owner Acme, and the first --repo spells it acme: spell it the same way in the origin of every repository`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			g.recorded(t)
@@ -593,7 +637,7 @@ func TestRepoFlags_EachOtherFolderIsLockedForOneNairid(t *testing.T) {
 		t.Fatalf("got %d locks and %v, want one for each folder after the home one", len(locks), err)
 	}
 	_, err = lockOtherRepoFolders(folders, "")
-	if want := `--repo "` + web + `": another eksecd instance is already running in this path`; err == nil || err.Error() != want {
+	if want := `--repo "` + web + `": another nairid is already running with this folder`; err == nil || err.Error() != want {
 		t.Errorf("a second nairid on the same folders got %v, want %s", err, want)
 	}
 	homeLock, err := utils.NewDirLock(api)
@@ -742,11 +786,19 @@ func toolPush(dir string, args ...string) (string, error) {
 }
 
 // severalReposStart runs what nairid runs at a start with two or more --repo, in its order, up to the clean-up of
-// the job folders: the checks and the job folders in NewCmdRunner, then the locks, the checks, the pre-push hooks
-// and the clean-up in main. It gives the error that stops the start.
-func severalReposStart(t *testing.T, repoFlags []string) (*usecases.AgentJobFolders, error) {
+// the job folders: the checks, the job folders and the recovery of jobs in NewCmdRunner, then the locks, the
+// checks, the pre-push hooks, the recovery of jobs and the clean-up in main. A recovery that runs calls recovered,
+// which stands in for what the recovered jobs do. It gives the error that stops the start.
+func severalReposStart(t *testing.T, repoFlags []string, recovered func(*usecases.AgentJobFolders)) (*usecases.AgentJobFolders, error) {
 	t.Helper()
-	t.Setenv("TMPDIR", t.TempDir())
+	var jobFolders *usecases.AgentJobFolders
+	original := recoverJobsAtStart
+	recoverJobsAtStart = func(*models.AppState, *usecases.GitUseCase, *handlers.JobDispatcher, *handlers.MessageHandler) {
+		if recovered != nil {
+			recovered(jobFolders)
+		}
+	}
+	t.Cleanup(func() { recoverJobsAtStart = original })
 	folders, err := checkRepoFolders(repoFlags, false)
 	if err != nil {
 		return nil, err
@@ -755,7 +807,9 @@ func severalReposStart(t *testing.T, repoFlags []string) (*usecases.AgentJobFold
 	if err != nil {
 		return nil, err
 	}
-	jobFolders := startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {}, folders)
+	cr := &CmdRunner{repoFolders: folders, appState: start.appState, gitUseCase: start.gitUseCase}
+	jobFolders = startJobFoldersInRepoFolders(start.gitUseCase, func(handlers.JobFolderMaker) {}, folders)
+	cr.recoverJobs(false)
 	locks, err := lockOtherRepoFolders(folders, "")
 	if err != nil {
 		return nil, err
@@ -768,6 +822,7 @@ func severalReposStart(t *testing.T, repoFlags []string) (*usecases.AgentJobFold
 		return nil, err
 	}
 	start.gitUseCase.InstallPushGuard()
+	cr.recoverJobs(true)
 	if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
 		t.Fatal(err)
 	}
@@ -827,7 +882,7 @@ func TestRepoFlags_AStoppedStartWritesNoPrePushHook(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, err := severalReposStart(t, []string{api, web})
+	_, err := severalReposStart(t, []string{api, web}, nil)
 
 	if want := `--repo "` + web + `": cannot access remote repository`; err == nil || !strings.HasPrefix(err.Error(), want) {
 		t.Fatalf("got %v, want it to start with %s", err, want)
@@ -850,7 +905,7 @@ func TestRepoFlags_APushToTheDefaultBranchFromEveryRepoFolderOfAJobFolderIsRefus
 			for _, name := range fiveRepoNames[:count] {
 				repoFlags = append(repoFlags, g.clonedRepo(t, parent, name))
 			}
-			jobFolders, err := severalReposStart(t, repoFlags)
+			jobFolders, err := severalReposStart(t, repoFlags, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -886,8 +941,9 @@ func TestRepoFlags_APushToTheDefaultBranchFromEveryRepoFolderOfAJobFolderIsRefus
 	}
 }
 
-// A folder with a pre-push hook of its own keeps it as it is, and nairid warns once that it has no hook there, as
-// for the home repo. A push to the default branch from that repo folder is then not stopped by nairid.
+// A folder with a pre-push hook of its own, or with core.hooksPath set, keeps it as it is, and nairid warns once
+// that it has no hook there, as for the home repo. The start names each such --repo in one line. A push to the
+// default branch from that repo folder is then not stopped by nairid.
 func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	logs := testsupport.CaptureLog(t)
@@ -901,8 +957,9 @@ func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t 
 	if err := os.WriteFile(ownHookPath, []byte(ownHook), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	g.run(t, repoFlags[3], "config", "core.hooksPath", ".husky/_")
 
-	jobFolders, err := severalReposStart(t, repoFlags)
+	jobFolders, err := severalReposStart(t, repoFlags, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -919,15 +976,24 @@ func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t 
 	if got := strings.Count(logs.String(), warning); got != 1 {
 		t.Errorf("warned %d times about the folder's own hook, want once:\n%s", got, logs.String())
 	}
+	for i, why := range map[int]string{2: "the repository has its own pre-push hook, " + ownHookPath, 3: `git's core.hooksPath is set to ".husky/_"`} {
+		line := `⚠️ --repo "` + repoFlags[i] + `": nairid does not stop a push to the default branch from this repository, because ` + why
+		if got := strings.Count(logs.String(), loggedText(line)); got != 1 {
+			t.Errorf("the start said %d times %q, want once:\n%s", got, line, logs.String())
+		}
+	}
+	if got := strings.Count(logs.String(), "nairid does not stop a push to the default branch from this repository"); got != 2 {
+		t.Errorf("the start named %d repositories nairid does not guard, want 2:\n%s", got, logs.String())
+	}
 	for i, repo := range repos {
 		g.run(t, repo.WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work")
 		out, err := toolPush(repo.WorktreePath, "origin", "HEAD:main")
 		refusedByNairid := err != nil && strings.Contains(out, "nairid refused this push")
-		if i == 2 {
+		if i == 2 || i == 3 {
 			if refusedByNairid || err != nil {
-				t.Errorf("the push from the folder with its own hook: %v\n%s", err, out)
+				t.Errorf("the push from the folder with its own hooks: %v\n%s", err, out)
 			}
-			if _, err := os.Stat(ran); err != nil {
+			if _, err := os.Stat(ran); i == 2 && err != nil {
 				t.Errorf("the folder's own hook did not run: %v", err)
 			}
 		} else if !refusedByNairid {
@@ -936,35 +1002,387 @@ func TestRepoFlags_AFolderWithItsOwnPrePushHookKeepsItAndIsNotGuardedByNairid(t 
 	}
 }
 
-// When no job owns a job folder and all its work is on GitHub, the job folders' clean-up removes it and its
-// worktree in each folder. Nothing is lost: the job's branch stays in each folder after the home one, as nothing
-// deletes a branch there.
-func TestRepoFlags_AJobFolderNoJobOwnsIsRemovedAndItsBranchStaysInTheOtherFolders(t *testing.T) {
+// loggedText is text as a log line holds it, with its quotes escaped.
+func loggedText(text string) string {
+	return strings.TrimSuffix(strings.TrimPrefix(strconv.Quote(text), `"`), `"`)
+}
+
+// When no job owns a job folder and all its work is on GitHub, the job folders' clean-up removes it, forgets its
+// worktree in each folder and deletes the job's branch there. A job folder with a commit that is not on GitHub
+// stays, and so does its branch in every folder.
+func TestRepoFlags_AJobFolderGoesWithItsBranchesOnlyWhenAllItsWorkIsOnGitHub(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	api := g.clonedRepo(t, parent, "acme/api")
 	web := g.clonedRepo(t, parent, "acme/web")
-	jobFolders, err := severalReposStart(t, []string{api, web})
+	jobFolders, err := severalReposStart(t, []string{api, web}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	folder, repos, done, err := jobFolders.MakeJobFolder("job_1")
+	pushed, pushedRepos, done, err := jobFolders.MakeJobFolder("job_1")
 	if err != nil {
 		t.Fatal(err)
 	}
 	done()
-	if state := folderState(t, g, web); !strings.Contains(state, "worktree "+repos[1].WorktreePath+"\n") {
-		t.Fatalf("the person's folder does not list the job's worktree:\n%s", state)
+	unpushed, unpushedRepos, done, err := jobFolders.MakeJobFolder("job_2")
+	if err != nil {
+		t.Fatal(err)
 	}
+	done()
+	g.run(t, unpushedRepos[1].WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work not on GitHub")
 
 	if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := os.Lstat(folder); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the job folder no job owns is still there: %v", err)
+	if _, err := os.Lstat(pushed); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the job folder whose work is all on GitHub is still there: %v", err)
 	}
-	if state := folderState(t, g, web); strings.Contains(state, repos[1].WorktreePath) {
-		t.Errorf("the person's folder still lists the job's worktree:\n%s", state)
+	if _, err := os.Lstat(unpushed); err != nil {
+		t.Errorf("the job folder with a commit not on GitHub is gone: %v", err)
 	}
-	g.run(t, web, "rev-parse", "--verify", "--quiet", "refs/heads/"+repos[1].BranchName)
+	for i, dir := range []string{api, web} {
+		state := folderState(t, g, dir)
+		if strings.Contains(state, pushedRepos[i].WorktreePath) || strings.Contains(state, "refs/heads/"+pushedRepos[i].BranchName) {
+			t.Errorf("%s still has the worktree or the branch of the job folder that went:\n%s", dir, state)
+		}
+		if !strings.Contains(state, "worktree "+unpushedRepos[i].WorktreePath+"\n") ||
+			!strings.Contains(state, "refs/heads/"+unpushedRepos[i].BranchName+"\n") {
+			t.Errorf("%s lost the worktree or the branch of the job folder with a commit not on GitHub:\n%s", dir, state)
+		}
+	}
+}
+
+// personsView is all of a repository folder a person could miss: files, index, every ref, the stash, HEAD,
+// worktrees, config and hooks.
+func personsView(t *testing.T, g *recordingGit, dir string) string {
+	t.Helper()
+	var view strings.Builder
+	for _, args := range [][]string{{"status", "--porcelain", "--ignored"}, {"ls-files", "-s"}, {"for-each-ref"},
+		{"symbolic-ref", "-q", "HEAD"}, {"worktree", "list", "--porcelain"}, {"stash", "list"}, {"config", "--local", "--list"}} {
+		cmd := exec.Command(g.realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		out, _ := cmd.CombinedOutput()
+		view.WriteString(strings.Join(args, " ") + ":\n" + string(out))
+	}
+	hooks, _ := os.ReadDir(filepath.Join(dir, ".git", "hooks"))
+	for _, hook := range hooks {
+		data, _ := os.ReadFile(filepath.Join(dir, ".git", "hooks", hook.Name()))
+		fmt.Fprintf(&view, "hook %s %q\n", hook.Name(), data)
+	}
+	return view.String()
+}
+
+// treeOf lists every name under root with its mode.
+func treeOf(root string) string {
+	var lines []string
+	_ = filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
+		if err == nil {
+			rel, _ := filepath.Rel(root, path)
+			lines = append(lines, rel+" "+info.Mode().String())
+		}
+		return nil
+	})
+	return strings.Join(lines, "\n")
+}
+
+// Every kind of refused start with five folders, most with the fourth one bad, while there is a job to recover:
+// no folder changes and nothing appears in HOME. The job to recover makes its job folder, as a recovered start
+// does, so a recovery before the refusal would show.
+func TestRepoFlags_ARefusedStartWithAJobToRecoverChangesNoFolder(t *testing.T) {
+	type kind struct {
+		name  string
+		setup func(t *testing.T, g *recordingGit, parent string, dirs []string) []string
+	}
+	fourth := func(dirs []string, value string) []string {
+		flags := slices.Clone(dirs)
+		flags[3] = value
+		return flags
+	}
+	kinds := []kind{
+		{"six --repo", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return append(slices.Clone(d), g.clonedRepo(t, p, "acme/six"))
+		}},
+		{"an empty value", func(t *testing.T, g *recordingGit, p string, d []string) []string { return fourth(d, "") }},
+		{"a folder that does not exist", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, filepath.Join(p, "nope"))
+		}},
+		{"a file", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			file := filepath.Join(p, "notes.txt")
+			if err := os.WriteFile(file, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			return fourth(d, file)
+		}},
+		{"not a git repository", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			plain := filepath.Join(p, "plain")
+			if err := os.Mkdir(plain, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return fourth(d, plain)
+		}},
+		{"a subfolder of a repository", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			sub := filepath.Join(d[3], "src")
+			if err := os.Mkdir(sub, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return fourth(d, sub)
+		}},
+		{"a link to a repository", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			link := filepath.Join(p, "docs-link")
+			if err := os.Symlink(d[3], link); err != nil {
+				t.Fatal(err)
+			}
+			return fourth(d, link)
+		}},
+		{"a slash at the end", func(t *testing.T, g *recordingGit, p string, d []string) []string { return fourth(d, d[3]+"/") }},
+		{"a bare repository", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			bare := filepath.Join(p, "bare.git")
+			g.run(t, p, "init", "-q", "--bare", "-b", "main", bare)
+			g.run(t, bare, "remote", "add", "origin", "https://github.com/acme/bare.git")
+			return fourth(d, bare)
+		}},
+		{"a linked worktree", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			worktree := filepath.Join(p, "docs-worktree")
+			g.run(t, d[3], "worktree", "add", "-q", "-b", "mine", worktree)
+			return fourth(d, worktree)
+		}},
+		{"a linked worktree as the home repo", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			worktree := filepath.Join(p, "api-worktree")
+			g.run(t, d[0], "worktree", "add", "-q", "-b", "mine", worktree)
+			flags := slices.Clone(d)
+			flags[0] = worktree
+			return flags
+		}},
+		{"no origin", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "no-origin"), ""))
+		}},
+		{"an origin on gitlab.com", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "gitlab-docs"), "https://gitlab.com/acme/docs.git"))
+		}},
+		{"an origin address nairid does not read", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "ssh-docs"), "ssh://git@github.com/acme/docs.git"))
+		}},
+		{"a GitHub name nairid cannot use", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "dot-docs"), "https://github.com/acme/docs..git"))
+		}},
+		{"another owner", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "other-docs"), "https://github.com/other/docs.git"))
+		}},
+		{"the second folder again by another path", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, filepath.Join(d[1], "src", ".."))
+		}},
+		{"the second folder again by a relative path", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			t.Chdir(p)
+			return fourth(d, filepath.Base(d[1]))
+		}},
+		{"a second clone of the second repo", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "web-clone-2"), "https://github.com/acme/web.git"))
+		}},
+		{"the owner spelled in another case", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.repo(t, filepath.Join(p, "spelled-docs"), "https://github.com/Acme/docs2.git"))
+		}},
+		{"locked by another nairid", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			lock, err := utils.NewDirLock(d[3])
+			if err != nil || lock.TryLock() != nil {
+				t.Fatalf("lock: %v", err)
+			}
+			t.Cleanup(func() { _ = lock.Unlock() })
+			return d
+		}},
+		{"cannot be read on GitHub", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			if err := os.RemoveAll(filepath.Join(g.remotes, "github.com", "acme", "docs.git")); err != nil {
+				t.Fatal(err)
+			}
+			return d
+		}},
+		{"inside a folder where nairid deletes folders", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			return fourth(d, g.clonedRepo(t, filepath.Join(os.Getenv("HOME"), ".eksec_worktrees"), "acme/docs3"))
+		}},
+		{"a home repo on gitlab.com", func(t *testing.T, g *recordingGit, p string, d []string) []string {
+			flags := slices.Clone(d)
+			flags[0] = g.repo(t, filepath.Join(p, "gitlab-api"), "https://gitlab.com/acme/api.git")
+			return flags
+		}},
+	}
+	for _, k := range append(kinds, kind{"control: five good folders", nil}) {
+		t.Run(k.name, func(t *testing.T) {
+			g, parent := repoFlagsTest(t)
+			var dirs []string
+			for _, name := range fiveRepoNames {
+				dir := g.clonedRepo(t, parent, name)
+				if err := os.WriteFile(filepath.Join(dir, "mine.txt"), []byte("not committed"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				dirs = append(dirs, dir)
+			}
+			repoFlags := dirs
+			if k.setup != nil {
+				repoFlags = k.setup(t, g, parent, dirs)
+			}
+			watched := map[string]string{}
+			for _, dir := range append(slices.Clone(dirs), repoFlags...) {
+				if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+					watched[dir] = personsView(t, g, dir)
+				}
+			}
+			homeBefore := treeOf(os.Getenv("HOME"))
+			recoveries := 0
+
+			_, err := severalReposStart(t, repoFlags, func(jobFolders *usecases.AgentJobFolders) {
+				recoveries++
+				_, _, done, err := jobFolders.MakeJobFolder("job_recovered")
+				if err != nil {
+					t.Errorf("the recovered start: %v", err)
+					return
+				}
+				done()
+			})
+
+			if k.setup == nil {
+				if err != nil || recoveries != 1 {
+					t.Fatalf("five good folders: %v, recovered %d times", err, recoveries)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("the start was not refused")
+			}
+			if recoveries != 0 {
+				t.Errorf("the refused start recovered %d jobs", recoveries)
+			}
+			for dir, before := range watched {
+				if after := personsView(t, g, dir); after != before {
+					t.Errorf("the refused start changed %s:\nbefore:\n%s\nafter:\n%s", dir, before, after)
+				}
+			}
+			if treeOf(os.Getenv("HOME")) != homeBefore {
+				t.Errorf("the refused start changed HOME:\n%s", treeOf(os.Getenv("HOME")))
+			}
+		})
+	}
+}
+
+// ownView is what of a person's repository folder is theirs: files, index, HEAD, their refs, the remote-tracking
+// refs, the stash, their worktrees and config. nairid's branches and job worktrees are left out.
+func ownView(t *testing.T, g *recordingGit, dir string) string {
+	t.Helper()
+	run := func(args ...string) string {
+		cmd := exec.Command(g.realGit, args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
+	var view strings.Builder
+	for _, args := range [][]string{{"status", "--porcelain", "--ignored"}, {"ls-files", "-s"}, {"symbolic-ref", "-q", "HEAD"},
+		{"stash", "list"}, {"config", "--local", "--list"}} {
+		view.WriteString(strings.Join(args, " ") + ":\n" + run(args...))
+	}
+	for _, line := range strings.Split(run("for-each-ref", "--format=%(refname) %(objectname)"), "\n") {
+		if !strings.HasPrefix(line, "refs/heads/nairid/") {
+			view.WriteString(line + "\n")
+		}
+	}
+	for _, block := range strings.Split(run("worktree", "list", "--porcelain"), "\n\n") {
+		if !strings.Contains(block, ".eksec_jobs") {
+			view.WriteString(block + "\n\n")
+		}
+	}
+	return view.String()
+}
+
+// nairidBranches are the nairid/ branches of the repository folder dir.
+func nairidBranches(t *testing.T, g *recordingGit, dir string) []string {
+	t.Helper()
+	out, err := exec.Command(g.realGit, "-C", dir, "for-each-ref", "--format=%(refname:short)", "refs/heads/nairid/").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Fields(string(out))
+}
+
+// Twenty jobs in three folders of a person, with clean-ups between them, leave all that is theirs: their own
+// worktree, also while its folder is away during a clean-up, a remote-tracking ref of a branch deleted on GitHub,
+// their stash, branches, files and config. nairid fetches only the default branch into their folders and never
+// prunes there. A job folder that goes takes its branch with it; one with a commit not on GitHub keeps it.
+func TestRepoFlags_TwentyJobsLeaveAllThatIsThePersonsInTheirFolders(t *testing.T) {
+	g, parent := repoFlagsTest(t)
+	names := fiveRepoNames[:3]
+	var dirs []string
+	for _, name := range names {
+		dir := g.clonedRepo(t, parent, name)
+		remote := filepath.Join(g.remotes, "github.com", name+".git")
+		g.run(t, dir, "push", "-q", remote, "main:old-feature")
+		g.run(t, dir, "update-ref", "refs/remotes/origin/old-feature", "main")
+		g.run(t, remote, "branch", "-D", "old-feature")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("v1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g.run(t, dir, "add", "a.txt")
+		g.run(t, dir, "commit", "-q", "-m", "the person's own commit")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("stashed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		g.run(t, dir, "stash", "-q")
+		if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("not committed\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dirs = append(dirs, dir)
+	}
+	own := filepath.Join(parent, "web-mine")
+	g.run(t, dirs[1], "worktree", "add", "-q", "-b", "mine", own)
+	jobFolders, err := severalReposStart(t, dirs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, dir := range dirs {
+		before[dir] = ownView(t, g, dir)
+	}
+	if err := os.Rename(own, own+".away"); err != nil {
+		t.Fatal(err)
+	}
+	g.recorded(t)
+
+	kept := 0
+	for i := 1; i <= 20; i++ {
+		_, repos, done, err := jobFolders.MakeJobFolder(fmt.Sprintf("job_%02d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		done()
+		if i%4 == 1 {
+			g.run(t, repos[2].WorktreePath, "commit", "-q", "--allow-empty", "-m", "agent work not on GitHub")
+			kept++
+		}
+		if i%5 == 0 {
+			if err := jobFolders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	calls := g.recorded(t)
+	if err := os.Rename(own+".away", own); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, dir := range dirs {
+		if after := ownView(t, g, dir); after != before[dir] {
+			t.Errorf("twenty jobs changed what is the person's in %s:\nbefore:\n%s\nafter:\n%s", dir, before[dir], after)
+		}
+		if got := len(nairidBranches(t, g, dir)); got != kept {
+			t.Errorf("%s has %d nairid/ branches, want %d: one for each job folder kept", dir, got, kept)
+		}
+	}
+	g.run(t, own, "status", "--short")
+	for _, call := range calls {
+		dir, args, _ := strings.Cut(call, ": ")
+		if !slices.Contains(dirs, dir) {
+			continue
+		}
+		if args == "worktree prune" || strings.HasPrefix(args, "fetch") && args != "fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main" {
+			t.Errorf("nairid ran %q in the person's folder", call)
+		}
+	}
 }
