@@ -31,6 +31,8 @@ type AgentJobFolders struct {
 	repos       []AgentRepo
 	clonesState func() ClonesState
 
+	personsClones bool
+
 	mu      sync.Mutex
 	folders *JobFolders
 }
@@ -39,6 +41,15 @@ type AgentJobFolders struct {
 // others are there to use.
 func (g *GitUseCase) NewAgentJobFolders(repos []AgentRepo, clonesState func() ClonesState) *AgentJobFolders {
 	return &AgentJobFolders{git: g, repos: repos, clonesState: clonesState}
+}
+
+// UseThePersonsClones says the clones are the person's own folders, given with --repo, not clones nairid made: a
+// job fetches only the default branch into them and prunes nothing, and a job folder that goes takes only its own
+// worktrees with it. Call it before the first job.
+func (a *AgentJobFolders) UseThePersonsClones() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.personsClones = true
 }
 
 // HasRepos says whether the agent has every repo of a job.
@@ -102,6 +113,7 @@ func (a *AgentJobFolders) jobFolders() (*JobFolders, error) {
 	if err != nil {
 		return nil, err
 	}
+	folders.personsClones = a.personsClones
 	a.folders = folders
 	return folders, nil
 }

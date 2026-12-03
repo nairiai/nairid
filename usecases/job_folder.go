@@ -64,6 +64,11 @@ type JobFolders struct {
 	appState        *models.AppState
 	diskUsedPercent func(path string) (int, error)
 
+	// The clones are the person's own folders, given with --repo, not clones nairid made.
+	personsClones bool
+	// Why a clone has no pre-push hook of nairid, by clone path, as the set-up found it.
+	unguarded map[string]error
+
 	mu     sync.Mutex
 	making map[string]bool
 	kept   map[string]bool
@@ -155,16 +160,25 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 		}
 		folders.clones = append(folders.clones, clone)
 	}
-	folders.installPushGuards()
+	folders.unguarded = folders.installPushGuards()
 	return folders, nil
 }
 
 // installPushGuards puts nairid's pre-push hook into every clone a job folder holds a worktree of, by the
-// rules InstallPushGuard has for the home clone.
-func (f *JobFolders) installPushGuards() {
+// rules InstallPushGuard has for the home clone. It gives why each clone without the hook has none.
+func (f *JobFolders) installPushGuards() map[string]error {
+	unguarded := map[string]error{}
 	for _, clone := range f.clones {
-		installPushGuardIn(clone.git, clone.path)
+		if err := installPushGuardIn(clone.git, clone.path); err != nil {
+			unguarded[clone.path] = err
+		}
 	}
+	return unguarded
+}
+
+// Unguarded gives, by clone path, why a clone got no pre-push hook of nairid when the job folders were set up.
+func (f *JobFolders) Unguarded() map[string]error {
+	return f.unguarded
 }
 
 // foldersNairidDeletesIn lists the folders in home that nairid's clean-ups delete in, also with links resolved.
@@ -336,7 +350,7 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 	f.installPushGuards()
 	made := make([]models.JobRepo, 0, len(f.clones))
 	for _, clone := range f.clones {
-		repo, err := clone.addWorktree(folder, branchName)
+		repo, err := clone.addWorktree(folder, branchName, f.personsClones)
 		if err == nil {
 			made = append(made, repo)
 			continue
@@ -406,9 +420,17 @@ func (f *JobFolders) diskAlmostFull() bool {
 }
 
 // addWorktree fetches the clone, never resets or cleans it, and adds the job's worktree from its default branch.
-func (c jobFolderClone) addWorktree(folder, branchName string) (models.JobRepo, error) {
+// Into a person's own clone it fetches only that branch, and prunes nothing.
+func (c jobFolderClone) addWorktree(folder, branchName string, personsClone bool) (models.JobRepo, error) {
 	var defaultBranch string
 	err := withLock(c.repo, func() error {
+		if personsClone {
+			var err error
+			if defaultBranch, err = c.git.GetDefaultBranchWithTimeout(); err != nil {
+				return err
+			}
+			return c.git.FetchOriginBranch(defaultBranch)
+		}
 		if err := c.git.FetchOrigin(); err != nil {
 			return err
 		}
@@ -437,12 +459,76 @@ func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error
 			if clone.path != repo.ClonePath {
 				continue
 			}
+			if f.personsClones {
+				errs = append(errs, f.forgetJobWorktrees(clone, []string{jobID}))
+				continue
+			}
 			errs = append(errs,
 				withLock(clone.repo, clone.git.PruneWorktrees),
 				withLock(clone.branches, func() error { return clone.git.DeleteLocalBranch(repo.BranchName) }))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// forgetJobWorktrees forgets the worktrees clone has in the job folders names, which are gone. In a clone nairid
+// made it prunes, as it always did. In a person's own clone it forgets only those worktrees, by path, and deletes
+// the nairid/ branch of each unless it has commits that are not on GitHub.
+func (f *JobFolders) forgetJobWorktrees(clone jobFolderClone, names []string) error {
+	if !f.personsClones {
+		return withLock(clone.repo, clone.git.PruneWorktrees)
+	}
+	var branches []string
+	err := withLock(clone.repo, func() error {
+		worktrees, err := f.jobWorktrees(clone, names)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for _, worktree := range worktrees {
+			if strings.HasPrefix(worktree.Branch, "nairid/") {
+				branches = append(branches, worktree.Branch)
+			}
+			errs = append(errs, clone.git.RemoveWorktree(worktree.Path))
+		}
+		return errors.Join(errs...)
+	})
+	if err != nil {
+		return err
+	}
+	return withLock(clone.branches, func() error {
+		var errs []error
+		for _, branch := range branches {
+			if err := clone.git.DeleteLocalBranch(branch); err != nil && !errors.Is(err, clients.ErrBranchNotOnGitHub) {
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// jobWorktrees gives the worktrees of clone in the job folders names, as git has them registered.
+func (f *JobFolders) jobWorktrees(clone jobFolderClone, names []string) ([]clients.WorktreeInfo, error) {
+	root := f.root
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	paths := map[string]bool{}
+	for _, name := range names {
+		paths[filepath.Join(root, name, clone.name.Owner(), clone.name.Repo())] = true
+		paths[filepath.Join(f.root, name, clone.name.Owner(), clone.name.Repo())] = true
+	}
+	all, err := clone.git.ListWorktrees()
+	if err != nil {
+		return nil, err
+	}
+	var worktrees []clients.WorktreeInfo
+	for _, worktree := range all {
+		if paths[worktree.Path] {
+			worktrees = append(worktrees, worktree)
+		}
+	}
+	return worktrees, nil
 }
 
 // removeJobFolder deletes one job folder in the root and all in it.
@@ -491,7 +577,7 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	}
 
 	var errs []error
-	removed := 0
+	var removed []string
 	for _, name := range names {
 		gone, err := f.removeIfOrphaned(root, rootPath, name)
 		if err != nil {
@@ -499,14 +585,14 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 			continue
 		}
 		if gone {
-			removed++
+			removed = append(removed, name)
 		}
 	}
-	if removed > 0 {
+	if len(removed) > 0 {
 		for _, clone := range f.clones {
-			errs = append(errs, withLock(clone.repo, clone.git.PruneWorktrees))
+			errs = append(errs, f.forgetJobWorktrees(clone, removed))
 		}
-		log.Info("🧹 Removed %d job folders that no job owns", removed)
+		log.Info("🧹 Removed %d job folders that no job owns", len(removed))
 	}
 	return errors.Join(errs...)
 }

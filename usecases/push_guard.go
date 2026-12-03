@@ -61,22 +61,23 @@ func (g *GitUseCase) InstallPushGuard() {
 	if !repoContext.IsRepoMode {
 		return
 	}
-	installPushGuardIn(g.gitClient, repoContext.RepoPath)
+	_ = installPushGuardIn(g.gitClient, repoContext.RepoPath)
 }
 
 // installPushGuardIn does what InstallPushGuard does for the clone at repoPath, whose git client is git. The
-// worktrees of a clone run its hooks.
-func installPushGuardIn(git *clients.GitClient, repoPath string) {
+// worktrees of a clone run its hooks. It gives why the clone has no hook.
+func installPushGuardIn(git *clients.GitClient, repoPath string) error {
 	if !clients.IsRepoMode() {
-		return
+		return nil
 	}
 	err := installPushGuard(git, repoPath)
 	if err == nil {
-		return
+		return nil
 	}
 	if _, warned := pushGuardWarnings.LoadOrStore(repoPath+"\n"+err.Error(), true); !warned {
 		warnNoPushGuard("⚠️ No pre-push hook against pushes to the default branch: %v", err)
 	}
+	return err
 }
 
 func installPushGuard(git *clients.GitClient, repoPath string) error {
