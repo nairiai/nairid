@@ -132,7 +132,7 @@ func newStopFixture(t *testing.T) *stopFixture {
 	t.Cleanup(sender.Close)
 
 	agent := &stoppableAgent{sessionWhenDone: "session-1", started: make(chan struct{})}
-	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, agent, appState), appState, envManager, sender, apiClient)
+	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, appState), appState, envManager, sender, apiClient)
 	return &stopFixture{handler: handler, agent: agent, outbox: box}
 }
 

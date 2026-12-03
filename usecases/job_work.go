@@ -71,6 +71,10 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		}
 		saved.Branch = branch
 	}
+	if saved.Branch != work.Branch {
+		// The work moved to a branch nairid made here, which is the job's branch from now on.
+		jobBranch = saved.Branch
+	}
 	if work.Dirty {
 		if err := g.gitClient.AddAllInWorktree(dir); err != nil {
 			return saved, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
@@ -105,6 +109,22 @@ func (g *GitUseCase) branchToLookUp(dir, folderBranch, jobBranch string) string 
 		return jobBranch
 	}
 	return folderBranch
+}
+
+// MoveWorkOffConflictingBranch runs after the pull of the job's branch in dir ("" for the repository
+// itself) stopped on clients.ErrPullConflict and was undone. The job keeps its commits: they move to a
+// new job branch in the same folder, which the end-of-turn save pushes. The branch it left stays as
+// GitHub and the folder had it.
+func (g *GitUseCase) MoveWorkOffConflictingBranch(dir string) (string, error) {
+	branch, err := g.generateRandomBranchName()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate branch name: %w", err)
+	}
+	if err := g.gitClient.CreateAndCheckoutBranchInWorktree(g.folder(dir), branch); err != nil {
+		return "", fmt.Errorf("failed to move the work to a new branch: %w", err)
+	}
+	log.Warn("🌿 The job's commits conflict with new commits on GitHub; they go to the new branch %s", branch)
+	return branch, nil
 }
 
 func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {
@@ -198,16 +218,25 @@ func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenP
 	return g.gitClient.OpenPullRequestOfBranch(g.folder(dir), branch)
 }
 
-// PullRequestOfBranch asks GitHub once, from dir, for the PR of branch.
-func (g *GitUseCase) PullRequestOfBranch(dir, branch string) (clients.PullRequestOfBranch, error) {
-	return g.gitClient.PullRequestOfBranch(g.folder(dir), branch)
+// PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.
+func (g *GitUseCase) PullRequestsOfBranch(dir, branch string) ([]clients.BranchPullRequest, error) {
+	return g.gitClient.PullRequestsOfBranch(g.folder(dir), branch)
 }
 
 // StartFreshBranch puts dir on a new job branch made from origin's newest default branch, and returns
-// it. The branch dir was on keeps all its commits, and git refuses the switch rather than drop a file.
-// The fetch prunes, so a branch deleted on GitHub no longer counts its commits as on GitHub.
-func (g *GitUseCase) StartFreshBranch(dir string) (string, error) {
+// it, when every commit of oldBranch is on GitHub. Those of a merged or closed PR are, also after its
+// branch was deleted. Without such a PR, a branch deleted on GitHub keeps only what other branches of
+// origin hold. The old branch keeps all its commits, and git refuses the switch rather than drop a
+// file. The fetch prunes, so a branch deleted on GitHub no longer counts its commits as on GitHub.
+func (g *GitUseCase) StartFreshBranch(dir, oldBranch string, pullRequest clients.BranchPullRequest) (string, error) {
 	dir = g.folder(dir)
+	notOnGitHub, err := g.gitClient.CommitsNotOnGitHub(dir, oldBranch, pullRequest.Number > 0, pullRequest.HeadCommit)
+	if err != nil {
+		return "", err
+	}
+	if notOnGitHub > 0 {
+		return "", fmt.Errorf("%d commits of the branch are not on GitHub", notOnGitHub)
+	}
 	if err := g.gitClient.FetchOrigin(); err != nil {
 		return "", err
 	}

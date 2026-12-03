@@ -249,44 +249,6 @@ func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	return nil
 }
 
-// SetJobPullRequestID updates only the PR ID of an existing job under the lock.
-// Callers holding an older JobData snapshot must use this instead of UpdateJobData,
-// otherwise they overwrite fields (e.g. Status) written since the snapshot was taken.
-// Returns false if the job no longer exists.
-func (a *AppState) SetJobPullRequestID(jobID string, prID string) (bool, error) {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-	data, exists := a.jobs[jobID]
-	if !exists {
-		return false, nil
-	}
-	data.PullRequestID = prID
-
-	if err := a.persistStateLocked(); err != nil {
-		return true, fmt.Errorf("failed to persist state: %w", err)
-	}
-
-	return true, nil
-}
-
-// SetJobBranchName updates only the branch of an existing job under the lock, like SetJobPullRequestID.
-// Returns false if the job no longer exists.
-func (a *AppState) SetJobBranchName(jobID, branchName string) (bool, error) {
-	a.mutex.Lock()
-	defer a.mutex.Unlock()
-	data, exists := a.jobs[jobID]
-	if !exists {
-		return false, nil
-	}
-	data.BranchName = branchName
-
-	if err := a.persistStateLocked(); err != nil {
-		return true, fmt.Errorf("failed to persist state: %w", err)
-	}
-
-	return true, nil
-}
-
 // ChangeJob changes an existing job under the lock, for callers whose copy of the job may be older
 // than what is stored. Returns false if the job no longer exists.
 func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, error) {

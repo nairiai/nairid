@@ -897,7 +897,7 @@ func NewCmdRunner(agentType, permissionMode, model, repoPath string) (*CmdRunner
 	messageSender := handlers.NewMessageSender(connectionState, agentsApiClient)
 	messageSender.SetOutbox(appState)
 
-	gitUseCase := usecases.NewGitUseCase(gitClient, cliAgent, appState)
+	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)

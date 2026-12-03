@@ -227,7 +227,7 @@ func handlerWithOutbox(t *testing.T, agent services.CLIAgent, gitClient *clients
 		}
 	}()
 	t.Cleanup(sender.Close)
-	gitUseCase := usecases.NewGitUseCase(gitClient, agent, appState)
+	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	return NewMessageHandler(agent, gitUseCase, appState, envManager, sender, apiClient), box
 }
 

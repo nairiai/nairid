@@ -222,7 +222,7 @@ func TestJobsArrivingDuringFill(t *testing.T) {
 		RepoPath:   mainRepo,
 		IsRepoMode: true,
 	})
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", tempHome)
 	worktreeBase, err := gitUseCase.GetWorktreeBasePath()
@@ -344,7 +344,7 @@ func TestFallbackAndCleanupDuringPoolFill_NoLockErrors(t *testing.T) {
 		RepoPath:   mainRepo,
 		IsRepoMode: true,
 	})
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", tempHome)
 	worktreeBase, err := gitUseCase.GetWorktreeBasePath()
