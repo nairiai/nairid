@@ -203,8 +203,8 @@ func couldNotSaveNotice(err error) string {
 func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bool, err error) {
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 	if err != nil {
-		log.Warn("⚠️ Failed to read the work in the folder of job %s: %v", job.JobID, err)
-		return false, nil
+		log.Warn("⚠️ Failed to read the work in the folder of job %s; it stays as it is: %v", job.JobID, err)
+		return true, nil
 	}
 	if !work.Unsaved() {
 		return false, nil
@@ -222,6 +222,27 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 		return err != nil || left.Dirty, nil
 	}
 	return false, nil
+}
+
+// moveWorkOffConflictingBranch runs when the pull of the job's branch stopped on a conflict with new
+// commits on GitHub and was undone. The job keeps its commits on a new branch in its folder, stored as
+// its branch right away, which the end-of-turn save pushes and names in the thread. It reports false
+// when the work could not move, so the turn runs in the folder as it is.
+func (mh *MessageHandler) moveWorkOffConflictingBranch(job *models.JobData) bool {
+	branch, err := mh.gitUseCase.MoveWorkOffConflictingBranch(job.WorktreePath)
+	if err != nil {
+		log.Error("❌ Failed to move the work of job %s off branch %s: %v", job.JobID, job.BranchName, err)
+		return false
+	}
+	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
+		stored.BranchName = branch
+		stored.UnsavedWork = true
+	}); err != nil {
+		log.Error("❌ Failed to store branch %s of job %s: %v", branch, job.JobID, err)
+	}
+	job.BranchName = branch
+	job.UnsavedWork = true
+	return true
 }
 
 // keepWorkInSharedClone runs before a turn changes the repository that all jobs share when the agent
