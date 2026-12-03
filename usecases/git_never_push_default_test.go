@@ -10,18 +10,7 @@ import (
 
 	"nairid/clients"
 	"nairid/models"
-	"nairid/services"
 )
-
-type fixedTextAgent struct{ services.CLIAgent }
-
-func (fixedTextAgent) ContinueConversation(_, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
-
-func (fixedTextAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
 
 // pushRuleRepo is a clone of a local bare remote whose default branch is defaultBranch, set up the
 // way nairid works on one, with a stand-in for gh.
@@ -59,7 +48,7 @@ func newPushRuleRepo(t *testing.T, defaultBranch string) *pushRuleRepo {
 	client.SetRepoPathProvider(func() string { return r.repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
-	r.uc = NewGitUseCase(client, fixedTextAgent{}, appState)
+	r.uc = NewGitUseCase(client, appState)
 	r.base = r.remoteRef(defaultBranch)
 	return r
 }
@@ -96,29 +85,17 @@ func (r *pushRuleRepo) jobDir(mode string) (string, string) {
 }
 
 // endTurn does what the handler does when a turn that may change code ends.
-func (r *pushRuleRepo) endTurn(dir string) (*AutoCommitResult, error) {
+func (r *pushRuleRepo) endTurn(dir string) (SavedWork, error) {
 	r.t.Helper()
 	worktree := ""
 	if dir != r.repo {
 		worktree = dir
 	}
-	moved, err := r.uc.MoveWorkToPushableBranch(worktree, r.job)
-	if err != nil {
-		return nil, err
+	saved, err := r.uc.SaveJobWork(worktree, r.job, SavedWorkCommitMessage, func() bool { return false })
+	if saved.Branch != "" {
+		r.job = saved.Branch
 	}
-	if moved != "" {
-		r.job = moved
-	}
-	var res *AutoCommitResult
-	if worktree != "" {
-		res, err = r.uc.AutoCommitChangesInWorktreeIfNeeded("", "s", worktree, r.job, func() bool { return false })
-	} else {
-		res, err = r.uc.AutoCommitChangesIfNeeded("", "s", r.repo, r.job, func() bool { return false })
-	}
-	if res != nil && res.BranchName != "" {
-		r.job = res.BranchName
-	}
-	return res, err
+	return saved, err
 }
 
 func (r *pushRuleRepo) stopSave(worktree, storedBranch string) (string, error) {
@@ -164,8 +141,8 @@ func TestNeverPushDefault_ToolLeftCloneOnDefault(t *testing.T) {
 		t.Fatalf("end of turn: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "left-over.txt")
-	r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":tool-commit.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "left-over.txt")
+	r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool-commit.txt")
 	if got := r.git(dir, "rev-parse", "main"); got != localMain {
 		t.Errorf("local main moved from %.7s to %.7s", localMain, got)
 	}
@@ -182,7 +159,7 @@ func TestNeverPushDefault_ToolCheckedOutDefaultInJobFolder(t *testing.T) {
 		t.Fatalf("end of turn: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 func TestNeverPushDefault_StoredBranchNeverBecomesDefault(t *testing.T) {
@@ -193,11 +170,11 @@ func TestNeverPushDefault_StoredBranchNeverBecomesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatalf("turn 1: %v", err)
 	}
-	if res.BranchName == "main" || !strings.HasPrefix(res.BranchName, "nairid/") {
-		t.Fatalf("turn 1 stores %q on the job, want a new nairid/ branch", res.BranchName)
+	if res.Branch == "main" || !strings.HasPrefix(res.Branch, "nairid/") {
+		t.Fatalf("turn 1 stores %q on the job, want a new nairid/ branch", res.Branch)
 	}
 
-	if err := r.uc.SwitchToJobBranch(res.BranchName); err != nil {
+	if err := r.uc.SwitchToJobBranch(res.Branch); err != nil {
 		t.Fatalf("SwitchToJobBranch: %v", err)
 	}
 	r.write(dir, "turn2.txt", "z\n")
@@ -206,8 +183,8 @@ func TestNeverPushDefault_StoredBranchNeverBecomesDefault(t *testing.T) {
 		t.Fatalf("turn 2: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	if res2.BranchName != res.BranchName || r.remoteRef(res.BranchName) == "" {
-		t.Errorf("turn 2 pushed %q, want the stored %q", res2.BranchName, res.BranchName)
+	if res2.Branch != res.Branch || r.remoteRef(res.Branch) == "" {
+		t.Errorf("turn 2 pushed %q, want the stored %q", res2.Branch, res.Branch)
 	}
 
 	// A job an older version stored as "main".
@@ -221,7 +198,7 @@ func TestNeverPushDefault_StoredBranchNeverBecomesDefault(t *testing.T) {
 		t.Fatalf("turn on a job stored as main: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res3.BranchName, jobBranch, "turn3.txt")
+	r.requireWorkOnNewBranch(dir, res3.Branch, jobBranch, "turn3.txt")
 }
 
 func TestNeverPushDefault_StopSaveOnDefaultMovesTheWork(t *testing.T) {
@@ -275,8 +252,8 @@ func TestNeverPushDefault_PushSettingsInTheClone(t *testing.T) {
 					t.Fatalf("end of turn: %v", err)
 				}
 				r.requireDefaultUntouched(r.base)
-				if res.BranchName != jobBranch || r.remoteRef(jobBranch) != r.git(dir, "rev-parse", "HEAD") {
-					t.Errorf("remote %s = %.7s (result %q), want the work", jobBranch, r.remoteRef(jobBranch), res.BranchName)
+				if res.Branch != jobBranch || r.remoteRef(jobBranch) != r.git(dir, "rev-parse", "HEAD") {
+					t.Errorf("remote %s = %.7s (result %q), want the work", jobBranch, r.remoteRef(jobBranch), res.Branch)
 				}
 				if upstream := r.git(dir, "rev-parse", "--abbrev-ref", "@{upstream}"); upstream != "origin/"+jobBranch {
 					t.Errorf("upstream = %q, want origin/%s", upstream, jobBranch)
@@ -307,7 +284,7 @@ func TestNeverPushDefault_PlusNameIsNeverAForcePush(t *testing.T) {
 			if r.remoteRef("+main") != "" {
 				t.Error("a branch named +main reached the remote")
 			}
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "plus.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "plus.txt")
 		})
 	}
 }
@@ -345,8 +322,8 @@ func TestNeverPushDefault_NormalJobUnchangedAndNeverForced(t *testing.T) {
 			if err != nil {
 				t.Fatalf("end of turn: %v", err)
 			}
-			if res.BranchName != jobBranch || r.remoteRef(jobBranch) != r.git(dir, "rev-parse", "HEAD") {
-				t.Fatalf("remote %s = %.7s (result %q), want the work", jobBranch, r.remoteRef(jobBranch), res.BranchName)
+			if res.Branch != jobBranch || r.remoteRef(jobBranch) != r.git(dir, "rev-parse", "HEAD") {
+				t.Fatalf("remote %s = %.7s (result %q), want the work", jobBranch, r.remoteRef(jobBranch), res.Branch)
 			}
 			if upstream := r.git(dir, "rev-parse", "--abbrev-ref", "@{upstream}"); upstream != "origin/"+jobBranch {
 				t.Errorf("upstream = %q, want origin/%s", upstream, jobBranch)
@@ -384,12 +361,12 @@ func TestNeverPushDefault_OtherDefaultBranchNames(t *testing.T) {
 				t.Fatalf("end of turn: %v", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 
 			r.git(dir, "checkout", "-q", "-b", "main")
 			r.write(dir, "on-main.txt", "m\n")
 			res, err = r.endTurn(dir)
-			if err != nil || res.BranchName != "main" || r.remoteRef("main") != r.git(dir, "rev-parse", "HEAD") {
+			if err != nil || res.Branch != "main" || r.remoteRef("main") != r.git(dir, "rev-parse", "HEAD") {
 				t.Errorf("a branch named main that is not the default: result %+v, err %v; want it pushed as main", res, err)
 			}
 		})
@@ -412,7 +389,7 @@ func TestNeverPushDefault_PushURLDecidesTheDefault(t *testing.T) {
 		t.Fatalf("end of turn: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
@@ -427,10 +404,10 @@ func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
 		t.Fatalf("end of turn: %v", err)
 	}
 	r.requireDefaultUntouched(r.base)
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 
 	// Any other branch moves too: only the job's own branch is pushed while the default is unknown.
-	movedBefore := res.BranchName
+	movedBefore := res.Branch
 	r.git(dir, "checkout", "-q", "-b", "develop")
 	r.write(dir, "develop.txt", "d\n")
 	res, err = r.endTurn(dir)
@@ -440,15 +417,15 @@ func TestNeverPushDefault_RemoteHidesItsDefault(t *testing.T) {
 	if r.remoteRef("develop") != "" {
 		t.Error("develop was pushed while the default branch was unknown")
 	}
-	r.requireWorkOnNewBranch(dir, res.BranchName, movedBefore, "develop.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, movedBefore, "develop.txt")
 
 	// The job's own branch is pushed as it is.
 	r.write(dir, "more.txt", "m\n")
 	again, err := r.endTurn(dir)
-	if err != nil || again.BranchName != res.BranchName {
-		t.Fatalf("turn on the job's own branch: result %+v, err %v; want %s pushed", again, err, res.BranchName)
+	if err != nil || again.Branch != res.Branch {
+		t.Fatalf("turn on the job's own branch: result %+v, err %v; want %s pushed", again, err, res.Branch)
 	}
-	r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":more.txt")
+	r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":more.txt")
 }
 
 func TestNeverPushDefault_RemoteUnreachable(t *testing.T) {
@@ -515,7 +492,7 @@ func TestCheckPushTarget(t *testing.T) {
 }
 
 func TestJobBranchNamesFollowTheRuleThePushCheckUses(t *testing.T) {
-	uc := NewGitUseCase(nil, nil, nil)
+	uc := NewGitUseCase(nil, nil)
 	for range 200 {
 		name, err := uc.generateRandomBranchName()
 		if err != nil || !clients.IsJobBranchName(name) {

@@ -46,7 +46,7 @@ func newGuardedRepo(t *testing.T, defaultBranch string, cloneArgs ...string) *gu
 	r.client.SetRepoPathProvider(func() string { return r.repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
-	r.useCase = NewGitUseCase(r.client, nil, appState)
+	r.useCase = NewGitUseCase(r.client, appState)
 	return r
 }
 
@@ -446,7 +446,7 @@ func TestPushGuard_NothingOutsideTheRepositorysOwnGitFolder(t *testing.T) {
 		appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 		appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: linked})
 
-		NewGitUseCase(r.client, nil, appState).InstallPushGuard()
+		NewGitUseCase(r.client, appState).InstallPushGuard()
 
 		if _, err := os.Lstat(r.hookPath()); !os.IsNotExist(err) {
 			t.Errorf("nairid wrote a hook into the other clone's git folder (%v)", err)
@@ -698,7 +698,7 @@ func TestPushGuard_NothingForAnAgentWithNoRepo(t *testing.T) {
 
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: false})
-	NewGitUseCase(nil, nil, appState).InstallPushGuard()
+	NewGitUseCase(nil, appState).InstallPushGuard()
 }
 
 func TestPrepareForNewConversation_WritesTheHookBackWhenItIsGone(t *testing.T) {

@@ -173,7 +173,7 @@ func bootAgentProcess(t *testing.T, statePath, backendURL string) *agentProcess 
 	go sender.processQueue()
 	agent := &recordingAgent{session: "session-1"}
 	api := clients.NewAgentsApiClient("k", backendURL, "agent")
-	git := usecases.NewGitUseCase(nil, agent, appState)
+	git := usecases.NewGitUseCase(nil, appState)
 	return &agentProcess{
 		statePath: statePath,
 		state:     appState,

@@ -1,17 +1,14 @@
 package usecases
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 
 	"nairid/clients"
 	"nairid/models"
-	"nairid/services"
 )
 
 // isolatedGit runs git with no user or system config, so signing or hooks on the
@@ -61,7 +58,7 @@ func newStoppedJobRepo(t *testing.T) *stoppedJobRepo {
 	gitClient.SetRepoPathProvider(func() string { return r.repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
-	r.useCase = NewGitUseCase(gitClient, nil, appState)
+	r.useCase = NewGitUseCase(gitClient, appState)
 
 	r.worktree = filepath.Join(t.TempDir(), "job")
 	if err := gitClient.CreateWorktree(r.worktree, "agent-branch", "origin/main"); err != nil {
@@ -164,29 +161,9 @@ func TestCommitStoppedWork_ReportsACommitAHookRejected(t *testing.T) {
 func TestCommitStoppedWork_DoesNothingOutsideRepoMode(t *testing.T) {
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: false})
-	useCase := NewGitUseCase(nil, nil, appState)
+	useCase := NewGitUseCase(nil, appState)
 	if _, err := useCase.CommitStoppedWork(t.TempDir(), "agent-branch"); err != nil {
 		t.Fatalf("CommitStoppedWork outside repo mode: %v", err)
-	}
-}
-
-type commitMessageAgent struct{ services.CLIAgent }
-
-func (commitMessageAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Add the half-done file"}, nil
-}
-
-func TestAutoCommitInWorktree_AJobGivenToAnotherAgentIsNotPushed(t *testing.T) {
-	r := newStoppedJobRepo(t)
-	r.useCase.claudeService = commitMessageAgent{}
-
-	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, "agent-branch", func() bool { return true })
-
-	if !errors.Is(err, ErrJobReleased) {
-		t.Fatalf("want ErrJobReleased, got %v", err)
-	}
-	if head := r.remoteHead("agent-branch"); head != "" {
-		t.Fatalf("the branch reached the remote: %s", head)
 	}
 }
 
@@ -206,35 +183,6 @@ func fakeGH(t *testing.T) (openedPRs func() string) {
 	return func() string {
 		content, _ := os.ReadFile(opened)
 		return string(content)
-	}
-}
-
-// switchedWhileWritingThePR is a CLI whose job goes to another agent while it writes the PR title.
-type switchedWhileWritingThePR struct {
-	services.CLIAgent
-	switched *atomic.Bool
-}
-
-func (a switchedWhileWritingThePR) ContinueConversationInDir(_, prompt, _ string) (*services.CLIAgentResult, error) {
-	if prompt == PRTitleGenerationPrompt("agent-branch") {
-		a.switched.Store(true)
-	}
-	return &services.CLIAgentResult{Output: "Add the half-done file"}, nil
-}
-
-func TestAutoCommitInWorktree_AJobGivenToAnotherAgentWhileItsPRIsWrittenGetsNoPR(t *testing.T) {
-	r := newStoppedJobRepo(t)
-	openedPRs := fakeGH(t)
-	switched := &atomic.Bool{}
-	r.useCase.claudeService = switchedWhileWritingThePR{switched: switched}
-
-	_, err := r.useCase.AutoCommitChangesInWorktreeIfNeeded("", "session", r.worktree, "agent-branch", switched.Load)
-
-	if !errors.Is(err, ErrJobReleased) {
-		t.Fatalf("want ErrJobReleased, got %v", err)
-	}
-	if opened := openedPRs(); opened != "" {
-		t.Errorf("a PR was opened for a job given to another agent: %s", opened)
 	}
 }
 
@@ -265,7 +213,7 @@ func TestPrepareForNewConversation_StartsAfterATurnCutShortInTheSharedCheckout(t
 	gitClient.SetRepoPathProvider(func() string { return repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: repo})
-	branch, err := NewGitUseCase(gitClient, nil, appState).PrepareForNewConversation("hint")
+	branch, err := NewGitUseCase(gitClient, appState).PrepareForNewConversation("hint")
 	if err != nil {
 		t.Fatalf("PrepareForNewConversation: %v", err)
 	}

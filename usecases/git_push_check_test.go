@@ -54,13 +54,13 @@ func TestNeverPushDefault_OnlyStdoutIsReadAsGitsAnswer(t *testing.T) {
 			t.Setenv("GIT_CONFIG_GLOBAL", config)
 
 			res, err := r.endTurn(dir)
-			if err != nil || res.BranchName != jobBranch || r.remoteRef(jobBranch) != "" {
+			if err != nil || res.Branch != jobBranch || r.remoteRef(jobBranch) != "" {
 				t.Fatalf("turn without changes: result %+v, err %v; want %s kept and nothing pushed", res, err, jobBranch)
 			}
 			r.write(dir, "work.txt", "w\n")
 			res, err = r.endTurn(dir)
 			head, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-			if err != nil || res.BranchName != jobBranch || r.remoteRef(jobBranch) != strings.TrimSpace(string(head)) {
+			if err != nil || res.Branch != jobBranch || r.remoteRef(jobBranch) != strings.TrimSpace(string(head)) {
 				t.Fatalf("turn with changes: result %+v, err %v; want the work pushed to %s", res, err, jobBranch)
 			}
 		})
@@ -93,7 +93,7 @@ func TestNeverPushDefault_WarningTextIsNotTheRemotesAnswer(t *testing.T) {
 				t.Fatalf("end of turn: %v", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 		})
 	}
 }
@@ -366,7 +366,7 @@ func TestNeverPushDefault_DefaultInAnotherLetterCase(t *testing.T) {
 	if refs := r.git(r.remote, "for-each-ref", "--format=%(refname)", "refs/heads/Main"); refs != "" {
 		t.Errorf("the remote got %s", refs)
 	}
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 // nairid's push sends only the branch: no tag that push.followTags would add, and no push option
@@ -629,8 +629,8 @@ func TestNeverPushDefault_SettingsThatNameAnotherPushDestination(t *testing.T) {
 			if got := r.git(elsewhere, "for-each-ref", "--format=%(refname)"); got != "refs/heads/other" {
 				t.Errorf("the other repository got %q", got)
 			}
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
-			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":tool.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool.txt")
 		})
 	}
 
@@ -648,7 +648,7 @@ func TestNeverPushDefault_SettingsThatNameAnotherPushDestination(t *testing.T) {
 			t.Fatalf("end of turn: %v", err)
 		}
 		r.requireDefaultUntouched(r.base)
-		r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+		r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 		if refs := r.git(elsewhere, "for-each-ref", "--format=%(refname)", "refs/heads/main"); refs != "" {
 			t.Errorf("the other repository got %s", refs)
 		}
@@ -712,7 +712,7 @@ func TestPushBranch_NamesThatPointAtTheDefault(t *testing.T) {
 		t.Fatalf("end of turn on a branch that points at main: %v", err)
 	}
 	r2.requireDefaultUntouched(r2.base)
-	r2.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r2.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 // nairid's push does not push submodule commits, also when the clone asks for it, and the job's
@@ -778,8 +778,8 @@ func TestNeverPushDefault_ToolsOwnBranchIsPushedAsItIs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("end of turn: %v", err)
 			}
-			if res.BranchName != "feature-x" || r.git(dir, "branch", "--show-current") != "feature-x" {
-				t.Errorf("result %q, folder on %q; want feature-x kept", res.BranchName, r.git(dir, "branch", "--show-current"))
+			if res.Branch != "feature-x" || r.git(dir, "branch", "--show-current") != "feature-x" {
+				t.Errorf("result %q, folder on %q; want feature-x kept", res.Branch, r.git(dir, "branch", "--show-current"))
 			}
 			if r.remoteRef("feature-x") != r.git(dir, "rev-parse", "HEAD") {
 				t.Errorf("remote feature-x = %.7s, want the turn's commit", r.remoteRef("feature-x"))
@@ -813,8 +813,8 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 				t.Fatalf("end of turn: %v", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
-			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":tool.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool.txt")
 			if got := r.git(dir, "rev-parse", "refs/heads/feature-x"); got != toolCommit {
 				t.Errorf("feature-x in the clone moved from %.7s to %.7s", toolCommit, got)
 			}

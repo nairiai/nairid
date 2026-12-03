@@ -32,7 +32,7 @@ func TestCleanupOrphanedWorktrees_FallbackOnGitFailure(t *testing.T) {
 		IsRepoMode: true,
 	})
 
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	// GetWorktreeBasePath honors AGENT_EXEC_USER and falls back to $HOME, so
 	// override $HOME for the duration of the test to point at our temp dir.
 	t.Setenv("AGENT_EXEC_USER", "")
@@ -85,7 +85,7 @@ func TestCleanupOrphanedWorktrees_SkipsTrackedWorktrees(t *testing.T) {
 		IsRepoMode: true,
 	})
 
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", worktreeBase)
 
