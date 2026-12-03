@@ -278,9 +278,10 @@ func (g *GitClient) PullRequestOfBranch(dir, branch string) (PullRequestOfBranch
 }
 
 // CheckoutNewBranchFromOrigin makes branch at origin's base in dir and switches dir to it. The new
-// branch has no link to origin, and no other branch changes.
+// branch has no link to origin, and no other branch changes. Git refuses rather than overwrite a file
+// it does not track, also an ignored one.
 func (g *GitClient) CheckoutNewBranchFromOrigin(dir, branch, base string) error {
-	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branch, "refs/remotes/origin/"+base, "--")
+	cmd := newRepoCommand("git", "checkout", "--no-overwrite-ignore", "--no-track", "-b", branch, "refs/remotes/origin/"+base, "--")
 	cmd.Dir = dir
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("git checkout failed: %w\nOutput: %s", err, RedactURLCredentials(string(output)))
