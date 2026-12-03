@@ -266,7 +266,10 @@ func TestSecureModeIsExplainedOnceAlsoAfterAStartOver(t *testing.T) {
 	agent.turns = []func(string){writeIn(t, "one.txt"), writeIn(t, "two.txt")}
 	agent.failFirstTurn = errors.New("the tool stopped before a session")
 
-	first := r.start("j1", "cmsg_1", models.AgentModeExecute)
+	if err := r.handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1")); err == nil {
+		t.Fatalf("want the first turn to fail")
+	}
+	first := r.noticesOf("cmsg_1")
 	second := r.reply("j1", "cmsg_2")
 
 	explained := 0
