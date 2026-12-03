@@ -1137,6 +1137,10 @@ func TestPullLatestInWorktree_AutostashConflictResetsTree(t *testing.T) {
 	if !errors.Is(err, ErrAutostashConflict) {
 		t.Fatalf("want ErrAutostashConflict, got %v", err)
 	}
+	// The error is shown to the user, so the git output stays in the log.
+	if err.Error() != ErrAutostashConflict.Error() {
+		t.Errorf("error carries more than the user message: %q", err)
+	}
 
 	got, _ := os.ReadFile(filepath.Join(clonePath, "f.txt"))
 	if string(got) != "remote\n" {

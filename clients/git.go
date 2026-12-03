@@ -171,7 +171,10 @@ func (g *GitClient) PullLatest() error {
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 	if err == nil {
-		err = g.recoverAutostashConflict(cmd.Dir, output)
+		// Returned as is: the error reaches the user, and the pull output is logged inside.
+		if err := g.recoverAutostashConflict(cmd.Dir, output); err != nil {
+			return err
+		}
 	}
 
 	if err != nil {
@@ -1614,7 +1617,10 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
 	if err == nil {
-		err = g.recoverAutostashConflict(worktreePath, output)
+		// Returned as is: the error reaches the user, and the pull output is logged inside.
+		if err := g.recoverAutostashConflict(worktreePath, output); err != nil {
+			return err
+		}
 	}
 
 	if err != nil {
@@ -2136,8 +2142,8 @@ func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
 
 // ErrAutostashConflict means the pull succeeded but re-applying the uncommitted
 // changes conflicted. The tree has been reset to the pulled HEAD and the changes
-// are kept in the stash, so the next pull starts clean.
-var ErrAutostashConflict = errors.New("uncommitted changes conflicted with the pulled commits and were kept in the git stash")
+// are kept in the stash, so the next pull starts clean. The text is shown to the user.
+var ErrAutostashConflict = errors.New("edits left by an interrupted turn conflicted with new commits on the branch and were set aside (kept in git stash). Send your message again to continue from the latest branch")
 
 // recoverAutostashConflict handles `git pull --autostash` exiting 0 while leaving
 // conflict markers behind; left alone, every later pull fails on unmerged files.
@@ -2153,12 +2159,13 @@ func (g *GitClient) recoverAutostashConflict(dir string, pullOutput []byte) erro
 	if len(strings.TrimSpace(string(out))) == 0 {
 		return nil
 	}
-	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash", dir)
+	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash\nOutput: %s", dir, string(pullOutput))
 
 	reset := newRepoCommand("git", "reset", "--hard", "HEAD")
 	reset.Dir = dir
 	if out, err := reset.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w; resetting the conflicted tree failed: %v\nOutput: %s", ErrAutostashConflict, err, string(out))
+		log.Error("❌ Resetting the conflicted tree in %s failed: %v\nOutput: %s", dir, err, string(out))
+		return fmt.Errorf("%w; resetting the conflicted tree failed: %v", ErrAutostashConflict, err)
 	}
-	return fmt.Errorf("%w\nOutput: %s", ErrAutostashConflict, string(pullOutput))
+	return ErrAutostashConflict
 }
