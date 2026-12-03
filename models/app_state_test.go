@@ -38,9 +38,11 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		LastTurnAt:         time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC),
 		FilesPutAway:       true,
 		SecureModeTold:     true,
+		OutsideFilesTold:   true,
 		Repos: []JobRepo{{
 			Repo: "acme/api", ClonePath: "/tmp/repos/acme/api", WorktreePath: "/tmp/worktrees/j1/acme/api",
 			BranchName: "nairi/fix-login", PullRequests: []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
+			WorkOnGitHub: true, FilesPutAway: true,
 		}},
 	}
 	fields := reflect.ValueOf(want)

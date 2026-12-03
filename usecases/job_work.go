@@ -2,6 +2,8 @@ package usecases
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -117,6 +119,22 @@ func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {
 	}
 	log.Warn("🌿 The work is on no branch; it goes to the new branch %s", branch)
 	return branch, nil
+}
+
+// WorkStateOf names what dir ("" for the repository itself) holds: the commit it is on and a hash of its files
+// that are not committed, as git status lists them. "" when git cannot tell.
+func (g *GitUseCase) WorkStateOf(dir string) string {
+	dir = g.folder(dir)
+	commit, err := g.gitClient.GetLatestCommitHashInWorktree(dir)
+	if err != nil {
+		return ""
+	}
+	status, err := g.gitClient.ExecInDir(dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty")
+	if err != nil {
+		return ""
+	}
+	files := sha256.Sum256([]byte(status))
+	return commit + " " + hex.EncodeToString(files[:8])
 }
 
 // FolderWork says what dir ("" for the repository itself) holds that is not on GitHub.

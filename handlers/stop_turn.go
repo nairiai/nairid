@@ -135,6 +135,7 @@ func (mh *MessageHandler) finishStoppedTurn(
 			return err
 		}
 		if usesJobFolder(&jobData) {
+			mh.saveUnfinishedWork(jobData)
 			return &core.ErrTurnStopped{}
 		}
 		if mh.saveUnfinishedWork(jobData) {

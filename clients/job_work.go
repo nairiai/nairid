@@ -47,6 +47,16 @@ func (g *GitClient) FolderWorkIn(dir string) (FolderWork, error) {
 	return work, nil
 }
 
+// OriginHasBranchIn says whether the clone of dir has a remote-tracking branch of origin for branch, which a
+// push or a fetch leaves. It asks no remote.
+func (g *GitClient) OriginHasBranchIn(dir, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	_, err := repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
+	return err == nil
+}
+
 // ErrBranchNotOnGitHub: the branch was not deleted because it has commits that are not on GitHub.
 var ErrBranchNotOnGitHub = errors.New("the branch has commits that are not on GitHub")
 
