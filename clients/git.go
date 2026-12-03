@@ -102,51 +102,6 @@ func isRecoverableGHError(err error, output string) bool {
 	return false
 }
 
-// executeWithRetry executes a GitHub CLI command with exponential backoff for recoverable errors.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
-func (g *GitClient) executeWithRetry(cmd *exec.Cmd, operationName string) ([]byte, error) {
-	var output []byte
-	var err error
-	var rateLimitDetected bool
-
-	retryBackoff := backoff.NewExponentialBackOff()
-	retryBackoff.InitialInterval = 2 * time.Second
-	retryBackoff.MaxInterval = 30 * time.Second
-	retryBackoff.MaxElapsedTime = 2 * time.Minute
-	retryBackoff.Multiplier = 2
-
-	retryOperation := func() error {
-		output, err = cmd.CombinedOutput()
-
-		if err != nil && isRecoverableGHError(err, string(output)) {
-			// On first rate limit detection, extend the backoff parameters
-			if !rateLimitDetected && isRateLimitError(err, string(output)) {
-				rateLimitDetected = true
-				retryBackoff.MaxInterval = 60 * time.Second
-				retryBackoff.MaxElapsedTime = 10 * time.Minute
-				log.Info("⏳ GitHub API rate limit detected for %s, extending retry window to 10 minutes...", operationName)
-			} else {
-				log.Info("⏳ GitHub API recoverable error detected for %s, retrying...", operationName)
-			}
-			cmd = rebuildCommand(cmd)
-			return err // This will trigger a retry
-		}
-
-		return nil // Success or non-recoverable error, stop retrying
-	}
-
-	retryErr := backoff.Retry(retryOperation, retryBackoff)
-	if retryErr != nil {
-		// If we still have the original error, use it
-		if err != nil {
-			return output, err
-		}
-		return output, retryErr
-	}
-
-	return output, err
-}
-
 func (g *GitClient) CheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to checkout branch: %s", branchName)
 
@@ -706,42 +661,6 @@ func (g *GitClient) GetRepositoryIdentifier() (string, error) {
 	log.Info("✅ Repository identifier: %s", repoIdentifier)
 	log.Info("📋 Completed successfully - got repository identifier")
 	return repoIdentifier, nil
-}
-
-func (g *GitClient) GetPRState(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR state for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR state: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state: %s", state)
-	log.Info("📋 Completed successfully - got PR state")
-	return strings.ToLower(state), nil
-}
-
-func (g *GitClient) GetPRStateByID(prID string) (string, error) {
-	log.Info("📋 Starting to get PR state by ID: %s", prID)
-
-	cmd := newRepoCommand("gh", "pr", "view", prID, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state by ID")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for PR ID %s: %v\nOutput: %s", prID, err, string(output))
-		return "", fmt.Errorf("failed to get PR state by ID: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state by ID: %s", state)
-	log.Info("📋 Completed successfully - got PR state by ID")
-	return strings.ToLower(state), nil
 }
 
 func (g *GitClient) GetLocalBranches() ([]string, error) {
@@ -1675,8 +1594,8 @@ func (g *GitClient) GetRemoteURLInWorktree(worktreePath string) (string, error) 
 	return remoteURL, nil
 }
 
-// executeWithRetryInDir is like executeWithRetry but with explicit working directory.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
+// executeWithRetryInDir runs a GitHub CLI command in workDir with exponential backoff for recoverable
+// errors. Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
 func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName string) ([]byte, error) {
 	var output []byte
 	var err error

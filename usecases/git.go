@@ -369,41 +369,6 @@ func (g *GitUseCase) generateRandomBranchName() (string, error) {
 	return finalBranchName, nil
 }
 
-func (g *GitUseCase) CheckPRStatus(branchName string) (string, error) {
-	log.Info("📋 Starting to check PR status for branch: %s", branchName)
-
-	// Check if we're in repo mode
-	repoContext := g.appState.GetRepositoryContext()
-	if !repoContext.IsRepoMode {
-		log.Info("📦 No-repo mode: Skipping PR status check")
-		return "no_pr", nil
-	}
-
-	// Handle empty branch name (can happen for jobs created in no-repo mode)
-	if branchName == "" {
-		log.Info("ℹ️ Empty branch name - skipping PR status check")
-		return "no_pr", nil
-	}
-
-	// Get PR status directly - if no PR exists, GetPRState returns an error
-	// which we interpret as "no_pr". This saves a separate HasExistingPR API call.
-	prStatus, err := g.gitClient.GetPRState(branchName)
-	if err != nil {
-		errStr := strings.ToLower(err.Error())
-		// "no pull requests found" is returned by gh pr view when no PR exists for the branch.
-		// This is not an error - it just means there's no PR, so we return "no_pr".
-		if strings.Contains(errStr, "no pull requests found") || strings.Contains(errStr, "no open pull requests found") {
-			log.Info("📋 No PR found for branch %s", branchName)
-			return "no_pr", nil
-		}
-		log.Error("❌ Failed to get PR state for branch %s: %v", branchName, err)
-		return "", fmt.Errorf("failed to get PR state: %w", err)
-	}
-
-	log.Info("📋 Completed successfully - PR status for branch %s: %s", branchName, prStatus)
-	return prStatus, nil
-}
-
 func (g *GitUseCase) CleanupStaleBranches() error {
 	log.Info("📋 Starting to cleanup stale nairid/eksecd branches")
 
