@@ -226,3 +226,24 @@ func TestCleanupOrphanedJobFolders_KeepsARulesFileNairidDidNotWrite(t *testing.T
 		})
 	}
 }
+
+// On a hosted agent the rules files are written as the agent user, who owns the job folder, never as nairid's.
+func TestMakeJobFolder_WritesTheRulesFilesAsTheAgentUser(t *testing.T) {
+	g := hostedJobFolders(t, fiveRepos[:2])
+
+	folder, _, done, err := g.folders.MakeJobFolder("job_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+
+	for _, name := range JobFolderFiles {
+		path := filepath.Join(folder, name)
+		if !strings.Contains(g.fake.SudoCalls(), "-u agentrunner sh -c ") || !strings.Contains(g.fake.SudoCalls(), " sh "+path+" 644\n") {
+			t.Errorf("%s was not written as the agent user; sudo ran:\n%s", path, g.fake.SudoCalls())
+		}
+		if content := readFile(t, path); !strings.HasPrefix(content, "# Rules for this job folder") {
+			t.Errorf("%s holds %q", path, content)
+		}
+	}
+}

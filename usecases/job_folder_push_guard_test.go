@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"nairid/clients"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/utils"
 )
@@ -23,6 +24,7 @@ type guardedJobFolders struct {
 	useCase    *GitUseCase
 	folders    *AgentJobFolders
 	clonePaths []string
+	fake       *testsupport.FakeAgentUser // the agent user of a hosted agent
 	commit     func(t *testing.T, dir string)
 	remoteMain func(t *testing.T, clone string) string
 }
@@ -70,6 +72,7 @@ func hostedJobFolders(t *testing.T, repos []string) *guardedJobFolders {
 		t.Fatalf("the clones were not made:\n%s", f.logs.String())
 	}
 	g := &guardedJobFolders{
+		fake: f.fake,
 		commit: func(t *testing.T, dir string) {
 			f.fake.Git(t, dir, "commit", "-q", "--allow-empty", "-m", "agent work")
 		},
