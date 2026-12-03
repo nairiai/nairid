@@ -263,7 +263,7 @@ func TestPushGuard_DoesNotApplyToNairidsOwnPush(t *testing.T) {
 
 	mainBefore := r.remoteBranch("main")
 	r.git(r.repo, "commit", "-q", "--allow-empty", "-m", "on main")
-	if err := r.client.PushBranch("main", "nairid/job"); !errors.Is(err, clients.ErrNotPushable) {
+	if err := r.client.PushBranchFromWorktree(r.repo, "main", "nairid/job", nil); !errors.Is(err, clients.ErrNotPushable) {
 		t.Fatalf("nairid's own push of the default branch: got %v, want nairid's own refusal", err)
 	}
 	if r.remoteBranch("main") != mainBefore {
