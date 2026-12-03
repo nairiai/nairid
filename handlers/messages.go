@@ -563,7 +563,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			attachmentIDs = uploadedIDs
 			log.Info("Uploaded %d outbound attachment(s) for job %s: %v", len(attachmentIDs), payload.JobID, attachmentIDs)
 		}
-
+	}
+	// Also when only skipped entries were found, so they are not found and logged again next turn.
+	if scanErr == nil {
 		if clearErr := utils.ClearOutboundAttachments(payload.JobID); clearErr != nil {
 			log.Warn("Failed to clear outbound attachments for job %s: %v", payload.JobID, clearErr)
 		}
@@ -957,7 +959,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			outboundAttachmentIDs = uploadedIDs
 			log.Info("Uploaded %d outbound attachment(s) for job %s: %v", len(outboundAttachmentIDs), payload.JobID, outboundAttachmentIDs)
 		}
-
+	}
+	// Also when only skipped entries were found, so they are not found and logged again next turn.
+	if scanErr == nil {
 		if clearErr := utils.ClearOutboundAttachments(payload.JobID); clearErr != nil {
 			log.Warn("Failed to clear outbound attachments for job %s: %v", payload.JobID, clearErr)
 		}

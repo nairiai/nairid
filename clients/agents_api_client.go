@@ -10,8 +10,6 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -264,23 +262,17 @@ type UploadAttachmentResponse struct {
 	AttachmentID string `json:"attachment_id"`
 }
 
-// UploadAttachment uploads a file to the backend and returns the attachment ID
-func (c *AgentsApiClient) UploadAttachment(filePath string) (*UploadAttachmentResponse, error) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open file %s: %w", filePath, err)
-	}
-	defer func() { _ = file.Close() }()
-
+// UploadAttachment uploads a file's content under its file name to the backend and returns the attachment ID
+func (c *AgentsApiClient) UploadAttachment(fileName string, content io.Reader) (*UploadAttachmentResponse, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 
-	part, err := writer.CreateFormFile("file", filepath.Base(filePath))
+	part, err := writer.CreateFormFile("file", fileName)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create form file: %w", err)
 	}
 
-	if _, err := io.Copy(part, file); err != nil {
+	if _, err := io.Copy(part, content); err != nil {
 		return nil, fmt.Errorf("failed to copy file content: %w", err)
 	}
 
