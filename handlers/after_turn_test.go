@@ -511,8 +511,8 @@ func TestWorkOfAnotherJobThatCannotBeSavedComesBackAtItsNextTurn(t *testing.T) {
 	if !r.remoteHas(r.job("j1").BranchName, "a.txt") {
 		t.Errorf("job 1's work is not on GitHub after its next turn")
 	}
-	if notices := r.noticesOf("cmsg_1"); len(notices) < 2 || !strings.HasPrefix(notices[1], "Nairi could not save") {
-		t.Errorf("job 1's thread got %q, want the could-not-save notice again when job 2 started", notices)
+	if notices := r.noticesOf("cmsg_1"); len(notices) != 1 || !strings.HasPrefix(notices[0], "Nairi could not save") {
+		t.Errorf("job 1's thread got %q, want the could-not-save notice once, from its own turn", notices)
 	}
 }
 
