@@ -412,9 +412,6 @@ func TestPushBranch_RefusesWhatItMayNotPush(t *testing.T) {
 	r.git(r.repo, "add", "-A")
 	r.git(r.repo, "commit", "-q", "-m", "w")
 	for _, name := range []string{"main", "Main", "MAIN", "+main", "-x", "main:main"} {
-		if err := client.PushBranch(name, name); !errors.Is(err, clients.ErrNotPushable) {
-			t.Errorf("PushBranch(%q) = %v, want ErrNotPushable", name, err)
-		}
 		if err := client.PushBranchFromWorktree(r.repo, name, name, nil); !errors.Is(err, clients.ErrNotPushable) {
 			t.Errorf("PushBranchFromWorktree(%q) = %v, want ErrNotPushable", name, err)
 		}
@@ -429,10 +426,10 @@ func TestPushBranch_RefusesWhatItMayNotPush(t *testing.T) {
 	r.git(r.repo, "branch", "feature")
 	job := "nairid/brave-otter-20261202-101010"
 	r.git(r.repo, "branch", job)
-	if err := client.PushBranch("feature", job); !errors.Is(err, clients.ErrNotPushable) {
+	if err := client.PushBranchFromWorktree(r.repo, "feature", job, nil); !errors.Is(err, clients.ErrNotPushable) {
 		t.Errorf("PushBranch(feature) with the default unknown = %v, want ErrNotPushable", err)
 	}
-	if err := client.PushBranch(job, job); err != nil {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err != nil {
 		t.Errorf("PushBranch of the job's own branch with the default unknown = %v", err)
 	}
 	if r.remoteRef("feature") != "" || r.remoteRef(job) != r.git(r.repo, "rev-parse", job) {
@@ -452,7 +449,7 @@ func TestPushBranch_PushesExactlyTheNamedBranch(t *testing.T) {
 	r.git(r.repo, "commit", "-q", "-m", "w")
 	r.git(r.repo, "tag", job, r.base)
 
-	if err := client.PushBranch(job, job); err != nil {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err != nil {
 		t.Fatalf("PushBranch: %v", err)
 	}
 	if r.remoteRef(job) != r.git(r.repo, "rev-parse", "refs/heads/"+job) {
@@ -468,7 +465,7 @@ func TestPushBranch_PushesExactlyTheNamedBranch(t *testing.T) {
 	r.git(r.repo, "add", "-A")
 	r.git(r.repo, "commit", "-q", "-m", "diverged")
 	pushed := r.remoteRef(job)
-	if err := client.PushBranch(job, job); err == nil || r.remoteRef(job) != pushed {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err == nil || r.remoteRef(job) != pushed {
 		t.Errorf("a push that needs force: err %v, remote %s %.7s -> %.7s", err, job, pushed, r.remoteRef(job))
 	}
 }
@@ -693,7 +690,7 @@ func TestPushBranch_NamesThatPointAtTheDefault(t *testing.T) {
 	r.git(r.repo, "symbolic-ref", "refs/heads/job-alias", "refs/heads/main")
 
 	for _, name := range []string{"refs/heads/main", "heads/main", "job-alias"} {
-		if err := client.PushBranch(name, name); err != nil {
+		if err := client.PushBranchFromWorktree(r.repo, name, name, nil); err != nil {
 			t.Errorf("PushBranch(%q): %v", name, err)
 		}
 		if got := r.remoteRef(name); got != head {

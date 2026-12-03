@@ -10,18 +10,7 @@ import (
 
 	"nairid/clients"
 	"nairid/models"
-	"nairid/services"
 )
-
-type fixedTextAgent struct{ services.CLIAgent }
-
-func (fixedTextAgent) ContinueConversation(_, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
-
-func (fixedTextAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
 
 // pushRuleRepo is a clone of a local bare remote whose default branch is defaultBranch, set up the
 // way nairid works on one, with a stand-in for gh.
@@ -59,7 +48,7 @@ func newPushRuleRepo(t *testing.T, defaultBranch string) *pushRuleRepo {
 	client.SetRepoPathProvider(func() string { return r.repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
-	r.uc = NewGitUseCase(client, fixedTextAgent{}, appState)
+	r.uc = NewGitUseCase(client, appState)
 	r.base = r.remoteRef(defaultBranch)
 	return r
 }
@@ -503,7 +492,7 @@ func TestCheckPushTarget(t *testing.T) {
 }
 
 func TestJobBranchNamesFollowTheRuleThePushCheckUses(t *testing.T) {
-	uc := NewGitUseCase(nil, nil, nil)
+	uc := NewGitUseCase(nil, nil)
 	for range 200 {
 		name, err := uc.generateRandomBranchName()
 		if err != nil || !clients.IsJobBranchName(name) {

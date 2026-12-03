@@ -88,7 +88,7 @@ func startHandlerLikeAFreshProcess(t *testing.T, agent services.CLIAgent, stateP
 		}
 	}()
 	t.Cleanup(sender.Close)
-	return NewMessageHandler(agent, usecases.NewGitUseCase(nil, agent, appState), appState, envManager, sender, apiClient)
+	return NewMessageHandler(agent, usecases.NewGitUseCase(nil, appState), appState, envManager, sender, apiClient)
 }
 
 func TestReasoningEffortReachesEveryTurnOfAConversation(t *testing.T) {
