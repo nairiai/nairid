@@ -30,11 +30,6 @@ type GitUseCase struct {
 	namespace     string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
 }
 
-type CLIAgentResult struct {
-	Output string
-	Err    error
-}
-
 type AutoCommitResult struct {
 	JustCreatedPR   bool
 	PullRequestLink string
@@ -551,39 +546,18 @@ func (g *GitUseCase) handlePRCreationOrUpdate(
 
 	log.Info("🆕 No existing PR found - creating new PR")
 
-	// Generate PR title and body using Claude in parallel
-	titleChan := make(chan CLIAgentResult)
-	bodyChan := make(chan CLIAgentResult)
-
-	// Start PR title generation
-	go func() {
-		output, err := g.generatePRTitleWithClaude(sessionID, branchName)
-		titleChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	// Start PR body generation
-	go func() {
-		output, err := g.generatePRBodyWithClaude(sessionID, branchName, threadLink)
-		bodyChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	// Wait for both to complete and collect results
-	titleRes := <-titleChan
-	bodyRes := <-bodyChan
-
-	// Check for errors
-	if titleRes.Err != nil {
-		log.Error("❌ Failed to generate PR title with Claude: %v", titleRes.Err)
-		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleRes.Err)
+	// One call after the other: Codex refuses a second resume of a session that is still being resumed.
+	prTitle, titleErr := g.generatePRTitleWithClaude(sessionID, branchName)
+	if titleErr != nil {
+		log.Error("❌ Failed to generate PR title with Claude: %v", titleErr)
+		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleErr)
 	}
 
-	if bodyRes.Err != nil {
-		log.Error("❌ Failed to generate PR body with Claude: %v", bodyRes.Err)
-		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyRes.Err)
+	prBody, bodyErr := g.generatePRBodyWithClaude(sessionID, branchName, threadLink)
+	if bodyErr != nil {
+		log.Error("❌ Failed to generate PR body with Claude: %v", bodyErr)
+		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyErr)
 	}
-
-	prTitle := titleRes.Output
-	prBody := bodyRes.Output
 
 	log.Info("📋 Generated PR title: %s", prTitle)
 
@@ -1016,44 +990,22 @@ func (g *GitUseCase) updatePRTitleAndDescriptionIfNeeded(sessionID, branchName, 
 		return fmt.Errorf("failed to get current PR description: %w", err)
 	}
 
-	// Generate updated PR title and description using Claude in parallel
-	titleUpdateChan := make(chan CLIAgentResult)
-	descriptionUpdateChan := make(chan CLIAgentResult)
-
-	// Start updated PR title generation
-	go func() {
-		output, err := g.generateUpdatedPRTitleWithClaude(sessionID, branchName, currentTitle)
-		titleUpdateChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	// Start updated PR description generation
-	go func() {
-		output, err := g.generateUpdatedPRDescriptionWithClaude(
-			sessionID,
-			branchName,
-			currentDescription,
-			threadLink,
-		)
-		descriptionUpdateChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	// Wait for both to complete and collect results
-	titleUpdateRes := <-titleUpdateChan
-	descriptionUpdateRes := <-descriptionUpdateChan
-
-	// Check for errors
-	if titleUpdateRes.Err != nil {
-		log.Error("❌ Failed to generate updated PR title with Claude: %v", titleUpdateRes.Err)
-		return fmt.Errorf("failed to generate updated PR title with Claude: %w", titleUpdateRes.Err)
+	updatedTitle, titleUpdateErr := g.generateUpdatedPRTitleWithClaude(sessionID, branchName, currentTitle)
+	if titleUpdateErr != nil {
+		log.Error("❌ Failed to generate updated PR title with Claude: %v", titleUpdateErr)
+		return fmt.Errorf("failed to generate updated PR title with Claude: %w", titleUpdateErr)
 	}
 
-	if descriptionUpdateRes.Err != nil {
-		log.Error("❌ Failed to generate updated PR description with Claude: %v", descriptionUpdateRes.Err)
-		return fmt.Errorf("failed to generate updated PR description with Claude: %w", descriptionUpdateRes.Err)
+	updatedDescription, descriptionUpdateErr := g.generateUpdatedPRDescriptionWithClaude(
+		sessionID,
+		branchName,
+		currentDescription,
+		threadLink,
+	)
+	if descriptionUpdateErr != nil {
+		log.Error("❌ Failed to generate updated PR description with Claude: %v", descriptionUpdateErr)
+		return fmt.Errorf("failed to generate updated PR description with Claude: %w", descriptionUpdateErr)
 	}
-
-	updatedTitle := titleUpdateRes.Output
-	updatedDescription := descriptionUpdateRes.Output
 
 	// Update title if it has changed
 	if strings.TrimSpace(updatedTitle) != strings.TrimSpace(currentTitle) {
@@ -1825,35 +1777,17 @@ func (g *GitUseCase) handlePRCreationOrUpdateInWorktree(
 
 	log.Info("🆕 No existing PR found - creating new PR from worktree")
 
-	// Generate PR title and body using Claude in parallel
-	titleChan := make(chan CLIAgentResult)
-	bodyChan := make(chan CLIAgentResult)
-
-	go func() {
-		output, err := g.generatePRTitleWithClaudeInWorktree(sessionID, branchName, worktreePath)
-		titleChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	go func() {
-		output, err := g.generatePRBodyWithClaudeInWorktree(sessionID, branchName, threadLink, worktreePath)
-		bodyChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	titleRes := <-titleChan
-	bodyRes := <-bodyChan
-
-	if titleRes.Err != nil {
-		log.Error("❌ Failed to generate PR title with Claude: %v", titleRes.Err)
-		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleRes.Err)
+	prTitle, titleErr := g.generatePRTitleWithClaudeInWorktree(sessionID, branchName, worktreePath)
+	if titleErr != nil {
+		log.Error("❌ Failed to generate PR title with Claude: %v", titleErr)
+		return nil, fmt.Errorf("failed to generate PR title with Claude: %w", titleErr)
 	}
 
-	if bodyRes.Err != nil {
-		log.Error("❌ Failed to generate PR body with Claude: %v", bodyRes.Err)
-		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyRes.Err)
+	prBody, bodyErr := g.generatePRBodyWithClaudeInWorktree(sessionID, branchName, threadLink, worktreePath)
+	if bodyErr != nil {
+		log.Error("❌ Failed to generate PR body with Claude: %v", bodyErr)
+		return nil, fmt.Errorf("failed to generate PR body with Claude: %w", bodyErr)
 	}
-
-	prTitle := titleRes.Output
-	prBody := bodyRes.Output
 
 	log.Info("📋 Generated PR title: %s", prTitle)
 
@@ -1946,37 +1880,19 @@ func (g *GitUseCase) updatePRTitleAndDescriptionInWorktreeIfNeeded(
 		return fmt.Errorf("failed to get current PR description: %w", err)
 	}
 
-	// Generate updated PR title and description using Claude in parallel
-	titleUpdateChan := make(chan CLIAgentResult)
-	descriptionUpdateChan := make(chan CLIAgentResult)
-
-	go func() {
-		output, err := g.generateUpdatedPRTitleWithClaudeInWorktree(sessionID, branchName, currentTitle, worktreePath)
-		titleUpdateChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	go func() {
-		output, err := g.generateUpdatedPRDescriptionWithClaudeInWorktree(
-			sessionID, branchName, currentDescription, threadLink, worktreePath,
-		)
-		descriptionUpdateChan <- CLIAgentResult{Output: output, Err: err}
-	}()
-
-	titleUpdateRes := <-titleUpdateChan
-	descriptionUpdateRes := <-descriptionUpdateChan
-
-	if titleUpdateRes.Err != nil {
-		log.Error("❌ Failed to generate updated PR title: %v", titleUpdateRes.Err)
-		return fmt.Errorf("failed to generate updated PR title: %w", titleUpdateRes.Err)
+	updatedTitle, titleUpdateErr := g.generateUpdatedPRTitleWithClaudeInWorktree(sessionID, branchName, currentTitle, worktreePath)
+	if titleUpdateErr != nil {
+		log.Error("❌ Failed to generate updated PR title: %v", titleUpdateErr)
+		return fmt.Errorf("failed to generate updated PR title: %w", titleUpdateErr)
 	}
 
-	if descriptionUpdateRes.Err != nil {
-		log.Error("❌ Failed to generate updated PR description: %v", descriptionUpdateRes.Err)
-		return fmt.Errorf("failed to generate updated PR description: %w", descriptionUpdateRes.Err)
+	updatedDescription, descriptionUpdateErr := g.generateUpdatedPRDescriptionWithClaudeInWorktree(
+		sessionID, branchName, currentDescription, threadLink, worktreePath,
+	)
+	if descriptionUpdateErr != nil {
+		log.Error("❌ Failed to generate updated PR description: %v", descriptionUpdateErr)
+		return fmt.Errorf("failed to generate updated PR description: %w", descriptionUpdateErr)
 	}
-
-	updatedTitle := titleUpdateRes.Output
-	updatedDescription := descriptionUpdateRes.Output
 
 	// Update title if changed
 	if strings.TrimSpace(updatedTitle) != strings.TrimSpace(currentTitle) {
