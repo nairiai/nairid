@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -222,6 +223,46 @@ func TestCleanupOrphanedJobFolders_KeepsARulesFileNairidDidNotWrite(t *testing.T
 
 			if !pathExists(kept) {
 				t.Errorf("the clean-up removed %s", kept)
+			}
+		})
+	}
+}
+
+// The reviewer's s25: a folder made by an earlier version of nairid holds the rules text that version wrote. After
+// an update the clean-up still removes it once all its work is on GitHub, and a text nairid never wrote keeps it.
+func TestCleanupOrphanedJobFolders_RemovesAFolderWithAnEarlierRulesText(t *testing.T) {
+	earlierText := func(repos []models.JobRepo) map[string]string {
+		texts := rulesFiles(repos)
+		texts[claudeRulesFile] = strings.Replace(texts[claudeRulesFile], "Follow both:", "Follow both of them:", 1)
+		return texts
+	}
+	original := rulesFileTexts
+	rulesFileTexts = append(slices.Clone(original), earlierText)
+	t.Cleanup(func() { rulesFileTexts = original })
+
+	for _, tc := range []struct {
+		why      string
+		text     string
+		wantKept bool
+	}{
+		{"the text an earlier version wrote", "Follow both of them:", false},
+		{"a text no version wrote", "Follow both of these:", true},
+	} {
+		t.Run(tc.why, func(t *testing.T) {
+			f := newJobFoldersFixture(t)
+			folders := f.jobFolders(t)
+			folder, repos, done := f.makeJobFolder(t, folders, "job_1")
+			f.pushJobBranches(t, repos)
+			done()
+			path := filepath.Join(folder, claudeRulesFile)
+			writeFileIn(t, path, strings.Replace(readFile(t, path), "Follow both:", tc.text, 1))
+
+			if err := folders.CleanupOrphanedJobFolders(); err != nil {
+				t.Fatalf("CleanupOrphanedJobFolders: %v", err)
+			}
+
+			if kept := pathExists(folder); kept != tc.wantKept {
+				t.Errorf("the job folder kept: %v, want %v", kept, tc.wantKept)
 			}
 		})
 	}
