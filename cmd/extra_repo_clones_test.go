@@ -7,13 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"nairid/clients"
 	"nairid/internal/testsupport"
 	"nairid/usecases"
 )
 
-// startExtraRepoClonesFor runs startExtraRepoClones for a hosted agent's home clone with repos, and gives the
-// hooks it set for new jobs.
-func startExtraRepoClonesFor(t *testing.T, repos ...string) []func() {
+// startExtraRepoClonesFor runs startExtraRepoClones for an agent with apiKey, its home clone where the hosted
+// image puts it, and repos. It gives the hooks set for new jobs.
+func startExtraRepoClonesFor(t *testing.T, apiKey string, repos ...string) []func() {
 	t.Helper()
 	var agentRepos []usecases.RepoName
 	for _, repo := range repos {
@@ -24,7 +25,8 @@ func startExtraRepoClonesFor(t *testing.T, repos ...string) []func() {
 		agentRepos = append(agentRepos, name)
 	}
 	var hooks []func()
-	startExtraRepoClones(func(hook func()) { hooks = append(hooks, hook) }, startRepoPath, agentRepos)
+	client := clients.NewAgentsApiClient(apiKey, "http://127.0.0.1:1", "agent")
+	startExtraRepoClones(client, func(hook func()) { hooks = append(hooks, hook) }, startRepoPath, agentRepos)
 	return hooks
 }
 
@@ -34,7 +36,7 @@ func TestStartExtraRepoClones_AnAgentWithOneRepoGetsNothing(t *testing.T) {
 	logs := testsupport.CaptureLog(t)
 
 	for _, repos := range [][]string{nil, {apiRepo}} {
-		if hooks := startExtraRepoClonesFor(t, repos...); len(hooks) != 0 {
+		if hooks := startExtraRepoClonesFor(t, hostedAPIKey, repos...); len(hooks) != 0 {
 			t.Errorf("an agent with the repos %v got a hook for new jobs", repos)
 		}
 	}
@@ -55,7 +57,7 @@ func TestStartExtraRepoClones_AnAgentWithTwoReposStartsAPassAndSetsItForNewJobs(
 	fake := testsupport.InstallFakeAgentUser(t)
 	logs := testsupport.CaptureLog(t)
 
-	hooks := startExtraRepoClonesFor(t, apiRepo, webRepo)
+	hooks := startExtraRepoClonesFor(t, hostedAPIKey, apiRepo, webRepo)
 
 	if len(hooks) != 1 {
 		t.Fatalf("set %d hooks for new jobs, want one", len(hooks))
@@ -69,5 +71,26 @@ func TestStartExtraRepoClones_AnAgentWithTwoReposStartsAPassAndSetsItForNewJobs(
 	}
 	if calls := fake.GitArgs(); len(calls) != 0 {
 		t.Errorf("git ran %v with no hosted home folder", calls)
+	}
+}
+
+// nairid on a customer's own machine never clones, whatever repos it is given.
+func TestStartExtraRepoClones_ACustomersOwnMachineNeverClones(t *testing.T) {
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	fake := testsupport.InstallFakeAgentUser(t)
+	logs := testsupport.CaptureLog(t)
+
+	for _, apiKey := range []string{"nairid_test", "eksecd_test", "ccagent_test", "SYS_test", ""} {
+		if hooks := startExtraRepoClonesFor(t, apiKey, apiRepo, webRepo, "github.com/acme/cli"); len(hooks) != 0 {
+			t.Errorf("an agent with the key %q got a hook for new jobs", apiKey)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+
+	if calls := fake.GitArgs(); len(calls) != 0 || fake.SudoCalls() != "" {
+		t.Errorf("a customer's own machine ran git %v", calls)
+	}
+	if logs.String() != "" {
+		t.Errorf("a customer's own machine logged:\n%s", logs.String())
 	}
 }
