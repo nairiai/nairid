@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -658,7 +659,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		} else if jobData.WorktreePath != "" {
 			// Worktree mode: prepare the existing worktree for continuing the job
 			log.Info("🌳 Using worktree mode for job: %s", jobData.WorktreePath)
-			if err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName); remoteBranchDeleted(err) {
+			err := mh.gitUseCase.PrepareWorktreeForJob(jobData.WorktreePath, jobData.BranchName)
+			if errors.Is(err, clients.ErrPullConflict) {
+				keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+				err = nil
+			}
+			if remoteBranchDeleted(err) {
 				log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
 				branchDeleted = true
 			} else if err != nil {
@@ -680,7 +686,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// Pull latest changes before continuing conversation (only in non-worktree mode)
 	// In worktree mode, PrepareWorktreeForJob already pulls latest changes
 	if jobData.WorktreePath == "" {
-		if err := mh.gitUseCase.PullLatestChanges(); remoteBranchDeleted(err) {
+		err := mh.gitUseCase.PullLatestChanges()
+		if errors.Is(err, clients.ErrPullConflict) {
+			keepFolder = !mh.moveWorkOffConflictingBranch(jobData)
+			err = nil
+		}
+		if remoteBranchDeleted(err) {
 			log.Warn("⚠️ The branch of job %s was deleted on GitHub", payload.JobID)
 			branchDeleted = true
 		} else if err != nil {

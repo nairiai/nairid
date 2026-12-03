@@ -71,6 +71,10 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		}
 		saved.Branch = branch
 	}
+	if saved.Branch != work.Branch {
+		// The work moved to a branch nairid made here, which is the job's branch from now on.
+		jobBranch = saved.Branch
+	}
 	if work.Dirty {
 		if err := g.gitClient.AddAllInWorktree(dir); err != nil {
 			return saved, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
@@ -105,6 +109,22 @@ func (g *GitUseCase) branchToLookUp(dir, folderBranch, jobBranch string) string 
 		return jobBranch
 	}
 	return folderBranch
+}
+
+// MoveWorkOffConflictingBranch runs after the pull of the job's branch in dir ("" for the repository
+// itself) stopped on clients.ErrPullConflict and was undone. The job keeps its commits: they move to a
+// new job branch in the same folder, which the end-of-turn save pushes. The branch it left stays as
+// GitHub and the folder had it.
+func (g *GitUseCase) MoveWorkOffConflictingBranch(dir string) (string, error) {
+	branch, err := g.generateRandomBranchName()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate branch name: %w", err)
+	}
+	if err := g.gitClient.CreateAndCheckoutBranchInWorktree(g.folder(dir), branch); err != nil {
+		return "", fmt.Errorf("failed to move the work to a new branch: %w", err)
+	}
+	log.Warn("🌿 The job's commits conflict with new commits on GitHub; they go to the new branch %s", branch)
+	return branch, nil
 }
 
 func (g *GitUseCase) newJobBranchIn(dir string) (string, error) {

@@ -10,19 +10,7 @@ import (
 
 	"nairid/clients"
 	"nairid/models"
-	"nairid/services"
 )
-
-// textWritingAgent is a recordingAgent that also writes commit messages and PR text.
-type textWritingAgent struct{ *recordingAgent }
-
-func (textWritingAgent) ContinueConversation(_, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
-
-func (textWritingAgent) ContinueConversationInDir(_, _, _ string) (*services.CLIAgentResult, error) {
-	return &services.CLIAgentResult{Output: "Change"}, nil
-}
 
 // cloneOnBareRemote returns a bare remote whose default branch is main, and a clone of it.
 func cloneOnBareRemote(t *testing.T) (git func(dir string, args ...string) string, remote, repo string) {
@@ -61,10 +49,10 @@ func TestATurnLeftOnTheDefaultBranchMovesItsWorkToANewBranchOfTheJob(t *testing.
 
 	gitClient := clients.NewGitClient()
 	gitClient.SetRepoPathProvider(func() string { return repo })
-	agent := textWritingAgent{&recordingAgent{session: "session-1", onRun: func(_ context.Context, workDir string) error {
+	agent := &recordingAgent{session: "session-1", onRun: func(_ context.Context, workDir string) error {
 		git(workDir, "checkout", "-q", "--ignore-other-worktrees", "main")
 		return os.WriteFile(filepath.Join(workDir, "work.txt"), []byte("w\n"), 0o600)
-	}}}
+	}}
 	handler, box := handlerWithOutbox(t, agent, gitClient)
 	handler.appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: repo})
 	payload := firstMessagePayload()

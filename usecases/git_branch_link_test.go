@@ -33,7 +33,7 @@ func newJobFolderRepo(t *testing.T) *jobFolderRepo {
 	r.gitClient.SetRepoPathProvider(func() string { return r.repo })
 	appState := models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
 	appState.SetRepositoryContext(&models.RepositoryContext{IsRepoMode: true, RepoPath: r.repo})
-	r.useCase = NewGitUseCase(r.gitClient, nil, appState)
+	r.useCase = NewGitUseCase(r.gitClient, appState)
 	return r
 }
 

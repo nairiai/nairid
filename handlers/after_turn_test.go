@@ -616,3 +616,52 @@ func TestTheSaveIsTriedOnceMoreBeforeAJobEnds(t *testing.T) {
 		t.Errorf("the work was not saved before the job ended")
 	}
 }
+
+// After a push, the job stores the pushed branch before the PR lookup, the slow GitHub call that
+// follows. So a stop during the lookup leaves the pushed branch stored, and the next turn finds it.
+func TestThePushedBranchIsStoredBeforeThePRLookup(t *testing.T) {
+	for _, setup := range safetyNetSetups {
+		t.Run(setup.name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
+			agent.turns = []func(string){func(dir string) {
+				r.git(dir, "checkout", "-q", "--ignore-other-worktrees", "main")
+				commitIn(t, r.git, "c.txt")(dir)
+			}}
+			started, goOn := filepath.Join(r.ghDir, "lookup-started"), filepath.Join(r.ghDir, "go-on")
+			script := "#!/bin/sh\ncase \"$1 $2\" in \"pr list\")\n" +
+				"  touch '" + started + "'\n" +
+				"  i=0; while [ ! -f '" + goOn + "' ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done\n" +
+				"  cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;;\nesac\n"
+			if err := os.WriteFile(filepath.Join(r.ghDir, "gh"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			turnDone := make(chan error, 1)
+			go func() {
+				turnDone <- r.handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1"))
+			}()
+
+			deadline := time.Now().Add(10 * time.Second)
+			for _, err := os.Stat(started); err != nil; _, err = os.Stat(started) {
+				if time.Now().After(deadline) {
+					t.Fatal("the PR lookup never started")
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			storedDuringLookup := r.job("j1").BranchName
+			if err := os.WriteFile(goOn, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-turnDone; err != nil {
+				t.Fatalf("start: %v", err)
+			}
+
+			if storedDuringLookup == "main" || !r.remoteHas(storedDuringLookup, "c.txt") {
+				t.Errorf("during the PR lookup the job stored %q, want the branch the work was pushed to", storedDuringLookup)
+			}
+			if stored := r.job("j1").BranchName; stored != storedDuringLookup {
+				t.Errorf("after the turn the job stores %q, during the lookup %q", stored, storedDuringLookup)
+			}
+		})
+	}
+}

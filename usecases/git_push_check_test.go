@@ -54,13 +54,13 @@ func TestNeverPushDefault_OnlyStdoutIsReadAsGitsAnswer(t *testing.T) {
 			t.Setenv("GIT_CONFIG_GLOBAL", config)
 
 			res, err := r.endTurn(dir)
-			if err != nil || res.BranchName != jobBranch || r.remoteRef(jobBranch) != "" {
+			if err != nil || res.Branch != jobBranch || r.remoteRef(jobBranch) != "" {
 				t.Fatalf("turn without changes: result %+v, err %v; want %s kept and nothing pushed", res, err, jobBranch)
 			}
 			r.write(dir, "work.txt", "w\n")
 			res, err = r.endTurn(dir)
 			head, _ := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
-			if err != nil || res.BranchName != jobBranch || r.remoteRef(jobBranch) != strings.TrimSpace(string(head)) {
+			if err != nil || res.Branch != jobBranch || r.remoteRef(jobBranch) != strings.TrimSpace(string(head)) {
 				t.Fatalf("turn with changes: result %+v, err %v; want the work pushed to %s", res, err, jobBranch)
 			}
 		})
@@ -93,7 +93,7 @@ func TestNeverPushDefault_WarningTextIsNotTheRemotesAnswer(t *testing.T) {
 				t.Fatalf("end of turn: %v", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 		})
 	}
 }
@@ -366,7 +366,7 @@ func TestNeverPushDefault_DefaultInAnotherLetterCase(t *testing.T) {
 	if refs := r.git(r.remote, "for-each-ref", "--format=%(refname)", "refs/heads/Main"); refs != "" {
 		t.Errorf("the remote got %s", refs)
 	}
-	r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 // nairid's push sends only the branch: no tag that push.followTags would add, and no push option
@@ -412,9 +412,6 @@ func TestPushBranch_RefusesWhatItMayNotPush(t *testing.T) {
 	r.git(r.repo, "add", "-A")
 	r.git(r.repo, "commit", "-q", "-m", "w")
 	for _, name := range []string{"main", "Main", "MAIN", "+main", "-x", "main:main"} {
-		if err := client.PushBranch(name, name); !errors.Is(err, clients.ErrNotPushable) {
-			t.Errorf("PushBranch(%q) = %v, want ErrNotPushable", name, err)
-		}
 		if err := client.PushBranchFromWorktree(r.repo, name, name, nil); !errors.Is(err, clients.ErrNotPushable) {
 			t.Errorf("PushBranchFromWorktree(%q) = %v, want ErrNotPushable", name, err)
 		}
@@ -429,10 +426,10 @@ func TestPushBranch_RefusesWhatItMayNotPush(t *testing.T) {
 	r.git(r.repo, "branch", "feature")
 	job := "nairid/brave-otter-20261202-101010"
 	r.git(r.repo, "branch", job)
-	if err := client.PushBranch("feature", job); !errors.Is(err, clients.ErrNotPushable) {
+	if err := client.PushBranchFromWorktree(r.repo, "feature", job, nil); !errors.Is(err, clients.ErrNotPushable) {
 		t.Errorf("PushBranch(feature) with the default unknown = %v, want ErrNotPushable", err)
 	}
-	if err := client.PushBranch(job, job); err != nil {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err != nil {
 		t.Errorf("PushBranch of the job's own branch with the default unknown = %v", err)
 	}
 	if r.remoteRef("feature") != "" || r.remoteRef(job) != r.git(r.repo, "rev-parse", job) {
@@ -452,7 +449,7 @@ func TestPushBranch_PushesExactlyTheNamedBranch(t *testing.T) {
 	r.git(r.repo, "commit", "-q", "-m", "w")
 	r.git(r.repo, "tag", job, r.base)
 
-	if err := client.PushBranch(job, job); err != nil {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err != nil {
 		t.Fatalf("PushBranch: %v", err)
 	}
 	if r.remoteRef(job) != r.git(r.repo, "rev-parse", "refs/heads/"+job) {
@@ -468,7 +465,7 @@ func TestPushBranch_PushesExactlyTheNamedBranch(t *testing.T) {
 	r.git(r.repo, "add", "-A")
 	r.git(r.repo, "commit", "-q", "-m", "diverged")
 	pushed := r.remoteRef(job)
-	if err := client.PushBranch(job, job); err == nil || r.remoteRef(job) != pushed {
+	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err == nil || r.remoteRef(job) != pushed {
 		t.Errorf("a push that needs force: err %v, remote %s %.7s -> %.7s", err, job, pushed, r.remoteRef(job))
 	}
 }
@@ -629,8 +626,8 @@ func TestNeverPushDefault_SettingsThatNameAnotherPushDestination(t *testing.T) {
 			if got := r.git(elsewhere, "for-each-ref", "--format=%(refname)"); got != "refs/heads/other" {
 				t.Errorf("the other repository got %q", got)
 			}
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
-			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":tool.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool.txt")
 		})
 	}
 
@@ -648,7 +645,7 @@ func TestNeverPushDefault_SettingsThatNameAnotherPushDestination(t *testing.T) {
 			t.Fatalf("end of turn: %v", err)
 		}
 		r.requireDefaultUntouched(r.base)
-		r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+		r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 		if refs := r.git(elsewhere, "for-each-ref", "--format=%(refname)", "refs/heads/main"); refs != "" {
 			t.Errorf("the other repository got %s", refs)
 		}
@@ -693,7 +690,7 @@ func TestPushBranch_NamesThatPointAtTheDefault(t *testing.T) {
 	r.git(r.repo, "symbolic-ref", "refs/heads/job-alias", "refs/heads/main")
 
 	for _, name := range []string{"refs/heads/main", "heads/main", "job-alias"} {
-		if err := client.PushBranch(name, name); err != nil {
+		if err := client.PushBranchFromWorktree(r.repo, name, name, nil); err != nil {
 			t.Errorf("PushBranch(%q): %v", name, err)
 		}
 		if got := r.remoteRef(name); got != head {
@@ -712,7 +709,7 @@ func TestPushBranch_NamesThatPointAtTheDefault(t *testing.T) {
 		t.Fatalf("end of turn on a branch that points at main: %v", err)
 	}
 	r2.requireDefaultUntouched(r2.base)
-	r2.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
+	r2.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
 }
 
 // nairid's push does not push submodule commits, also when the clone asks for it, and the job's
@@ -778,8 +775,8 @@ func TestNeverPushDefault_ToolsOwnBranchIsPushedAsItIs(t *testing.T) {
 			if err != nil {
 				t.Fatalf("end of turn: %v", err)
 			}
-			if res.BranchName != "feature-x" || r.git(dir, "branch", "--show-current") != "feature-x" {
-				t.Errorf("result %q, folder on %q; want feature-x kept", res.BranchName, r.git(dir, "branch", "--show-current"))
+			if res.Branch != "feature-x" || r.git(dir, "branch", "--show-current") != "feature-x" {
+				t.Errorf("result %q, folder on %q; want feature-x kept", res.Branch, r.git(dir, "branch", "--show-current"))
 			}
 			if r.remoteRef("feature-x") != r.git(dir, "rev-parse", "HEAD") {
 				t.Errorf("remote feature-x = %.7s, want the turn's commit", r.remoteRef("feature-x"))
@@ -813,8 +810,8 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 				t.Fatalf("end of turn: %v", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.BranchName, jobBranch, "work.txt")
-			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.BranchName+":tool.txt")
+			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool.txt")
 			if got := r.git(dir, "rev-parse", "refs/heads/feature-x"); got != toolCommit {
 				t.Errorf("feature-x in the clone moved from %.7s to %.7s", toolCommit, got)
 			}
@@ -822,5 +819,49 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 				t.Errorf("remote feature-x moved from %.7s to %.7s", toolCommit, got)
 			}
 		})
+	}
+}
+
+// While the default branch cannot be checked, only the branch nairid made for this job is pushed.
+// Work on any other branch, whether it is named like a default, is the tool's own, or is the branch
+// another job stored, moves to a new branch of the job, which is pushed in the same turn. The branch
+// the work was on stays as it was, in the folder and on the remote.
+func TestNeverPushDefault_WhileTheDefaultIsUnknownOnlyThisJobsBranchIsPushed(t *testing.T) {
+	const otherJobsBranch = "nairid/other-job-20261202-101010"
+	for _, mode := range []string{"shared clone", "job folder"} {
+		for _, name := range []string{"main", "master", "develop", "trunk", "feature-x", otherJobsBranch} {
+			t.Run(mode+", "+name, func(t *testing.T) {
+				r := newPushRuleRepo(t, "main")
+				jobBranch, dir := r.jobDir(mode)
+				if name == otherJobsBranch {
+					r.git(dir, "push", "-q", "origin", "HEAD:refs/heads/"+otherJobsBranch)
+				}
+				r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/unborn")
+				if name == "main" {
+					checkoutInJob(r, mode, dir, "main")
+				} else {
+					r.git(dir, "checkout", "-q", "-b", name)
+				}
+				localBefore, remoteBefore := r.git(dir, "rev-parse", "HEAD"), r.remoteRef(name)
+				r.write(dir, "work.txt", "w\n")
+
+				res, err := r.endTurn(dir)
+
+				r.requireDefaultUntouched(r.base)
+				if got := r.remoteRef(name); got != remoteBefore {
+					t.Errorf("remote %s moved from %.7s to %.7s", name, remoteBefore, got)
+				}
+				if got := r.git(dir, "rev-parse", "refs/heads/"+name); got != localBefore {
+					t.Errorf("%s in the folder moved from %.7s to %.7s", name, localBefore, got)
+				}
+				if err != nil {
+					t.Fatalf("end of turn: %v", err)
+				}
+				r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+				if res.Branch == otherJobsBranch || r.job != res.Branch {
+					t.Errorf("the job stores %q, want the new branch %q", r.job, res.Branch)
+				}
+			})
+		}
 	}
 }
