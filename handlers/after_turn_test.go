@@ -543,6 +543,9 @@ func TestAStopBeforeTheToolHasASessionSavesBeforeTheFolderIsRemoved(t *testing.T
 	if _, err := os.Stat(worktree); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the job's folder is still there: %v", err)
 	}
+	if lookups := strings.Count(r.ghCalls(), "pr list"); lookups != 1 {
+		t.Errorf("GitHub was asked for the PR %d times, want once: the work is saved once", lookups)
+	}
 }
 
 func TestAnAgentWithNoRepositoryGetsNoSaveAndNoNotice(t *testing.T) {

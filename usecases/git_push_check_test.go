@@ -89,6 +89,14 @@ func TestNeverPushDefault_WarningTextIsNotTheRemotesAnswer(t *testing.T) {
 			r.write(dir, "work.txt", "w\n")
 
 			res, err := r.endTurn(dir)
+			r.requireDefaultUntouched(r.base)
+			if strings.HasSuffix(mode, "default not named") {
+				if !errors.Is(err, clients.ErrNotPushable) || r.remoteRef(r.job) != "" {
+					t.Errorf("end of turn = %v, remote %s = %.7s; want nothing pushed", err, r.job, r.remoteRef(r.job))
+				}
+				r.requireWorkKeptOnNewBranch(dir, jobBranch, "work.txt")
+				return
+			}
 			if err != nil {
 				t.Fatalf("end of turn: %v", err)
 			}
@@ -204,9 +212,9 @@ func TestNeverPushDefault_StopSaveWhileTheDefaultIsUnknown(t *testing.T) {
 	}
 }
 
-// A remote that refuses the lookup but takes the push: the job's own branch is pushed, the tool's
-// develop is not, and its work moves to a new branch.
-func TestNeverPushDefault_JobBranchIsPushedWhenTheLookupFails(t *testing.T) {
+// A remote that refuses the lookup but would take the push: nothing is pushed, not even the job's own branch,
+// and the work stays committed on it. The tool's develop is not pushed either, and its work moves to a new branch.
+func TestNeverPushDefault_NothingIsPushedWhileTheLookupFails(t *testing.T) {
 	for _, mode := range []string{"shared clone", "job folder"} {
 		t.Run(mode, func(t *testing.T) {
 			r := newPushRuleRepo(t, "develop")
@@ -216,19 +224,23 @@ func TestNeverPushDefault_JobBranchIsPushedWhenTheLookupFails(t *testing.T) {
 			r.git(r.remote, "config", "http.uploadpack", "false")
 			r.write(dir, "work.txt", "w\n")
 
-			_, err := r.endTurn(dir)
-			t.Logf("end of turn: %v", err)
-			head := r.git(dir, "rev-parse", "HEAD")
-			if r.job != jobBranch || r.remoteRef(jobBranch) != head {
-				t.Fatalf("job on %q, remote %s = %.7s; want the job's own branch pushed at %.7s", r.job, jobBranch, r.remoteRef(jobBranch), head)
+			if _, err := r.endTurn(dir); !errors.Is(err, clients.ErrNotPushable) {
+				t.Errorf("end of turn = %v, want ErrNotPushable", err)
 			}
+			if r.job != jobBranch || r.remoteRef(jobBranch) != "" {
+				t.Fatalf("job on %q, remote %s = %.7s; want the job's own branch kept and not pushed", r.job, jobBranch, r.remoteRef(jobBranch))
+			}
+			r.git(dir, "cat-file", "-e", jobBranch+":work.txt")
 
 			checkoutInJob(r, mode, dir, "develop")
 			r.write(dir, "on-develop.txt", "d\n")
-			_, err = r.endTurn(dir)
+			_, err := r.endTurn(dir)
 			t.Logf("end of turn on develop: %v", err)
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, r.job, jobBranch, "on-develop.txt")
+			r.requireWorkKeptOnNewBranch(dir, jobBranch, "on-develop.txt")
+			if r.remoteRef(r.job) != "" {
+				t.Errorf("%s was pushed while the lookup failed", r.job)
+			}
 		})
 	}
 }
@@ -421,19 +433,25 @@ func TestPushBranch_RefusesWhatItMayNotPush(t *testing.T) {
 		t.Errorf("remote refs = %q, want only refs/heads/main", refs)
 	}
 
-	// With the default unknown, only the job's own branch.
+	// With the default unknown, nothing; once the remote names it again, the job's own branch.
 	r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/unborn")
 	r.git(r.repo, "branch", "feature")
 	job := "nairid/brave-otter-20261202-101010"
 	r.git(r.repo, "branch", job)
-	if err := client.PushBranchFromWorktree(r.repo, "feature", job, nil); !errors.Is(err, clients.ErrNotPushable) {
-		t.Errorf("PushBranch(feature) with the default unknown = %v, want ErrNotPushable", err)
+	for _, name := range []string{"feature", job} {
+		if err := client.PushBranchFromWorktree(r.repo, name, job, nil); !errors.Is(err, clients.ErrNotPushable) {
+			t.Errorf("PushBranch(%s) with the default unknown = %v, want ErrNotPushable", name, err)
+		}
 	}
+	if r.remoteRef("feature") != "" || r.remoteRef(job) != "" {
+		t.Errorf("remote feature = %q, %s = %q; want nothing pushed", r.remoteRef("feature"), job, r.remoteRef(job))
+	}
+	r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/main")
 	if err := client.PushBranchFromWorktree(r.repo, job, job, nil); err != nil {
-		t.Errorf("PushBranch of the job's own branch with the default unknown = %v", err)
+		t.Errorf("PushBranch of the job's own branch once the default is known = %v", err)
 	}
-	if r.remoteRef("feature") != "" || r.remoteRef(job) != r.git(r.repo, "rev-parse", job) {
-		t.Errorf("remote feature = %q, %s = %q; want only the job's branch pushed", r.remoteRef("feature"), job, r.remoteRef(job))
+	if r.remoteRef(job) != r.git(r.repo, "rev-parse", job) {
+		t.Errorf("remote %s = %q; want the job's branch pushed", job, r.remoteRef(job))
 	}
 }
 
@@ -470,9 +488,9 @@ func TestPushBranch_PushesExactlyTheNamedBranch(t *testing.T) {
 	}
 }
 
-// When the remote does not answer within the timeout, the job's own branch is still pushed, after
-// the wait, and any other branch is not.
-func TestPushBranch_JobBranchIsPushedAfterTheLookupTimesOut(t *testing.T) {
+// While the remote does not answer within the timeout, nothing is pushed, not even the job's own branch, and
+// each push gives up after the wait. Once the remote answers, the job's own branch is pushed.
+func TestPushBranch_NothingIsPushedWhileTheLookupTimesOut(t *testing.T) {
 	if clients.RemoteHeadTimeout != 10*time.Second {
 		t.Errorf("RemoteHeadTimeout = %s, want 10s", clients.RemoteHeadTimeout)
 	}
@@ -512,18 +530,98 @@ func TestPushBranch_JobBranchIsPushedAfterTheLookupTimesOut(t *testing.T) {
 	hang.Store(true)
 
 	start := time.Now()
-	if err := r.uc.GetGitClient().PushBranchFromWorktree(dir, "feature", jobBranch, nil); !errors.Is(err, clients.ErrNotPushable) {
-		t.Errorf("PushBranchFromWorktree(feature) = %v, want ErrNotPushable", err)
-	}
-	if err := r.uc.GetGitClient().PushBranchFromWorktree(dir, jobBranch, jobBranch, nil); err != nil {
-		t.Fatalf("PushBranchFromWorktree(job branch): %v", err)
+	for _, name := range []string{"feature", jobBranch} {
+		if err := r.uc.GetGitClient().PushBranchFromWorktree(dir, name, jobBranch, nil); !errors.Is(err, clients.ErrNotPushable) {
+			t.Errorf("PushBranchFromWorktree(%s) = %v, want ErrNotPushable", name, err)
+		}
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Errorf("two pushes took %s with a 1s lookup timeout", took)
 	}
+	if r.remoteRef(jobBranch) != "" || r.remoteRef("feature") != "" {
+		t.Errorf("remote %s = %q, feature = %q; want nothing pushed", jobBranch, r.remoteRef(jobBranch), r.remoteRef("feature"))
+	}
+
+	hang.Store(false)
+	if err := r.uc.GetGitClient().PushBranchFromWorktree(dir, jobBranch, jobBranch, nil); err != nil {
+		t.Fatalf("PushBranchFromWorktree(job branch) once the remote answers: %v", err)
+	}
 	if r.remoteRef(jobBranch) != r.git(dir, "rev-parse", "HEAD") || r.remoteRef("feature") != "" {
 		t.Errorf("remote %s = %q, feature = %q; want only the job's branch pushed", jobBranch, r.remoteRef(jobBranch), r.remoteRef("feature"))
 	}
+}
+
+// The default branch cannot be checked first, as a push goes to another URL than the one asked, and origin's
+// default is the job's own branch: origin is asked once more right before the push, and nothing is pushed. The
+// work stays committed on the job's branch.
+func TestNeverPushDefault_TheJobsOwnBranchIsNotPushedWhileItIsTheDefault(t *testing.T) {
+	for _, mode := range []string{"shared clone", "job folder"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			jobBranch, dir := r.jobDir(mode)
+			r.git(r.remote, "branch", jobBranch, "main")
+			r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/"+jobBranch)
+			before := r.remoteRef(jobBranch)
+			r.git(dir, "config", "remote.origin.pushurl", "file://"+r.remote)
+			r.write(dir, "work.txt", "w\n")
+
+			if _, err := r.endTurn(dir); !errors.Is(err, clients.ErrNotPushable) {
+				t.Errorf("end of turn = %v, want ErrNotPushable", err)
+			}
+			if got := r.remoteRef(jobBranch); got != before {
+				t.Errorf("the default branch %s moved from %.7s to %.7s", jobBranch, before, got)
+			}
+			r.git(dir, "cat-file", "-e", r.job+":work.txt")
+		})
+	}
+}
+
+// A push that does not end is stopped after PushTimeout and fails; its work stays on the job's branch.
+func TestPushBranch_APushThatHangsIsStoppedAfterPushTimeout(t *testing.T) {
+	if clients.PushTimeout != 5*time.Minute {
+		t.Errorf("PushTimeout = %s, want 5m", clients.PushTimeout)
+	}
+	defer func(timeout time.Duration) { clients.PushTimeout = timeout }(clients.PushTimeout)
+	clients.PushTimeout = 2 * time.Second
+
+	r := newPushRuleRepo(t, "main")
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.remote, "config", "http.receivepack", "true")
+	backend := &cgi.Handler{
+		Path: gitPath,
+		Args: []string{"http-backend"},
+		Env: []string{
+			"GIT_PROJECT_ROOT=" + filepath.Dir(r.remote), "GIT_HTTP_EXPORT_ALL=1",
+			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME=" + t.TempDir(),
+		},
+		InheritEnv: []string{"PATH"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.String(), "git-receive-pack") {
+			<-req.Context().Done()
+			return
+		}
+		backend.ServeHTTP(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	r.git(r.repo, "remote", "set-url", "origin", srv.URL+"/"+filepath.Base(r.remote))
+	jobBranch, dir := r.jobDir("job folder")
+	r.write(dir, "work.txt", "w\n")
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-q", "-m", "w")
+
+	start := time.Now()
+	err = r.uc.GetGitClient().PushBranchFromWorktree(dir, jobBranch, jobBranch, nil)
+	if took := time.Since(start); err == nil || took > 15*time.Second {
+		t.Errorf("a push that hangs returned %v after %s, want an error within the 2s limit", err, took)
+	}
+	if r.remoteRef(jobBranch) != "" {
+		t.Error("the push that hung moved the remote")
+	}
+	r.git(dir, "cat-file", "-e", jobBranch+":work.txt")
 }
 
 // A normal job asks the remote once in a turn with changes and never in a turn without, and a stop
@@ -796,7 +894,8 @@ func TestNeverPushDefault_ToolsOwnBranchIsPushedAsItIs(t *testing.T) {
 }
 
 // While the default branch cannot be checked, the work on a branch the tool made moves to a new
-// branch of the job, and the tool's branch stays as the tool left it, in the clone and on the remote.
+// branch of the job, which is not pushed, and the tool's branch stays as the tool left it, in the
+// clone and on the remote.
 func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 	for _, mode := range []string{"shared clone", "job folder"} {
 		t.Run(mode, func(t *testing.T) {
@@ -805,13 +904,15 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 			toolCommit := toolBranch(r, dir, "feature-x")
 			r.git(r.remote, "symbolic-ref", "HEAD", "refs/heads/unborn")
 
-			res, err := r.endTurn(dir)
-			if err != nil {
-				t.Fatalf("end of turn: %v", err)
+			if _, err := r.endTurn(dir); !errors.Is(err, clients.ErrNotPushable) {
+				t.Errorf("end of turn = %v, want ErrNotPushable", err)
 			}
 			r.requireDefaultUntouched(r.base)
-			r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
-			r.git(r.remote, "cat-file", "-e", "refs/heads/"+res.Branch+":tool.txt")
+			r.requireWorkKeptOnNewBranch(dir, jobBranch, "work.txt")
+			r.git(dir, "cat-file", "-e", r.job+":tool.txt")
+			if r.remoteRef(r.job) != "" {
+				t.Errorf("%s was pushed while the default was unknown", r.job)
+			}
 			if got := r.git(dir, "rev-parse", "refs/heads/feature-x"); got != toolCommit {
 				t.Errorf("feature-x in the clone moved from %.7s to %.7s", toolCommit, got)
 			}
@@ -822,11 +923,11 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 	}
 }
 
-// While the default branch cannot be checked, only the branch nairid made for this job is pushed.
-// Work on any other branch, whether it is named like a default, is the tool's own, or is the branch
-// another job stored, moves to a new branch of the job, which is pushed in the same turn. The branch
-// the work was on stays as it was, in the folder and on the remote.
-func TestNeverPushDefault_WhileTheDefaultIsUnknownOnlyThisJobsBranchIsPushed(t *testing.T) {
+// While the remote names no default branch, also when asked once more right before the push, nothing is
+// pushed. Work on any branch, whether it is named like a default, is the tool's own, or is the branch
+// another job stored, moves to a new branch of the job, which stays in the folder. The branch the work
+// was on stays as it was, in the folder and on the remote.
+func TestNeverPushDefault_WhileTheDefaultIsUnknownNothingIsPushed(t *testing.T) {
 	const otherJobsBranch = "nairid/other-job-20261202-101010"
 	for _, mode := range []string{"shared clone", "job folder"} {
 		for _, name := range []string{"main", "master", "develop", "trunk", "feature-x", otherJobsBranch} {
@@ -854,12 +955,15 @@ func TestNeverPushDefault_WhileTheDefaultIsUnknownOnlyThisJobsBranchIsPushed(t *
 				if got := r.git(dir, "rev-parse", "refs/heads/"+name); got != localBefore {
 					t.Errorf("%s in the folder moved from %.7s to %.7s", name, localBefore, got)
 				}
-				if err != nil {
-					t.Fatalf("end of turn: %v", err)
+				if !errors.Is(err, clients.ErrNotPushable) {
+					t.Errorf("end of turn = %v, want ErrNotPushable", err)
 				}
-				r.requireWorkOnNewBranch(dir, res.Branch, jobBranch, "work.txt")
+				r.requireWorkKeptOnNewBranch(dir, jobBranch, "work.txt")
 				if res.Branch == otherJobsBranch || r.job != res.Branch {
 					t.Errorf("the job stores %q, want the new branch %q", r.job, res.Branch)
+				}
+				if r.remoteRef(r.job) != "" {
+					t.Errorf("%s was pushed while the remote named no default branch", r.job)
 				}
 			})
 		}

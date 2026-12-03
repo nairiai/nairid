@@ -81,15 +81,26 @@ type JobData struct {
 	SecureModeTold bool `json:"secure_mode_told,omitempty"`
 	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
 	Repos []JobRepo `json:"repos,omitempty"`
+	// Whether the thread of a job laid out in a job folder was told once that files outside its repo folders
+	// are not saved to GitHub.
+	OutsideFilesTold bool `json:"outside_files_told,omitempty"`
 }
 
 // JobRepo is one repo of a job in a job folder.
 type JobRepo struct {
-	Repo         string           `json:"repo"` // as in acme/api
-	ClonePath    string           `json:"clone_path"`
-	WorktreePath string           `json:"worktree_path"`
-	BranchName   string           `json:"branch_name"`
+	Repo         string `json:"repo"` // as in acme/api
+	ClonePath    string `json:"clone_path"`
+	WorktreePath string `json:"worktree_path"`
+	// The branch the repo's work was last saved on, or looked up on.
+	BranchName string `json:"branch_name"`
+	// The PRs found for the repo; each got its "Agent opened a pull request" message once.
 	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
+	// Whether the repo's last save left all its work on GitHub. Work found in the repo before a turn is the
+	// job's only while this is false, so a version that drops the key leaves the work to the job.
+	WorkOnGitHub bool `json:"work_on_github,omitempty"`
+	// Whether the repo's last save that failed left none of its files in the folder: they were committed.
+	// Files found there later are then not the job's.
+	FilesPutAway bool `json:"files_put_away,omitempty"`
 }
 
 type JobPullRequest struct {

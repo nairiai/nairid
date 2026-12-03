@@ -647,8 +647,8 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 // notSafeToLose walks what is on disk in the job folder name, without asking GitHub, and says why it is not
 // all safe to lose. Safe are only the rules files as nairid writes them for the agent's repos, plain files
 // that hold those bytes and nothing else, and the repo folders of the agent's repos, each in its owner folder,
-// with all their work on GitHub. A repo folder that is not there holds nothing. Anything else, or anything that
-// cannot be looked at, is not safe.
+// with all their work on GitHub and no git repository of their own inside them, at any depth. A repo folder
+// that is not there holds nothing. Anything else, or anything that cannot be looked at, is not safe.
 func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
 	job, err := openDirIn(root, name)
 	if err != nil {
@@ -743,7 +743,14 @@ func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) str
 		if err != nil {
 			return fmt.Sprintf("the repo folder of %s is not a plain folder", repos[at])
 		}
+		nested, err := nestedRepos(repo)
 		_ = repo.Close()
+		if err != nil {
+			return fmt.Sprintf("the repo folder of %s could not be looked through", repos[at])
+		}
+		if len(nested) > 0 {
+			return fmt.Sprintf("the repo folder of %s holds a git repository of its own, whose commits may not be on GitHub", repos[at])
+		}
 		why, err := clients.WorkNotOnGitHub(filepath.Join(jobPath, owner, entry.Name()))
 		if err != nil {
 			return fmt.Sprintf("the repo folder of %s could not be looked at by git", repos[at])

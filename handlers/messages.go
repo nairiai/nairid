@@ -282,7 +282,17 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 	// A job that starts over keeps what its thread was already told.
 	previous, _ := mh.appState.GetJobData(payload.JobID)
+	if usesJobFolder(previous) && mh.appState.GetRepositoryContext().IsRepoMode {
+		if keepErr := mh.keepWorkInJobFolderRepos(*previous); keepErr != nil {
+			log.Warn("⏸️ Job %s waits: %v", payload.JobID, keepErr)
+			return keepErr
+		}
+		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
+			previous = job
+		}
+	}
 	secureModeTold := previous != nil && previous.SecureModeTold
+	outsideFilesTold := previous != nil && previous.OutsideFilesTold
 
 	var inJobFolder *jobFolderStart
 	if mh.startsInJobFolder(previous) {
@@ -378,6 +388,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
 		SecureModeTold:     secureModeTold,
+		OutsideFilesTold:   outsideFilesTold,
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
@@ -482,6 +493,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SessionInJobFolder = toolFolder != ""
 		stoppedJob.SessionHasRules = sessionHasRules
 		stoppedJob.SecureModeTold = secureModeTold
+		stoppedJob.OutsideFilesTold = outsideFilesTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		stoppedJob.Repos = jobRepos
@@ -507,6 +519,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			SessionInJobFolder: toolFolder != "",
 			SessionHasRules:    sessionHasRules,
 			SecureModeTold:     secureModeTold,
+			OutsideFilesTold:   outsideFilesTold,
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -577,6 +590,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
 		SecureModeTold:     secureModeTold,
+		OutsideFilesTold:   outsideFilesTold,
 		ClaudeSessionID:    claudeResult.SessionID,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
@@ -684,7 +698,15 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	branchDeleted := false
 	movedOffBranchNote := ""
 	if repoContext.IsRepoMode && usesJobFolder(jobData) {
-		// Each repo folder stays as the agent left it: nothing in the job folder is reset, pulled or set aside.
+		// Each repo folder stays as the agent left it: nothing in the job folder is reset or pulled.
+		if keepErr := mh.keepWorkInJobFolderRepos(*jobData); keepErr != nil {
+			log.Warn("⏸️ Job %s waits: %v", payload.JobID, keepErr)
+			return keepErr
+		}
+		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
+			jobData = job
+		}
+		jobData.Repos = reposForTurn(jobData.Repos)
 		keepFolder = true
 	} else if repoContext.IsRepoMode {
 		utils.AssertInvariant(jobData.BranchName != "", "BranchName must not be empty for job "+payload.JobID)
@@ -779,6 +801,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		SessionInJobFolder: jobData.SessionInJobFolder,
 		SessionHasRules:    jobData.SessionHasRules,
 		SecureModeTold:     jobData.SecureModeTold,
+		OutsideFilesTold:   jobData.OutsideFilesTold,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
 		LastMessage:        payload.Message,
@@ -893,6 +916,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			SessionInJobFolder: jobData.SessionInJobFolder,
 			SessionHasRules:    jobData.SessionHasRules,
 			SecureModeTold:     jobData.SecureModeTold,
+			OutsideFilesTold:   jobData.OutsideFilesTold,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
@@ -960,6 +984,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		SessionInJobFolder: jobData.SessionInJobFolder,
 		SessionHasRules:    jobData.SessionHasRules,
 		SecureModeTold:     jobData.SecureModeTold,
+		OutsideFilesTold:   jobData.OutsideFilesTold,
 		Mode:               jobData.Mode,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,
@@ -1200,6 +1225,10 @@ func stripAccessTokenFromURL(url string) string {
 	return url
 }
 
+func pullRequestOpenedText(pullRequestURL string) string {
+	return fmt.Sprintf("Agent opened a [pull request](%s)", pullRequestURL)
+}
+
 func (mh *MessageHandler) sendGitActivitySystemMessage(
 	commitResult *usecases.AutoCommitResult,
 	slackMessageID string,
@@ -1211,7 +1240,7 @@ func (mh *MessageHandler) sendGitActivitySystemMessage(
 
 	if commitResult.JustCreatedPR && commitResult.PullRequestLink != "" {
 		// New PR created
-		message := fmt.Sprintf("Agent opened a [pull request](%s)", commitResult.PullRequestLink)
+		message := pullRequestOpenedText(commitResult.PullRequestLink)
 		if err := mh.sendSystemMessage(message, slackMessageID, jobID); err != nil {
 			log.Info("❌ Failed to send PR creation system message: %v", err)
 			return fmt.Errorf("failed to send PR creation system message: %w", err)
