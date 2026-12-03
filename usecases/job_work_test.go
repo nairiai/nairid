@@ -313,6 +313,40 @@ func TestSaveJobWork_AReleasedJobsFilesAreNotCommitted(t *testing.T) {
 	}
 }
 
+// A job given to another agent after its files were committed, right before the push: the commit
+// stays in the folder and nothing is pushed.
+func TestSaveJobWork_AJobGivenToAnotherAgentBeforeThePushIsNotPushed(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			branch, dir := r.jobDir(setup)
+			r.write(dir, "fix.txt", "fix\n")
+			worktree := ""
+			if dir != r.repo {
+				worktree = dir
+			}
+			asked := 0
+			releasedOnTheSecondAsk := func() bool {
+				asked++
+				return asked > 1
+			}
+			before := r.remoteBranches()
+
+			saved, err := r.uc.SaveJobWork(worktree, branch, SavedWorkCommitMessage, releasedOnTheSecondAsk)
+
+			if !errors.Is(err, ErrJobReleased) || saved.Pushed {
+				t.Fatalf("saved %+v, err %v; want ErrJobReleased and nothing pushed", saved, err)
+			}
+			if after := r.remoteBranches(); after != before {
+				t.Errorf("remote branches went from %q to %q for a job given to another agent", before, after)
+			}
+			if got := r.git(dir, "log", "-1", "--format=%s"); got != SavedWorkCommitMessage {
+				t.Errorf("last commit %q, want the commit made before the job was given away", got)
+			}
+		})
+	}
+}
+
 // Commits on the local default branch that are not on GitHub are kept under a ref of nairid's own
 // before the branch is reset to origin's.
 func TestCommitsOnTheLocalDefaultBranchAreKeptBeforeItIsReset(t *testing.T) {
