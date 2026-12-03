@@ -176,12 +176,14 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 }
 
 func (mh *MessageHandler) sendGitActivity(result *usecases.AutoCommitResult, processedMessageID, jobID string) {
+	mh.turns.noteToldAboutWork(jobID)
 	if err := mh.sendGitActivitySystemMessage(result, processedMessageID, jobID); err != nil {
 		log.Error("❌ Failed to tell job %s about its PR: %v", jobID, err)
 	}
 }
 
 func (mh *MessageHandler) sendNotice(text, processedMessageID, jobID string) {
+	mh.turns.noteToldAboutWork(jobID)
 	if err := mh.sendSystemMessage(text, processedMessageID, jobID); err != nil {
 		log.Error("❌ Failed to tell job %s about its work: %v", jobID, err)
 	}

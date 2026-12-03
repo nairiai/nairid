@@ -248,7 +248,7 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 	}
 	if err != nil {
 		mh.failInProgressJob(jobID, processedMessageID)
-		if sendErr := mh.sendErrorMessage(err, processedMessageID, jobID); sendErr != nil {
+		if sendErr := mh.sendErrorMessage(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID); sendErr != nil {
 			log.Error("Failed to send error message: %v", sendErr)
 		}
 	}
