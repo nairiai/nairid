@@ -84,8 +84,9 @@ func (mh *MessageHandler) startInJobFolder(payload models.StartConversationPaylo
 	case errors.Is(err, usecases.ErrReposNotCloned):
 		return nil, mh.holdJobStart(payload, reposBeingClonedText, reposNotReadyText, true)
 	case err != nil:
-		mh.forgetHeldStart(payload.ProcessedMessageID)
-		return nil, fmt.Errorf("failed to make the job folder: %w", err)
+		// A folder kept from a start that did not finish, or git failing: the thread is told no path.
+		log.Warn("⏸️ Job %s cannot get its job folder yet: %v", payload.JobID, err)
+		return nil, mh.holdJobStart(payload, reposBeingClonedText, reposNotReadyText, false)
 	}
 	mh.forgetHeldStart(payload.ProcessedMessageID)
 	return &jobFolderStart{repos[0].BranchName, folder, repos, done}, nil
@@ -107,7 +108,7 @@ func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 		log.Warn("⚠️ Failed to clean up queued messages for ended job %s: %v", jobID, err)
 	}
 	if err := mh.appState.RemoveJob(jobID); err != nil {
-		return fmt.Errorf("failed to remove ended job %s: %w", jobID, err)
+		log.Error("❌ Failed to remove ended job %s, its next message ends it again: %v", jobID, err)
 	}
 	return nil
 }

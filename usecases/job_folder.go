@@ -329,10 +329,8 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 		return "", nil, ErrDiskAlmostFull
 	}
 	folder := filepath.Join(f.root, jobID)
-	if _, err := os.Lstat(folder); err == nil {
-		return "", nil, fmt.Errorf("job %s already has a folder at %s", jobID, folder)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return "", nil, fmt.Errorf("failed to check for a folder of job %s: %w", jobID, err)
+	if err := clients.MakeNewRepoDir(folder); err != nil {
+		return "", nil, fmt.Errorf("failed to make a new folder for job %s, it may have one: %w", jobID, err)
 	}
 
 	f.installPushGuards()
@@ -425,8 +423,8 @@ func (c jobFolderClone) addWorktree(folder, branchName string) (models.JobRepo, 
 	return models.JobRepo{Repo: c.name.String(), ClonePath: c.path, WorktreePath: worktreePath, BranchName: branchName}, nil
 }
 
-// removeMadeFolder undoes a folder that could not be made whole. The branches were made from the default
-// branch a moment ago, so deleting them loses nothing.
+// removeMadeFolder undoes a folder that could not be made whole. This call made the folder new, and the
+// branches from the default branch a moment ago, so deleting them loses nothing.
 func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error {
 	errs := []error{f.removeJobFolder(jobID)}
 	for _, repo := range made {

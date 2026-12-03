@@ -235,3 +235,59 @@ func TestARulesFileWithTheAgentsWorkKeepsItsJobFolderOnEveryEndPath(t *testing.T
 		}
 	}
 }
+
+// The reviewer's case: nairid stopped in the middle of making a job's folder, before it saved the job. With only
+// repo 1 there the folder is made again; with a checkout cut short in repo 2 the folder stays as it is and the
+// message waits, with a text that does not close the job or show a path.
+func TestAStartAfterACrashWhileItsFolderWasMadeIsMadeAgainOrWaits(t *testing.T) {
+	f := newJobFolderFixture(t)
+	work := t.TempDir()
+	f.git(work, "clone", "-q", f.git(f.web, "config", "--get", "remote.origin.url"), "w")
+	if err := os.MkdirAll(filepath.Join(work, "w", "src"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "w", "src", "main.go"), []byte("package main"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.git(filepath.Join(work, "w"), "add", "-A")
+	f.git(filepath.Join(work, "w"), "commit", "-q", "-m", "src")
+	f.git(filepath.Join(work, "w"), "push", "-q", "origin", "main")
+
+	_, repos, done, err := f.jobFolders.MakeJobFolder("jH1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	f.git(f.web, "worktree", "remove", "--force", repos[1].WorktreePath)
+	f.handler.HandleMessage(startOf("jH1", "cmsg_h1"))
+	if job, ok := f.handler.appState.GetJobData("jH1"); !ok || len(job.Repos) != 2 || job.BranchName == repos[0].BranchName {
+		t.Errorf("with only repo 1 made the job did not start in a folder made again: %+v", job)
+	}
+
+	_, repos, done, err = f.jobFolders.MakeJobFolder("jH2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done()
+	if err := os.RemoveAll(filepath.Join(repos[1].WorktreePath, "src")); err != nil {
+		t.Fatal(err)
+	}
+	before := f.git(repos[1].WorktreePath, "status", "--porcelain")
+	f.handler.HandleMessage(startOf("jH2", "cmsg_h2"))
+
+	texts, reasons := f.sent(t)
+	if len(texts) != 1 || texts[0] != reposBeingClonedText || len(reasons) != 0 {
+		t.Errorf("the thread got %q and the job ended with %q, want only %q", texts, reasons, reposBeingClonedText)
+	}
+	for _, text := range append(texts, reasons...) {
+		if strings.HasPrefix(text, "nairid encountered error") || strings.Contains(text, f.home) || strings.Contains(text, "/") {
+			t.Errorf("the thread got %q", text)
+		}
+	}
+	if _, saved := f.handler.appState.GetJobData("jH2"); saved || f.handler.appState.IsMessageDone("cmsg_h2") {
+		t.Error("the job started or its message was answered")
+	}
+	if got := f.git(repos[1].WorktreePath, "status", "--porcelain"); got != before {
+		t.Errorf("the kept folder changed from %q to %q", before, got)
+	}
+}

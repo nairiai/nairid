@@ -171,6 +171,18 @@ func MakeRepoDir(path string) error {
 	return nil
 }
 
+// MakeNewRepoDir creates a folder in an agent-writable tree as MakeRepoDir does, but fails when anything is at
+// path already, so the folder it makes is new.
+func MakeNewRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		return os.Mkdir(path, 0o777)
+	}
+	if output, err := newRepoCommand("mkdir", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
 // RemoveRepoFile removes a file in an agent-writable tree as the agent user. A file that is gone is fine.
 func RemoveRepoFile(path string) error {
 	if AgentExecUser() == "" {
