@@ -63,8 +63,8 @@ func TestEachPRTheAgentOpensInAJobFolderGetsItsMessageOnceAlsoAcrossARestart(t *
 	branch := f.job(t, "j1").BranchName
 
 	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
-	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
-		fmt.Sprintf(repoWorkSavedText, branch, "acme/web")}; !slices.Equal(got, want) {
+	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/api")) + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web"))}; !slices.Equal(got, want) {
 		t.Fatalf("the first turn told %q, want %q", got, want)
 	}
 
@@ -118,15 +118,15 @@ func TestSecureModesHowToAllowIsToldOncePerJobFolderJob(t *testing.T) {
 	branch := f.job(t, "j1").BranchName
 
 	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
-	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
-		fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" +
+	want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/api")) + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web")) + "\n" +
 		fmt.Sprintf(secureModeText, secureModeDocsURL)}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Fatalf("the first save told %q, want %q", got, want)
 	}
 
 	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/w2.txt")
-	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web")}; !slices.Equal(got, want) {
+	if got, want := f.newTexts(t, &told), []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web"))}; !slices.Equal(got, want) {
 		t.Errorf("the second save told %q, want %q", got, want)
 	}
 }
@@ -139,7 +139,7 @@ func TestFilesOutsideTheReposOfAJobFolderAreToldOnceAndKeepItsFolder(t *testing.
 
 	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt", "./notes.md", "scratch/plan.txt", "acme/extra.txt",
 		"./<!channel>.md", "./z.txt")
-	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" +
+	want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web")) + "\n" +
 		"Files outside the repositories were not saved to GitHub: acme/extra.txt, notes.md, scratch and 2 more. They are still in the agent's folder."}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Fatalf("the turn told %q, want %q", got, want)
@@ -258,7 +258,7 @@ func TestAJobFolderJobThatEndsSavesItsWorkFirst(t *testing.T) {
 
 			texts := ends(f, t)
 
-			saved := fmt.Sprintf(repoWorkSavedText, branch, "acme/web")
+			saved := fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web"))
 			if !slices.Contains(texts, saved) || slices.Contains(toldBefore, saved) {
 				t.Errorf("the thread got %q, then %q, want %q once the job ends", toldBefore, texts, saved)
 			}
@@ -407,7 +407,7 @@ func TestATurnStoppedBeforeItsSessionInAJobFolderSavesItsWork(t *testing.T) {
 	if err != nil || strings.TrimSpace(string(subject)) != usecases.StoppedWorkCommitMessage {
 		t.Errorf("the remote's %s holds %q (%v), want the stopped turn's commit", job.BranchName, subject, err)
 	}
-	if texts, _ := f.sent(t); !slices.Contains(texts, fmt.Sprintf(repoWorkSavedText, job.BranchName, "acme/web")) {
+	if texts, _ := f.sent(t); !slices.Contains(texts, fmt.Sprintf(repoWorkSavedText, branchInRepo(job.BranchName, "acme/web"))) {
 		t.Errorf("the thread got %q", texts)
 	}
 	if job.ClaudeSessionID != "" || len(job.Repos) != 2 || job.WorktreePath != f.folderOf("j1") {
@@ -435,7 +435,7 @@ func TestAJobFolderRepoWhoseDefaultIsTheJobsOwnBranchIsNotPushedTo(t *testing.T)
 	if after := f.git(web, "rev-parse", branch); after != before {
 		t.Errorf("the default branch %s of acme/web moved from %.7s to %.7s", branch, before, after)
 	}
-	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
+	want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/api")) + "\n" +
 		fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Errorf("the turn told %q, want %q", got, want)
@@ -477,8 +477,8 @@ func TestAPushThatHangsInOneRepoHoldsTheOthersNoLongerThanPushTimeout(t *testing
 	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("the turn ended after %s, want within the 2s push limit and the other repos' saves", took)
 	}
-	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
-		fmt.Sprintf(repoWorkSavedText, branch, "beta/site") + "\n" +
+	want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/api")) + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "beta/site")) + "\n" +
 		fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Errorf("the turn told %q, want %q", got, want)
@@ -544,7 +544,7 @@ func TestARepositoryInsideARepoFolderIsToldOnceAndKeepsItsJobFolder(t *testing.T
 				texts := f.newTexts(t, &told)
 				line := fmt.Sprintf(outsideFilesText, "acme/web/"+name)
 				if path != "restart recovery" {
-					want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/web") + "\n" + line}
+					want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(branch, "acme/web")) + "\n" + line}
 					if !slices.Equal(texts, want) {
 						t.Errorf("the turn told %q, want %q", texts, want)
 					}
@@ -577,7 +577,7 @@ func TestARepositoryInsideARepoFolderIsToldOnceAndKeepsItsJobFolder(t *testing.T
 }
 
 // A job laid out in a job folder ends with work in acme/web that cannot reach GitHub. Where its repo folder is
-// still there, the thread is told the work stays in the agent's folder, and the clean-up keeps the folder with
+// still there, the thread is told the work is still in the agent's folder, and the clean-up keeps the folder with
 // the work in it. Where the agent removed the repo folder itself, the thread is told what is left stays on the
 // agent: its commit, on the branch, in the agent's clone.
 func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *testing.T) {
@@ -791,7 +791,7 @@ func TestARepoOnABranchOfItsOwnIsSavedToThatBranch(t *testing.T) {
 
 	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/next.txt")
 
-	if want := []string{fmt.Sprintf(repoWorkSavedText, own, "acme/web")}; !slices.Equal(f.newTexts(t, &told), want) {
+	if want := []string{fmt.Sprintf(repoWorkSavedText, branchInRepo(own, "acme/web"))}; !slices.Equal(f.newTexts(t, &told), want) {
 		t.Errorf("the turn did not tell %q", want)
 	}
 	if got := f.job(t, "j1").Repos[1].BranchName; got != own {

@@ -20,13 +20,13 @@ import (
 // The texts of a job laid out in a job folder name the repo. The lines without a PR link of one save go in one
 // message; a line with a PR link goes in a message of its own, since a message with a PR link becomes a PR card.
 const (
-	repoWorkSavedText       = "Work saved on branch %s in %s. No PR is open."
+	repoWorkSavedText       = "Work saved on %s. No PR is open."
 	repoCouldNotSaveText    = "Nairi could not save the work in %s to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
 	repoCommitAddedText     = "New commit added: %s in %s%s"
 	outsideFilesText        = "Files outside the repositories were not saved to GitHub: %s. They are still in the agent's folder."
 	outsideFilesUnnamedText = "Files outside the repositories were not saved to GitHub. They are still in the agent's folder."
-	jobEndedUnsavedText     = "Nairi could not save all the work of this job to GitHub before it ended. It stays in the agent's folder, on %s."
-	jobEndedFolderGoneText  = "Nairi could not save all the work of this job to GitHub before it ended. What is left of it stays on the agent, on %s."
+	jobEndedUnsavedText     = "Nairi could not save all the work of this job to GitHub before it ended. It is still in the agent's folder, on %s."
+	jobEndedFolderGoneText  = "Nairi could not save all the work of this job to GitHub before it ended. What is left of it is still on the agent, on %s."
 	outsideFilesNamedAtMost = 3
 )
 
@@ -143,7 +143,7 @@ func (mh *MessageHandler) saveRepos(
 				commitTexts = append(commitTexts, text)
 			}
 		default:
-			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, textSafeBranch(result.saved.Branch), repoInText(result.repo.Repo)))
+			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
 		}
 	}
 	tellSecureMode := len(savedLines) > 0 && mh.secureMode && !job.SecureModeTold
@@ -266,9 +266,17 @@ func (mh *MessageHandler) repoCommitAdded(result repoSaved) string {
 	return fmt.Sprintf(repoCommitAddedText, commit, repoInText(result.repo.Repo), pullRequest)
 }
 
-// repoInText is a repo's name as owner/repo, which the name check allows only plain characters.
+// repoInText names a repo in a thread: owner/repo for a plain git name, "another repository" otherwise.
 func repoInText(repo string) string {
-	return textSafeBranch(repo)
+	if plainGitName(repo) {
+		return repo
+	}
+	return "another repository"
+}
+
+// branchInRepo names a branch of a repo in a thread, as "branch nairid/fix-login in acme/api".
+func branchInRepo(branch, repo string) string {
+	return branchPhrase(branch) + " in " + repoInText(repo)
 }
 
 // saveFailureReason says why in words nairid chose, as couldNotSaveNotice does.
@@ -357,7 +365,7 @@ func (mh *MessageHandler) saveJobFolderBeforeItEnds(job models.JobData, post thr
 	text := jobEndedUnsavedText
 	for _, result := range results {
 		if !result.repo.WorkOnGitHub {
-			where = append(where, fmt.Sprintf("branch %s in %s", textSafeBranch(result.repo.BranchName), repoInText(result.repo.Repo)))
+			where = append(where, branchInRepo(result.repo.BranchName, result.repo.Repo))
 			if _, err := os.Lstat(result.repo.WorktreePath); errors.Is(err, fs.ErrNotExist) {
 				text = jobEndedFolderGoneText
 			}
