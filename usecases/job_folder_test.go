@@ -485,11 +485,12 @@ func TestCleanupOrphanedJobFolders_RemovesAFolderThatHoldsOnlyWhatIsSafeToLose(t
 		why    string
 		change func(t *testing.T, f *jobFoldersFixture, folder string, repos []models.JobRepo)
 	}{
-		{"a file nairid puts there", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
-			original := JobFolderFiles
-			JobFolderFiles = []string{"AGENTS.md"}
-			t.Cleanup(func() { JobFolderFiles = original })
-			writeFileIn(t, filepath.Join(folder, "AGENTS.md"), "rules nairid wrote")
+		{"the files nairid puts there", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
+			for _, name := range JobFolderFiles {
+				if !pathExists(filepath.Join(folder, name)) {
+					t.Fatalf("the job folder has no %s", name)
+				}
+			}
 		}},
 		{"a repo folder that is gone", func(t *testing.T, _ *jobFoldersFixture, _ string, repos []models.JobRepo) {
 			if err := os.RemoveAll(repos[1].WorktreePath); err != nil {
@@ -905,9 +906,9 @@ func TestCleanupOrphanedJobFolders_KeepsAFolderWithWorkThatIsNotOnGitHub(t *test
 			}
 		}},
 		{"a link named like a file nairid puts there", func(t *testing.T, _ *jobFoldersFixture, folder string, _ []models.JobRepo) {
-			original := JobFolderFiles
-			JobFolderFiles = []string{"AGENTS.md"}
-			t.Cleanup(func() { JobFolderFiles = original })
+			if err := os.Remove(filepath.Join(folder, "AGENTS.md")); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Symlink(t.TempDir(), filepath.Join(folder, "AGENTS.md")); err != nil {
 				t.Fatal(err)
 			}

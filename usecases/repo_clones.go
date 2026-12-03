@@ -20,8 +20,8 @@ var agentHomesDir = "/home"
 const maxCloneFailures = 3
 
 // ExtraRepoClones keeps a clone of each of a hosted agent's repos 2 to 5 next to its home clone, in
-// <home>/repos/<owner>/<repo>, where the hosted image clones the home repo. Nothing uses them yet. It never
-// deletes, changes or uses a folder it did not clone, and never touches the home clone.
+// <home>/repos/<owner>/<repo>, where the hosted image clones the home repo. Job folders are made from them. It
+// never deletes, changes or uses a folder it did not clone, and never touches the home clone.
 type ExtraRepoClones struct {
 	ownerDir        string
 	repos           []RepoName // the home repo first
@@ -29,9 +29,21 @@ type ExtraRepoClones struct {
 
 	mu        sync.Mutex // one pass at a time; guards the fields below
 	done      map[string]bool
-	failures  map[string]int // failed clones in a row
+	usable    map[string]bool // the clone nairid makes is in the repo's folder
+	failures  map[string]int  // failed clones in a row
 	listedOut bool
 }
+
+// ClonesState says whether job folders can be made from the clones.
+type ClonesState int
+
+const (
+	ClonesBeingMade ClonesState = iota
+	ClonesReady
+	// ClonesNotMade: a repo's folder is not a clone nairid can use, or its clone failed too often. Not
+	// tried again before nairid restarts.
+	ClonesNotMade
+)
 
 // NewExtraRepoClones returns nil for an agent with one repo, with no git call and no log line. For two or more
 // repos it returns nil, with one log line, when nairid may not clone: with no agent user to clone as, or with a
@@ -67,8 +79,42 @@ func NewExtraRepoClones(homeClone string, repos []RepoName) *ExtraRepoClones {
 		repos:           repos,
 		diskUsedPercent: utils.DiskUsedPercent,
 		done:            make(map[string]bool),
+		usable:          make(map[string]bool),
 		failures:        make(map[string]int),
 	}
+}
+
+// ClonePath is the folder of repo's clone.
+func (c *ExtraRepoClones) ClonePath(repo RepoName) string {
+	return filepath.Join(c.ownerDir, repo.Repo())
+}
+
+// AgentRepos lists the agent's repos with their clones, the home repo first.
+func (c *ExtraRepoClones) AgentRepos(homeClone string) []AgentRepo {
+	repos := []AgentRepo{{Name: c.repos[0], ClonePath: homeClone}}
+	for _, repo := range c.repos[1:] {
+		repos = append(repos, AgentRepo{Name: repo, ClonePath: c.ClonePath(repo)})
+	}
+	return repos
+}
+
+// State says whether every clone is there to use. It never waits: while a pass runs the clones are being made.
+func (c *ExtraRepoClones) State() ClonesState {
+	if !c.mu.TryLock() {
+		return ClonesBeingMade
+	}
+	defer c.mu.Unlock()
+	state := ClonesReady
+	for _, repo := range c.repos[1:] {
+		switch {
+		case c.usable[repo.String()]:
+		case c.done[repo.String()] || c.failures[repo.String()] >= maxCloneFailures:
+			return ClonesNotMade
+		default:
+			state = ClonesBeingMade
+		}
+	}
+	return state
 }
 
 // TryInBackground makes the missing clones in the background, unless a pass is running. It never waits.
@@ -106,7 +152,7 @@ func (c *ExtraRepoClones) makeMissing() {
 // is and the repo is skipped. A clone that is held back or fails is tried again at the next pass, up to
 // maxCloneFailures failures in a row. A clone left half-made is removed first, also on a full disk.
 func (c *ExtraRepoClones) makeClone(repo RepoName) {
-	path := filepath.Join(c.ownerDir, repo.Repo())
+	path := c.ClonePath(repo)
 	address := "https://github.com/" + repo.Owner() + "/" + repo.Repo() + ".git"
 	info, err := os.Lstat(path)
 	if err == nil {
@@ -115,6 +161,7 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 			log.Warn("⚠️ Not cloning %s: %s %s. nairid neither deletes nor uses it", repo, path, why)
 			return
 		}
+		c.usable[repo.String()] = true
 		log.Info("📦 %s has its clone, %s", repo, path)
 		return
 	}
@@ -145,6 +192,7 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 		return
 	}
 	c.done[repo.String()] = true
+	c.usable[repo.String()] = true
 	log.Info("📦 Cloned %s into %s", repo, path)
 }
 

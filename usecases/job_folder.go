@@ -28,7 +28,14 @@ const worktreesDirName = ".eksec_worktrees"
 
 // JobFolderFiles names the files and folders nairid itself puts at the top of a job folder, next to the owner
 // folders. The clean-up counts them as safe to lose.
-var JobFolderFiles = []string{}
+var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
+
+// The rules files in a job folder only point at each repo's own: Claude Code reads CLAUDE.md and follows its
+// imports, Codex, OpenCode and Cursor read AGENTS.md.
+const (
+	claudeRulesFile = "CLAUDE.md"
+	agentsRulesFile = "AGENTS.md"
+)
 
 // AgentRepo is one repo of an agent and the clone nairid works in.
 type AgentRepo struct {
@@ -329,8 +336,44 @@ func (f *JobFolders) makeJobFolder(jobID, branchName string) (string, []models.J
 		}
 		return "", nil, fmt.Errorf("failed to make the folder of job %s: %w", jobID, err)
 	}
+	writeRulesFiles(folder, made)
 	log.Info("📁 Made the folder of job %s with %d repos: %s", jobID, len(made), folder)
 	return folder, made, nil
+}
+
+// writeRulesFiles puts the rules files in a new job folder, as the agent user. A name that is already taken,
+// which only a git hook of a repo can have done, is left as it is: the job runs without that file.
+func writeRulesFiles(folder string, repos []models.JobRepo) {
+	for name, content := range rulesFiles(repos) {
+		path := filepath.Join(folder, name)
+		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+			log.Warn("⚠️ Not writing %s: something is already there", path)
+			continue
+		}
+		if err := utils.ReplaceRepoFile(path, []byte(content), 0o644); err != nil {
+			log.Warn("⚠️ Failed to write %s, the job runs without it: %v", path, err)
+		}
+	}
+}
+
+var repoCountWords = map[int]string{2: "two", 3: "three", 4: "four", 5: "five"}
+
+func rulesFiles(repos []models.JobRepo) map[string]string {
+	follow, read := "Follow all of them:", "Read all of them and follow them:"
+	if len(repos) == 2 {
+		follow, read = "Follow both:", "Read both and follow them:"
+	}
+	intro := "# Rules for this job folder\n\nThis folder holds " + repoCountWords[len(repos)] +
+		" repositories. Each has its own rules file. "
+	var imports, paths strings.Builder
+	for _, repo := range repos {
+		imports.WriteString("\n@" + repo.Repo + "/" + claudeRulesFile)
+		paths.WriteString("\n- " + repo.Repo + "/" + agentsRulesFile)
+	}
+	return map[string]string{
+		claudeRulesFile: intro + follow + "\n" + imports.String() + "\n",
+		agentsRulesFile: intro + read + "\n" + paths.String() + "\n",
+	}
 }
 
 // diskAlmostFull holds back a job's folders from 95% full. A disk that cannot be read holds nothing back.
