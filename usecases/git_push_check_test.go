@@ -578,6 +578,54 @@ func TestNeverPushDefault_TheJobsOwnBranchIsNotPushedWhileItIsTheDefault(t *test
 	}
 }
 
+// A push that does not end is stopped after PushTimeout and fails; its work stays on the job's branch.
+func TestPushBranch_APushThatHangsIsStoppedAfterPushTimeout(t *testing.T) {
+	if clients.PushTimeout != 5*time.Minute {
+		t.Errorf("PushTimeout = %s, want 5m", clients.PushTimeout)
+	}
+	defer func(timeout time.Duration) { clients.PushTimeout = timeout }(clients.PushTimeout)
+	clients.PushTimeout = 2 * time.Second
+
+	r := newPushRuleRepo(t, "main")
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.git(r.remote, "config", "http.receivepack", "true")
+	backend := &cgi.Handler{
+		Path: gitPath,
+		Args: []string{"http-backend"},
+		Env: []string{
+			"GIT_PROJECT_ROOT=" + filepath.Dir(r.remote), "GIT_HTTP_EXPORT_ALL=1",
+			"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "HOME=" + t.TempDir(),
+		},
+		InheritEnv: []string{"PATH"},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if strings.Contains(req.URL.String(), "git-receive-pack") {
+			<-req.Context().Done()
+			return
+		}
+		backend.ServeHTTP(w, req)
+	}))
+	t.Cleanup(srv.Close)
+	r.git(r.repo, "remote", "set-url", "origin", srv.URL+"/"+filepath.Base(r.remote))
+	jobBranch, dir := r.jobDir("job folder")
+	r.write(dir, "work.txt", "w\n")
+	r.git(dir, "add", "-A")
+	r.git(dir, "commit", "-q", "-m", "w")
+
+	start := time.Now()
+	err = r.uc.GetGitClient().PushBranchFromWorktree(dir, jobBranch, jobBranch, nil)
+	if took := time.Since(start); err == nil || took > 15*time.Second {
+		t.Errorf("a push that hangs returned %v after %s, want an error within the 2s limit", err, took)
+	}
+	if r.remoteRef(jobBranch) != "" {
+		t.Error("the push that hung moved the remote")
+	}
+	r.git(dir, "cat-file", "-e", jobBranch+":work.txt")
+}
+
 // A normal job asks the remote once in a turn with changes and never in a turn without, and a stop
 // save that moves the work asks once: what it learned before its commit is used for its push.
 func TestNeverPushDefault_LookupsPerTurn(t *testing.T) {

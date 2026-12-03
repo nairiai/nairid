@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"nairid/clients"
 	"nairid/core"
 	"nairid/models"
 	"nairid/usecases"
@@ -437,6 +438,52 @@ func TestAJobFolderRepoWhoseDefaultIsTheJobsOwnBranchIsNotPushedTo(t *testing.T)
 		fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Errorf("the turn told %q, want %q", got, want)
+	}
+	f.git(filepath.Join(f.folderOf("j1"), "acme", "web"), "cat-file", "-e", "HEAD:w.txt")
+}
+
+// hangPushesIn makes every git push from a folder named folder wait for wait before it runs.
+func hangPushesIn(t *testing.T, folder string, wait time.Duration) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\ncase \" $* \" in *\" push \"*) [ \"$(basename \"$(pwd -P)\")\" = %s ] && sleep %d ;; esac\nexec '%s' \"$@\"\n",
+		folder, int(wait.Seconds()), realGit)
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// A push that hangs in one repo is stopped after PushTimeout: the other repos are saved and told in the same
+// message, no later than that, and the hanging repo is told its work could not be saved.
+func TestAPushThatHangsInOneRepoHoldsTheOthersNoLongerThanPushTimeout(t *testing.T) {
+	defer func(timeout time.Duration) { clients.PushTimeout = timeout }(clients.PushTimeout)
+	clients.PushTimeout = 2 * time.Second
+	f := newJobFolderFixtureOf(t, "acme/api", "acme/web", "beta/site")
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	f.newTexts(t, &told)
+	hangPushesIn(t, "web", 20*time.Second)
+
+	start := time.Now()
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt", "beta/site/s.txt")
+
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("the turn ended after %s, want within the 2s push limit and the other repos' saves", took)
+	}
+	want := []string{fmt.Sprintf(repoWorkSavedText, branch, "acme/api") + "\n" +
+		fmt.Sprintf(repoWorkSavedText, branch, "beta/site") + "\n" +
+		fmt.Sprintf(repoCouldNotSaveText, "acme/web", "the push was refused")}
+	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
+		t.Errorf("the turn told %q, want %q", got, want)
+	}
+	if remoteBranch(f.remoteOf(t, f.clones["acme/web"]), branch) != "" {
+		t.Error("the push that hung moved acme/web's remote")
 	}
 	f.git(filepath.Join(f.folderOf("j1"), "acme", "web"), "cat-file", "-e", "HEAD:w.txt")
 }

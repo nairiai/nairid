@@ -1825,6 +1825,10 @@ var ErrNotPushable = errors.New("nairid pushes only the branch it names, and nev
 // RemoteHeadTimeout bounds asking the remote for its default branch. A var so tests can shorten it.
 var RemoteHeadTimeout = 10 * time.Second
 
+// PushTimeout bounds nairid's own push, as FetchOriginTimeout bounds a fetch: a push that has not ended by then
+// is stopped and fails, and its work stays where it is. A var so tests can shorten it.
+var PushTimeout = 5 * time.Minute
+
 // pushBranch is the only place nairid pushes. It checks the branch against the default branch
 // (learning it unless given target), and the refspec names both ends and has no "+", so no push
 // setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
@@ -1843,10 +1847,17 @@ func (g *GitClient) pushBranch(dir, branchName, jobBranch string, target *PushTa
 		log.Error("🛑 Not pushing: %v", err)
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), PushTimeout)
+	defer cancel()
 	ref := "refs/heads/" + branchName
-	cmd := newRepoCommand("git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
+	cmd := newRepoCommandContext(ctx, nil, "git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
 	cmd.Dir = dir
-	return cmd.CombinedOutput()
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return output, fmt.Errorf("the push did not end within %s: %w", PushTimeout, ctx.Err())
+	}
+	return output, err
 }
 
 // notTheDefaultNow asks origin for its default branch and refuses branch when it is that one, or when
