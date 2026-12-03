@@ -368,6 +368,11 @@ func writeRulesFiles(folder string, repos []models.JobRepo) {
 
 var repoCountWords = map[int]string{2: "two", 3: "three", 4: "four", 5: "five"}
 
+// rulesFileTexts holds every text nairid has written into the rules files of a job folder, the one it writes now
+// first. A text nairid stops writing stays in the list, so the clean-up still removes a folder an earlier version
+// made.
+var rulesFileTexts = []func(repos []models.JobRepo) map[string]string{rulesFiles}
+
 func rulesFiles(repos []models.JobRepo) map[string]string {
 	follow, read := "Follow all of them:", "Read all of them and follow them:"
 	if len(repos) == 2 {
@@ -568,10 +573,10 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 	if err != nil {
 		return "it could not be listed"
 	}
-	written := rulesFiles(f.jobRepoNames())
+	repos := f.jobRepoNames()
 	for _, entry := range entries {
-		if content, isRulesFile := written[entry.Name()]; isRulesFile {
-			if !entry.Type().IsRegular() || !holdsOnly(job, entry.Name(), content) {
+		if slices.Contains(JobFolderFiles, entry.Name()) {
+			if !entry.Type().IsRegular() || !holdsATextNairidWrote(job, entry.Name(), repos) {
 				return "it holds a rules file that is not the one nairid wrote"
 			}
 			continue
@@ -594,6 +599,15 @@ func (f *JobFolders) jobRepoNames() []models.JobRepo {
 
 // holdsOnly says whether name in dir is a plain file that holds content and nothing else. It opens nothing but
 // a plain file of that size, and a FIFO put there since does not make it wait.
+func holdsATextNairidWrote(dir *os.Root, name string, repos []models.JobRepo) bool {
+	for _, text := range rulesFileTexts {
+		if holdsOnly(dir, name, text(repos)[name]) {
+			return true
+		}
+	}
+	return false
+}
+
 func holdsOnly(dir *os.Root, name, content string) bool {
 	info, err := dir.Lstat(name)
 	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(content)) {
