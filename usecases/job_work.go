@@ -129,13 +129,17 @@ func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 	return g.gitClient.SetAsideIn(g.folder(dir), owner)
 }
 
-// BringWorkBack puts owner's set-aside work back into dir, oldest first. A piece that does not go back
-// cleanly is undone in the folder and returned; it stays set aside.
+// BringWorkBack puts owner's set-aside work back into dir, oldest first, only while dir holds nothing
+// else, so undoing a piece that does not go back cleanly never touches other files. Pieces that are not
+// put back are returned and stay set aside.
 func (g *GitUseCase) BringWorkBack(dir, owner string) (stuck []clients.SetAsideWork, err error) {
 	dir = g.folder(dir)
 	pieces, err := g.gitClient.SetAsideWorkOf(dir, owner)
-	if err != nil {
+	if err != nil || len(pieces) == 0 {
 		return nil, err
+	}
+	if work, err := g.gitClient.FolderWorkIn(dir); err != nil || work.Dirty {
+		return pieces, err
 	}
 	for _, piece := range pieces {
 		if err := g.gitClient.PutBackIn(dir, piece); err != nil {

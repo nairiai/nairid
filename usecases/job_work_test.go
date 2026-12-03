@@ -2,6 +2,8 @@ package usecases
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -259,5 +261,53 @@ func TestCleanupStillDeletesABranchThatIsOnGitHub(t *testing.T) {
 
 	if out := r.git(r.repo, "branch", "--list", branch); out != "" {
 		t.Errorf("branch %s is on GitHub and should be gone locally, have %q", branch, out)
+	}
+}
+
+// Set-aside work goes back only into a folder that holds nothing else, so a put-back never resets over
+// a file that is already there.
+func TestBringWorkBackLeavesFilesAlreadyInTheFolderAlone(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	_, dir := r.jobDir("one job at a time")
+	if err := os.WriteFile(filepath.Join(dir, "job.txt"), []byte("the job's\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.uc.SetWorkAside(dir, "j1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "by-hand.txt"), []byte("a person's\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stuck, err := r.uc.BringWorkBack(dir, "j1")
+
+	if content, readErr := os.ReadFile(filepath.Join(dir, "by-hand.txt")); readErr != nil || string(content) != "a person's\n" {
+		t.Errorf("the file already in the folder changed: %q, %v", content, readErr)
+	}
+	if err != nil || len(stuck) != 1 {
+		t.Errorf("stuck %v, %v; want the job's work kept set aside", stuck, err)
+	}
+}
+
+// A job given to another agent has nothing of its folder committed, not only nothing pushed.
+func TestSaveJobWork_AReleasedJobsFilesAreNotCommitted(t *testing.T) {
+	for _, setup := range bothSetups {
+		t.Run(setup, func(t *testing.T) {
+			r := newPushRuleRepo(t, "main")
+			_, dir := r.jobDir(setup)
+			if err := os.WriteFile(filepath.Join(dir, "fix.txt"), []byte("fix\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			head := r.git(dir, "rev-parse", "HEAD")
+
+			_, err := r.save(dir, true)
+
+			if !errors.Is(err, ErrJobReleased) {
+				t.Errorf("err %v, want ErrJobReleased", err)
+			}
+			if got := r.git(dir, "rev-parse", "HEAD"); got != head {
+				t.Errorf("a commit was made for a released job")
+			}
+		})
 	}
 }
