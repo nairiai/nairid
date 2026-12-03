@@ -30,7 +30,7 @@ type folderAgent struct {
 	session   string
 	writeTo   string // a repo folder in the job folder, as acme/web
 	duringRun func(workDir string)
-	runErr    error // what the run ends with, after duringRun
+	runErr    error                                     // what the run ends with, after duringRun
 	toolRun   func(ctx context.Context, workDir string) // gets the context the tool's command is built with
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -650,5 +651,183 @@ func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *t
 				t.Errorf("acme/web is on %q, want the branch the thread names, %q", current, branch)
 			}
 		})
+	}
+}
+
+// refusePushes makes the remote of clone refuse every push, or take them again.
+func (f *jobFolderFixture) refusePushes(t *testing.T, clone string, refuse bool) {
+	t.Helper()
+	hook := filepath.Join(f.remoteOf(t, clone), "hooks", "pre-receive")
+	if !refuse {
+		if err := os.Remove(hook); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// requireSetAsideNotPushed fails unless the file name put into folder of job j1 by hand is set aside under
+// nairid's refs for no job and is on no branch of the remote.
+func (f *jobFolderFixture) requireSetAsideNotPushed(t *testing.T, clone, folder, name string) {
+	t.Helper()
+	dir := filepath.Join(f.folderOf("j1"), folder)
+	if _, err := os.Stat(filepath.Join(dir, name)); err == nil {
+		t.Errorf("%s is still in %s, want it set aside", name, folder)
+	}
+	refs := f.git(dir, "for-each-ref", "--format=%(refname)", "refs/nairid/set-aside/"+usecases.NoJob+"/")
+	if refs == "" || exec.Command("git", "-C", dir, "cat-file", "-e", strings.Fields(refs)[0]+":"+name).Run() != nil {
+		t.Errorf("%s is not set aside: refs %q", name, refs)
+	}
+	remote := f.remoteOf(t, clone)
+	for _, branch := range strings.Fields(f.git(remote, "for-each-ref", "--format=%(refname:short)", "refs/heads")) {
+		if exec.Command("git", "-C", remote, "cat-file", "-e", branch+":"+name).Run() == nil {
+			t.Errorf("%s, put there by hand, was pushed to %s", name, branch)
+		}
+	}
+}
+
+// Safety review M1: acme/web's push was refused after all the turn's files were committed. A file put there by
+// hand before the next turn is not the job's: it is set aside and never pushed, while the job's commit is.
+func TestAFilePutByHandAfterAFailedPushIsSetAsideNotSavedAsTheJobs(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	f.refusePushes(t, f.web, true)
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt")
+	f.refusePushes(t, f.web, false)
+	f.leave(t, "j1", "acme/web", "by-hand.txt")
+
+	f.reply(t, "j1", "cmsg_3")
+
+	f.requireSetAsideNotPushed(t, f.web, "acme/web", "by-hand.txt")
+	f.git(f.remoteOf(t, f.web), "cat-file", "-e", branch+":w.txt")
+}
+
+// Safety review M7: acme/api was saved and acme/web was not. A file put into acme/api by hand before the next
+// turn is not the job's, though the job still has work to save elsewhere: it is set aside and never pushed.
+func TestAFilePutByHandIntoASavedRepoWhileAnotherFailedIsSetAside(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.start(t, "j1", "cmsg_1")
+	f.refusePushes(t, f.web, true)
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
+	if job := f.job(t, "j1"); !job.UnsavedWork || !job.Repos[0].WorkOnGitHub {
+		t.Fatalf("after the turn the job is saved as %+v, want acme/api saved and work left in acme/web", job.Repos)
+	}
+	f.leave(t, "j1", "acme/api", "by-hand.txt")
+
+	f.reply(t, "j1", "cmsg_3")
+
+	f.requireSetAsideNotPushed(t, f.api, "acme/api", "by-hand.txt")
+}
+
+// Safety review M2: GitHub answers with a PR a person opened before the job began. It is no PR the agent opened:
+// no "Agent opened" message, and the new commit links it.
+func TestAPROpenedBeforeTheJobBeganGetsNoAgentOpenedMessage(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	f.newTexts(t, &told)
+	url := "https://github.com/acme/web/pull/4"
+	f.openPRs(t, "web", fmt.Sprintf(`[{"number":4,"url":%q,"createdAt":%q,"isCrossRepository":false}]`,
+		url, time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)))
+
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/web/w.txt")
+
+	got := f.newTexts(t, &told)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "New commit added: [") || !strings.HasSuffix(got[0], " in acme/web [#4]("+url+")") {
+		t.Errorf("the turn told %q, want one New commit added in acme/web linking #4", got)
+	}
+	if prs := f.job(t, "j1").Repos[1].PullRequests; len(prs) != 1 || prs[0].Number != 4 {
+		t.Errorf("acme/web is saved with PRs %+v, want #4", prs)
+	}
+}
+
+// Safety review M3: before the job ends only acme/web, the repo whose work was not on GitHub, is saved again. What
+// that save did is stored for acme/web, and acme/api stays as it was.
+func TestTheSaveBeforeAJobEndsStoresItsResultForTheRepoItSaved(t *testing.T) {
+	f := newJobFolderFixture(t)
+	f.start(t, "j1", "cmsg_1")
+	branch := f.job(t, "j1").BranchName
+	f.refusePushes(t, f.web, true)
+	f.turnLeaving(t, "j1", "cmsg_2", "acme/api/a.txt", "acme/web/w.txt")
+	before := f.job(t, "j1").Repos[0]
+	f.refusePushes(t, f.web, false)
+
+	f.handler.saveBeforeJobEnds(*f.job(t, "j1"))
+
+	job := f.job(t, "j1")
+	if job.UnsavedWork || !job.Repos[1].WorkOnGitHub || job.Repos[1].FilesPutAway {
+		t.Errorf("after acme/web was saved the job is stored with unsaved work %v and repos %+v", job.UnsavedWork, job.Repos)
+	}
+	if !reflect.DeepEqual(job.Repos[0], before) {
+		t.Errorf("acme/api is stored as %+v, want it as it was, %+v", job.Repos[0], before)
+	}
+	f.git(f.remoteOf(t, f.web), "cat-file", "-e", branch+":w.txt")
+}
+
+// Safety review M4: acme/web's work went to a branch of its own, as the agent had left it on main. While acme/web's
+// default branch cannot be checked first, its next save still goes to that branch, not to yet another one.
+func TestARepoOnABranchOfItsOwnIsSavedToThatBranch(t *testing.T) {
+	f := newJobFolderFixture(t)
+	told := 0
+	f.start(t, "j1", "cmsg_1")
+	jobBranch := f.job(t, "j1").BranchName
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	f.agent.duringRun = func(string) {
+		f.git(web, "switch", "-q", "--ignore-other-worktrees", "main")
+		f.leave(t, "j1", "acme/web", "on-main.txt")
+	}
+	f.reply(t, "j1", "cmsg_2")
+	f.agent.duringRun = nil
+	own := f.job(t, "j1").Repos[1].BranchName
+	if own == jobBranch || !strings.HasPrefix(own, "nairid/") {
+		t.Fatalf("acme/web's work went to %q, want a new branch of the job", own)
+	}
+	f.newTexts(t, &told)
+	f.git(f.web, "config", "remote.origin.pushurl", "file://"+f.remoteOf(t, f.web))
+
+	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/next.txt")
+
+	if want := []string{fmt.Sprintf(repoWorkSavedText, own, "acme/web")}; !slices.Equal(f.newTexts(t, &told), want) {
+		t.Errorf("the turn did not tell %q", want)
+	}
+	if got := f.job(t, "j1").Repos[1].BranchName; got != own {
+		t.Errorf("acme/web is stored on %q, want %q", got, own)
+	}
+	f.git(f.remoteOf(t, f.web), "cat-file", "-e", own+":next.txt")
+}
+
+// Safety review M8: a look-only job whose repo folder was swapped for a link to another job's repo folder sets
+// nothing aside through it: the other job's file stays where it is.
+func TestALookOnlyJobSetsNothingAsideThroughALinkPlantedInItsJobFolder(t *testing.T) {
+	f := newJobFolderFixture(t)
+	start := startOf("j1", "cmsg_1")
+	payload := start.Payload.(models.StartConversationPayload)
+	payload.Mode = models.AgentModeAsk
+	start.Payload = payload
+	if err := f.handler.handleStartConversation(context.Background(), start); err != nil {
+		t.Fatal(err)
+	}
+	f.start(t, "j2", "cmsg_9")
+	f.leave(t, "j2", "acme/web", "other-job.txt")
+	web := filepath.Join(f.folderOf("j1"), "acme", "web")
+	if err := os.Rename(web, web+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(f.folderOf("j2"), "acme", "web")
+	if err := os.Symlink(other, web); err != nil {
+		t.Fatal(err)
+	}
+
+	f.reply(t, "j1", "cmsg_2")
+
+	if _, err := os.Stat(filepath.Join(other, "other-job.txt")); err != nil {
+		t.Errorf("the other job's file is gone: %v", err)
+	}
+	if refs := f.git(other, "for-each-ref", "--format=%(refname)", "refs/nairid/set-aside/"); refs != "" {
+		t.Errorf("something was set aside through the link: %q", refs)
 	}
 }
