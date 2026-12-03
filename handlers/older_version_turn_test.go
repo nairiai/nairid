@@ -53,7 +53,7 @@ func saveAsAnOlderVersionDid(t *testing.T, r *safetyNetRepo, cutShort, cutShortM
 
 // noticesForJob gives every text posted into the job's thread, whatever message it answers.
 func noticesForJob(r *safetyNetRepo, jobID string) []string {
-	time.Sleep(150 * time.Millisecond)
+	r.box.flush()
 	var texts []string
 	for _, msg := range r.box.ofType(models.MessageTypeSystemMessage) {
 		if payload, ok := msg.Payload.(models.SystemMessagePayload); ok && payload.JobID == jobID {

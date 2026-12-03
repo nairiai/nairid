@@ -179,9 +179,9 @@ func (o *outbox) typesInOrder() string {
 	return strings.Join(types, " ")
 }
 
-// noticesOf gives the queue the time to hand over what the turn sent.
+// noticesOf waits until the queue has handed over what the turn sent.
 func (r *safetyNetRepo) noticesOf(processedMessageID string) []string {
-	time.Sleep(150 * time.Millisecond)
+	r.box.flush()
 	var texts []string
 	for _, msg := range r.box.ofType(models.MessageTypeSystemMessage) {
 		if payload, ok := msg.Payload.(models.SystemMessagePayload); ok && payload.ProcessedMessageID == processedMessageID {
@@ -555,7 +555,7 @@ func TestAnAgentWithNoRepositoryGetsNoSaveAndNoNotice(t *testing.T) {
 	if err := handler.handleStartConversation(context.Background(), startOf("j1", "cmsg_1")); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(300 * time.Millisecond)
+	box.flush()
 
 	if notices := box.ofType(models.MessageTypeSystemMessage); len(notices) != 0 {
 		t.Errorf("notices %v, want none", notices)

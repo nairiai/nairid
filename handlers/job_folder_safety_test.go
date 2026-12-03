@@ -157,6 +157,7 @@ func jobFolderEnds() map[string]func(t *testing.T, f *jobFolderFixture) {
 			}
 			RecoverJobs(f.handler.appState, f.handler.gitUseCase,
 				NewJobDispatcher(f.handler, workerpool.New(1), f.handler.appState), f.handler)
+			waitForRecoveryPosts()
 			f.sent(t)
 		},
 		"ended at its next turn, a repo no longer the agent's": func(t *testing.T, f *jobFolderFixture) {

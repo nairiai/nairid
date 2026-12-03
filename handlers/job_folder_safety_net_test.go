@@ -78,6 +78,13 @@ func (f *jobFolderFixture) recover(t *testing.T) {
 	f.handler.SetJobEvictor(dispatcher)
 	RecoverJobs(f.handler.appState, f.handler.gitUseCase, dispatcher, f.handler)
 	pool.StopWait()
+	waitForRecoveryPosts()
+}
+
+// waitForRecoveryPosts gives what recovery posts the time to reach the queue: it queues them from goroutines of
+// their own, which a flush of the queue does not wait for.
+func waitForRecoveryPosts() {
+	time.Sleep(300 * time.Millisecond)
 }
 
 // crashDuringFollowUp runs a follow-up whose run leaves work and then never comes back, as when nairid dies

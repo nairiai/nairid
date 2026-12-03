@@ -81,6 +81,22 @@ func (a *stoppableAgent) AgentName() string {
 type outbox struct {
 	mu       sync.Mutex
 	messages []models.BaseMessage
+	queue    chan<- OutgoingMessage // the sender's queue this outbox reads, for flush
+}
+
+// outboxFlush goes onto the sender's queue behind what was queued before it. The outbox closes it when it
+// gets to it.
+type outboxFlush chan struct{}
+
+// flush waits until the outbox holds every message queued before the call. The queue is first in, first out
+// and the outbox reads it alone, so nothing queued earlier can come later.
+func (o *outbox) flush() {
+	if o.queue == nil {
+		panic("flush needs the outbox of handlerWithOutbox")
+	}
+	done := make(outboxFlush)
+	o.queue <- OutgoingMessage{Data: done}
+	<-done
 }
 
 func (o *outbox) ofType(messageType string) []models.BaseMessage {

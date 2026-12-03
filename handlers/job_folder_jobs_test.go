@@ -224,11 +224,11 @@ func (f *jobFolderFixture) reply(t *testing.T, jobID, processedMessageID string)
 	}
 }
 
-// sent waits a moment for the queued messages, then gives the texts of the system messages and the reasons of
-// the job complete messages.
+// sent waits until the queue has handed over what was sent, then gives the texts of the system messages and the
+// reasons of the job complete messages.
 func (f *jobFolderFixture) sent(t *testing.T) (texts, reasons []string) {
 	t.Helper()
-	time.Sleep(300 * time.Millisecond)
+	f.outbox.flush()
 	for _, msg := range f.outbox.ofType(models.MessageTypeSystemMessage) {
 		texts = append(texts, msg.Payload.(models.SystemMessagePayload).Message)
 	}
