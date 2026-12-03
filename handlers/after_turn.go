@@ -203,8 +203,8 @@ func couldNotSaveNotice(err error) string {
 func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bool, err error) {
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 	if err != nil {
-		log.Warn("⚠️ Failed to read the work in the folder of job %s: %v", job.JobID, err)
-		return false, nil
+		log.Warn("⚠️ Failed to read the work in the folder of job %s; it stays as it is: %v", job.JobID, err)
+		return true, nil
 	}
 	if !work.Unsaved() {
 		return false, nil
