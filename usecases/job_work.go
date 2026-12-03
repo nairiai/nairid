@@ -71,6 +71,10 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		}
 		saved.Branch = branch
 	}
+	if saved.Branch != work.Branch {
+		// The work moved to a branch nairid made here, which is the job's branch from now on.
+		jobBranch = saved.Branch
+	}
 	if work.Dirty {
 		if err := g.gitClient.AddAllInWorktree(dir); err != nil {
 			return saved, fmt.Errorf("%w: %w", ErrWorkNotStaged, err)
