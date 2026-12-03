@@ -234,47 +234,72 @@ func (g *GitClient) OpenPullRequestOfBranch(dir, branch string) (*OpenPullReques
 
 func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }
 
-// PullRequestOfBranch is the PR of a branch: its open PR, or else its newest. State is "open", "merged"
-// or "closed", and "" when the branch has no PR.
-type PullRequestOfBranch struct {
-	Number int
-	State  string
+// BranchPullRequest is a PR of a branch in this repository, as GitHub reports it. State is "open",
+// "merged" or "closed". HeadCommit is the PR's last commit, which GitHub keeps after the branch is gone.
+type BranchPullRequest struct {
+	Number            int       `json:"number"`
+	State             string    `json:"state"`
+	CreatedAt         time.Time `json:"createdAt"`
+	HeadCommit        string    `json:"headRefOid"`
+	IsCrossRepository bool      `json:"isCrossRepository"`
 }
 
-// PullRequestOfBranch asks GitHub once for the PRs whose head is branch in this repository.
-func (g *GitClient) PullRequestOfBranch(dir, branch string) (PullRequestOfBranch, error) {
-	cmd := newRepoCommand("gh", "pr", "list", "--head="+branch, "--state=all", "--json=number,state,isCrossRepository")
+// PullRequestLookupTimeout bounds the lookup that runs before a turn.
+var PullRequestLookupTimeout = 30 * time.Second
+
+// PullRequestsOfBranch asks GitHub once for the PRs whose head is branch in this repository, newest
+// first. A PR from a fork is left out. It is not retried, and gives up after PullRequestLookupTimeout.
+func (g *GitClient) PullRequestsOfBranch(dir, branch string) ([]BranchPullRequest, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), PullRequestLookupTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=all", "--json=number,state,createdAt,headRefOid,isCrossRepository")
 	cmd.Dir = dir
-	output, err := g.executeWithRetryInDir(cmd, dir, "look up the PR of the job's branch")
+	configureFetchProcessGroup(cmd, time.Second)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("looking up the PRs of %s took longer than %s", branch, PullRequestLookupTimeout)
+	}
 	if err != nil {
-		return PullRequestOfBranch{}, fmt.Errorf("failed to look up the PR of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
+		return nil, fmt.Errorf("failed to look up the PRs of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}
 	start := bytes.IndexByte(output, '[')
 	if start < 0 {
-		return PullRequestOfBranch{}, fmt.Errorf("failed to read the PR of %s: no list in gh's answer", branch)
+		return nil, fmt.Errorf("failed to read the PRs of %s: no list in gh's answer", branch)
 	}
-	var pullRequests []struct {
-		Number            int    `json:"number"`
-		State             string `json:"state"`
-		IsCrossRepository bool   `json:"isCrossRepository"`
+	var answered []BranchPullRequest
+	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&answered); err != nil {
+		return nil, fmt.Errorf("failed to read the PRs of %s: %w", branch, err)
 	}
-	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&pullRequests); err != nil {
-		return PullRequestOfBranch{}, fmt.Errorf("failed to read the PR of %s: %w", branch, err)
-	}
-	var found PullRequestOfBranch
-	for _, pullRequest := range pullRequests {
+	var pullRequests []BranchPullRequest
+	for _, pullRequest := range answered {
 		if pullRequest.IsCrossRepository || pullRequest.Number <= 0 {
 			continue
 		}
-		state := strings.ToLower(pullRequest.State)
-		if state == "open" {
-			return PullRequestOfBranch{Number: pullRequest.Number, State: state}, nil
-		}
-		if found.Number == 0 {
-			found = PullRequestOfBranch{Number: pullRequest.Number, State: state}
+		pullRequest.State = strings.ToLower(pullRequest.State)
+		pullRequests = append(pullRequests, pullRequest)
+	}
+	return pullRequests, nil
+}
+
+// CommitsNotOnGitHub counts the commits of branch that no branch of origin holds, as git last saw
+// origin, and that are not in the history of keptByGitHub (commits GitHub keeps, like a PR's last
+// commit; one git does not have is skipped). Without ownCopy, origin's copy of branch itself does not count.
+func (g *GitClient) CommitsNotOnGitHub(dir, branch string, ownCopy bool, keptByGitHub ...string) (int, error) {
+	args := []string{"rev-list", "--count", "--ignore-missing", "refs/heads/" + branch, "--not"}
+	if !ownCopy {
+		args = append(args, "--exclude=origin/"+branch)
+	}
+	args = append(args, "--remotes=origin")
+	for _, commit := range keptByGitHub {
+		if commit != "" {
+			args = append(args, commit)
 		}
 	}
-	return found, nil
+	count, err := repoGitOutput(dir, args...)
+	if err != nil {
+		return 0, fmt.Errorf("failed to count the commits of %s that are not on GitHub: %w", branch, err)
+	}
+	return strconv.Atoi(count)
 }
 
 // CheckoutNewBranchFromOrigin makes branch at origin's base in dir and switches dir to it. The new
