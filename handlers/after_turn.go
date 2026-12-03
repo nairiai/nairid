@@ -430,18 +430,19 @@ func (mh *MessageHandler) saveBeforeJobEnds(ctx context.Context, job models.JobD
 
 // keepBeforeJobEnds keeps on the agent the work of a job that ends with it not on GitHub: its commits on
 // its branch and its files set aside under its id. The shared repository then leaves the job's branch for
-// the default branch, so the next job there does not find that branch and save it as its own.
+// the default branch, so the next job there does not find that branch and save it as its own. While a turn
+// runs there, the shared repository is the turn's and stays as it is.
 func (mh *MessageHandler) keepBeforeJobEnds(job models.JobData) {
 	if job.WorktreePath != "" {
 		mh.setAsideBeforeRemoval(job, job.JobID)
 		return
 	}
-	if _, err := mh.gitUseCase.SetWorkAside("", job.JobID); err != nil {
-		log.Error("❌ Failed to set aside the files of job %s: %v", job.JobID, err)
+	if mh.turns.AnyRunning() {
+		log.Warn("⚠️ A turn runs in the shared repository; it stays as it is, on the branch of job %s", job.JobID)
 		return
 	}
-	if mh.turns.AnyRunning() {
-		log.Warn("⚠️ A turn runs in the shared repository; it stays on the branch of job %s", job.JobID)
+	if _, err := mh.gitUseCase.SetWorkAside("", job.JobID); err != nil {
+		log.Error("❌ Failed to set aside the files of job %s: %v", job.JobID, err)
 		return
 	}
 	if err := mh.gitUseCase.LeaveForDefaultBranch(); err != nil {
