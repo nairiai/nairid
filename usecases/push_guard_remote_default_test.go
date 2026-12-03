@@ -85,7 +85,7 @@ func TestPushGuard_AnAskThatHangsIsBounded(t *testing.T) {
 }
 
 // The cost: a push of another branch by the coding tool asks the remote once more and goes through as before.
-// nairid's own push does not run the check, so it asks nothing.
+// nairid's own push does not run the check: it asks the remote as often as it does with no hook at all.
 func TestPushGuard_APushOfAnotherBranchAsksTheRemoteOnce(t *testing.T) {
 	r := newGuardedRepo(t, "main")
 	r.useCase.InstallPushGuard()
@@ -114,11 +114,20 @@ func TestPushGuard_APushOfAnotherBranchAsksTheRemoteOnce(t *testing.T) {
 		t.Errorf("the coding tool's push asked the remote %d times, want 1", got)
 	}
 
-	r.git(r.repo, "commit", "-q", "--allow-empty", "-m", "more agent work")
-	if err := r.client.PushBranch("nairid/job", "nairid/job"); err != nil {
+	nairidsOwnPushAsks := func() int {
+		t.Helper()
+		before := countAsks()
+		r.git(r.repo, "commit", "-q", "--allow-empty", "-m", "more agent work")
+		if err := r.client.PushBranch("nairid/job", "nairid/job"); err != nil {
+			t.Fatal(err)
+		}
+		return countAsks() - before
+	}
+	withHook := nairidsOwnPushAsks()
+	if err := os.Remove(r.hookPath()); err != nil {
 		t.Fatal(err)
 	}
-	if got := countAsks(); got != 1 {
-		t.Errorf("nairid's own push asked the remote %d times, want none", got-1)
+	if withoutHook := nairidsOwnPushAsks(); withHook != withoutHook {
+		t.Errorf("nairid's own push asked the remote %d times with the hook and %d times without", withHook, withoutHook)
 	}
 }
