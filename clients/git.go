@@ -3,6 +3,7 @@ package clients
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -164,9 +165,17 @@ func (g *GitClient) CheckoutBranch(branchName string) error {
 func (g *GitClient) PullLatest() error {
 	log.Info("📋 Starting to pull latest changes")
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
+	// plain rebase pull refuses, so the job could never resume.
+	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
+	if err == nil {
+		// Returned as is: the error reaches the user, and the pull output is logged inside.
+		if err := g.recoverAutostashConflict(cmd.Dir, output); err != nil {
+			return err
+		}
+	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -1602,9 +1611,17 @@ func (g *GitClient) CleanUntrackedInWorktree(worktreePath string) error {
 func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	log.Info("📋 Starting to pull latest changes in worktree: %s", worktreePath)
 
-	cmd := newRepoCommand("git", "pull", "--rebase")
+	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
+	// plain rebase pull refuses, so the job could never resume.
+	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
+	if err == nil {
+		// Returned as is: the error reaches the user, and the pull output is logged inside.
+		if err := g.recoverAutostashConflict(worktreePath, output); err != nil {
+			return err
+		}
+	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -2121,4 +2138,34 @@ func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
 
 	log.Info("✅ Successfully moved worktree to %s", newPath)
 	return nil
+}
+
+// ErrAutostashConflict means the pull succeeded but re-applying the uncommitted
+// changes conflicted. The tree has been reset to the pulled HEAD and the changes
+// are kept in the stash, so the next pull starts clean. The text is shown to the user.
+var ErrAutostashConflict = errors.New("edits left by an interrupted turn conflicted with new commits on the branch and were set aside (kept in git stash). Send your message again to continue from the latest branch")
+
+// recoverAutostashConflict handles `git pull --autostash` exiting 0 while leaving
+// conflict markers behind; left alone, every later pull fails on unmerged files.
+// It checks for unmerged paths rather than parsing the output, whose wording
+// differs between git versions and between the rebase and fast-forward paths.
+func (g *GitClient) recoverAutostashConflict(dir string, pullOutput []byte) error {
+	unmerged := newRepoCommand("git", "diff", "--name-only", "--diff-filter=U")
+	unmerged.Dir = dir
+	out, err := unmerged.Output()
+	if err != nil {
+		return fmt.Errorf("checking for unmerged files after pull: %w", err)
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return nil
+	}
+	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash\nOutput: %s", dir, string(pullOutput))
+
+	reset := newRepoCommand("git", "reset", "--hard", "HEAD")
+	reset.Dir = dir
+	if out, err := reset.CombinedOutput(); err != nil {
+		log.Error("❌ Resetting the conflicted tree in %s failed: %v\nOutput: %s", dir, err, string(out))
+		return fmt.Errorf("%w; resetting the conflicted tree failed: %v", ErrAutostashConflict, err)
+	}
+	return ErrAutostashConflict
 }
