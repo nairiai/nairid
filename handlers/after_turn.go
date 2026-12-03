@@ -73,7 +73,9 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 	filesPutAway := !saved.FilesLeft
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
-		filesPutAway = saved.FilesLeft && mh.setAsideJobFiles(job)
+		if saved.FilesLeft {
+			filesPutAway = mh.setAsideJobFiles(job)
+		}
 	}
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
