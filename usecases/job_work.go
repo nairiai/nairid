@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -43,6 +44,12 @@ type SavedWork struct {
 // the branch nairid made for the job. released is asked right before the commit and the push. Nothing
 // is forced, and whatever fails leaves the work in the folder. With nothing to save, nothing moves.
 func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
+	return g.SaveJobWorkWithin(context.Background(), dir, jobBranch, commitMessage, released)
+}
+
+// SaveJobWorkWithin is SaveJobWork whose push is stopped once ctx ends. The work then stays in the
+// folder, committed on its branch. Once ctx has ended, nothing in the folder is changed.
+func (g *GitUseCase) SaveJobWorkWithin(ctx context.Context, dir, jobBranch, commitMessage string, released func() bool) (SavedWork, error) {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
 		return SavedWork{Branch: jobBranch}, nil
@@ -61,6 +68,9 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 		return SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}, ErrJobReleased
 	}
 	saved := SavedWork{Branch: jobBranch, FilesLeft: work.Dirty}
+	if err := ctx.Err(); err != nil {
+		return saved, fmt.Errorf("no time was left to save the work: %w", err)
+	}
 	var target *clients.PushTarget
 	if work.Branch != "" {
 		branch, pushTarget, err := g.branchToPush(dir, work.Branch, jobBranch)
@@ -91,7 +101,7 @@ func (g *GitUseCase) SaveJobWork(dir, jobBranch, commitMessage string, released 
 	if released != nil && released() {
 		return saved, ErrJobReleased
 	}
-	if err := g.gitClient.PushBranchFromWorktree(dir, saved.Branch, jobBranch, target); err != nil {
+	if err := g.gitClient.PushBranchFromWorktreeWithin(ctx, dir, saved.Branch, jobBranch, target); err != nil {
 		return saved, fmt.Errorf("%w: %w", ErrPushRefused, err)
 	}
 	saved.Pushed = true
@@ -175,6 +185,12 @@ func (g *GitUseCase) SetWorkAside(dir, owner string) (bool, error) {
 	return g.gitClient.SetAsideIn(g.folder(dir), owner)
 }
 
+// KeepCommitsOnNoBranch keeps the commit dir is on under nairid's kept refs, for a folder on no branch
+// that is about to be removed.
+func (g *GitUseCase) KeepCommitsOnNoBranch(dir string) error {
+	return g.gitClient.KeepHeadIn(g.folder(dir))
+}
+
 // BringWorkBack puts owner's set-aside work back into dir, oldest first, only while dir holds nothing
 // else. Either every piece goes back and only then are their refs dropped, or the folder is brought
 // back to what it held before and every piece is returned, still set aside.
@@ -241,7 +257,12 @@ func (g *GitUseCase) SaveSetAsideOnNewBranch(dir string, piece clients.SetAsideW
 
 // OpenPullRequestOfBranch asks GitHub for the open PR of branch, from dir.
 func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenPullRequest, error) {
-	return g.gitClient.OpenPullRequestOfBranch(g.folder(dir), branch)
+	return g.OpenPullRequestOfBranchWithin(context.Background(), dir, branch)
+}
+
+// OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends.
+func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*clients.OpenPullRequest, error) {
+	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -73,21 +74,21 @@ var errFolderNotSafe = errors.New("the folder holds work that could not be set a
 // is told what happened. nairid opens no PR. Nothing here fails the turn. It reports whether work that is
 // not on GitHub is still in the folder.
 func (mh *MessageHandler) saveWorkAndLookUpPR(job models.JobData, processedMessageID, commitMessage string) (workLeft bool) {
-	return mh.saveWork(job, processedMessageID, commitMessage, true)
+	return mh.saveWork(context.Background(), job, processedMessageID, commitMessage, true)
 }
 
 // retrySave tries once more to save work whose turn already told its thread that it could not be
 // saved. A failure again is not told again, so a turn that waits and comes back does not repeat it.
 func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
-	return mh.saveWork(job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false)
+	return mh.saveWork(context.Background(), job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, false)
 }
 
-func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
+func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
 		return false
 	}
 	if usesJobFolder(&job) {
-		return mh.saveJobFolderWork(job, processedMessageID, commitMessage, tellFailure)
+		return mh.saveJobFolderWork(ctx, job, processedMessageID, commitMessage, tellFailure)
 	}
 	if job.Mode == models.AgentModeAsk {
 		mh.warnAboutLookOnlyChanges(job, processedMessageID)
@@ -99,7 +100,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 		log.Info("🔁 Job %s went to another agent; nothing is saved for it", job.JobID)
 		return true
 	}
-	saved, saveErr := mh.gitUseCase.SaveJobWork(job.WorktreePath, job.BranchName, commitMessage, released)
+	saved, saveErr := mh.gitUseCase.SaveJobWorkWithin(ctx, job.WorktreePath, job.BranchName, commitMessage, released)
 	if errors.Is(saveErr, usecases.ErrJobReleased) {
 		log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", job.JobID)
 		return true
@@ -122,7 +123,7 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
 	if saved.Branch != "" {
-		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranch(job.WorktreePath, saved.Branch)
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchWithin(ctx, job.WorktreePath, saved.Branch)
 	}
 	if lookupErr != nil {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
@@ -250,7 +251,7 @@ func (mh *MessageHandler) keepWorkInJobFolder(job models.JobData) (keepFolder bo
 	if !work.Unsaved() {
 		return false, nil
 	}
-	jobsWork := job.MayHoldUnsavedWork() && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
+	jobsWork := ownsFolderWork(job, work) && job.Mode != models.AgentModeAsk && !mh.turns.isReleased(job.JobID)
 	if work.Dirty && (!jobsWork || job.FilesPutAway) {
 		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
 			log.Error("❌ Failed to set aside the files in the folder of job %s: %v", job.JobID, err)
@@ -332,7 +333,7 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 		return nil
 	}
 	owner := mh.ownerOfSharedClone()
-	ownersWork := owner != nil && owner.Mode != models.AgentModeAsk && !mh.turns.isReleased(owner.JobID)
+	ownersWork := owner != nil && ownsFolderWork(*owner, work) && owner.Mode != models.AgentModeAsk && !mh.turns.isReleased(owner.JobID)
 	if work.Dirty && (!ownersWork || owner.FilesPutAway) {
 		log.Info("📦 Setting aside files in the repository that are no job's work to save")
 		if _, err := mh.gitUseCase.SetWorkAside("", usecases.NoJob); err != nil {
@@ -356,19 +357,38 @@ func (mh *MessageHandler) keepWorkInSharedClone() error {
 }
 
 // ownerOfSharedClone is the job whose turn was the last in the repository that all jobs share, while
-// that turn may have left work that is not on GitHub. That holds across a restart and an update.
+// that turn may have left work that is not on GitHub. That holds across a restart and an update. Two
+// turns that began at the same time leave no owner.
 func (mh *MessageHandler) ownerOfSharedClone() *models.JobData {
 	var last *models.JobData
+	tied := false
 	for _, job := range mh.appState.GetAllJobs() {
-		if job.WorktreePath == "" && (last == nil || job.TurnBeganAt().After(last.TurnBeganAt())) {
+		if job.WorktreePath != "" {
+			continue
+		}
+		switch {
+		case last == nil || job.TurnBeganAt().After(last.TurnBeganAt()):
 			found := job
-			last = &found
+			last, tied = &found, false
+		case job.TurnBeganAt().Equal(last.TurnBeganAt()):
+			tied = true
 		}
 	}
-	if last == nil || !last.MayHoldUnsavedWork() {
+	if last == nil || tied || !last.MayHoldUnsavedWork() {
 		return nil
 	}
 	return last
+}
+
+// ownsFolderWork says whether the work in a job's folder is the job's to save. A job this version marked
+// as maybe leaving work that is not on GitHub owns it. A turn 0.0.143 or earlier left in progress owns it only
+// while the folder is on the job's own stored branch, a branch nairid made for the job: on any other
+// branch, or on none, the work may be another job's or a person's.
+func ownsFolderWork(job models.JobData, work clients.FolderWork) bool {
+	if job.UnsavedWork {
+		return true
+	}
+	return job.TurnCutShortOnAnOlderVersion() && work.Branch == job.BranchName && clients.IsJobBranchName(work.Branch)
 }
 
 // bringBackJobWork puts the job's files that an earlier turn set aside back into the shared repository.
@@ -400,47 +420,93 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 	}
 }
 
-// saveBeforeJobEnds tries the save once more before a job ends and its folder may be removed. Files
-// that still cannot be committed are set aside under the job's id, which outlives the folder. The
-// shared repository of one job at a time is saved only while this job owns its work and no turn runs.
-func (mh *MessageHandler) saveBeforeJobEnds(job models.JobData) {
-	if usesJobFolder(&job) && mh.appState.GetRepositoryContext().IsRepoMode {
-		mh.saveJobFolderBeforeItEnds(job, mh.sendNotice)
+// saveBeforeJobEnds tries the save once more before a job ends and its folder may be removed, and stops
+// its push and PR lookup once ctx ends. Files that still cannot be committed are set aside under the
+// job's id, which outlives the folder, and with tellFailure the thread is told that the work could not be
+// saved. A job laid out in a job folder goes through its own safety net.
+func (mh *MessageHandler) saveBeforeJobEnds(ctx context.Context, job models.JobData, tellFailure bool) {
+	if usesJobFolder(&job) {
+		if mh.appState.GetRepositoryContext().IsRepoMode {
+			mh.saveJobFolderBeforeItEnds(ctx, job, mh.sendNotice)
+		}
 		return
 	}
-	if usesJobFolder(&job) || !job.MayHoldUnsavedWork() || job.Mode == models.AgentModeAsk || !mh.appState.GetRepositoryContext().IsRepoMode {
-		return
-	}
-	if job.WorktreePath == "" {
-		if owner := mh.ownerOfSharedClone(); owner == nil || owner.JobID != job.JobID || mh.turns.AnyRunning() {
-			return
-		}
-	}
-	if job.FilesPutAway {
-		if work, err := mh.gitUseCase.FolderWork(job.WorktreePath); err == nil && work.Dirty {
-			if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
-				log.Error("❌ Failed to set aside files that are not job %s's: %v", job.JobID, err)
-				return
-			}
-		}
-	}
-	if mh.retrySave(job) {
-		mh.setAsideBeforeRemoval(job)
+	if mh.jobsWorkBeforeItEnds(job) && mh.saveWork(ctx, job, job.ProcessedMessageID, usecases.SavedWorkCommitMessage, tellFailure) {
+		mh.setAsideBeforeRemoval(job, job.JobID)
 	}
 }
 
-// setAsideBeforeRemoval sets aside the files of a job folder that is about to be removed, under the
-// job's id.
-func (mh *MessageHandler) setAsideBeforeRemoval(job models.JobData) {
+// keepBeforeJobEnds is saveBeforeJobEnds without GitHub: the job's work stays on the agent, its commits
+// on its branch and its files set aside under its id.
+func (mh *MessageHandler) keepBeforeJobEnds(job models.JobData) {
+	if !mh.jobsWorkBeforeItEnds(job) {
+		return
+	}
+	if job.WorktreePath != "" {
+		mh.setAsideBeforeRemoval(job, job.JobID)
+	} else if _, err := mh.gitUseCase.SetWorkAside("", job.JobID); err != nil {
+		log.Error("❌ Failed to set aside the files of job %s: %v", job.JobID, err)
+	}
+}
+
+// jobsWorkBeforeItEnds says whether the job's folder may hold work of the job to save before the job ends.
+// The shared repository of one job at a time holds it only while this job owns its work and no turn runs.
+// Files of a look-only job, and work the job does not own, in a job folder about to go are set aside as no
+// job's, never pushed.
+func (mh *MessageHandler) jobsWorkBeforeItEnds(job models.JobData) bool {
+	if usesJobFolder(&job) || !mh.appState.GetRepositoryContext().IsRepoMode {
+		return false
+	}
+	if job.Mode == models.AgentModeAsk {
+		mh.setAsideBeforeRemoval(job, usecases.NoJob)
+		return false
+	}
+	if !job.MayHoldUnsavedWork() {
+		return false
+	}
+	if job.WorktreePath == "" {
+		if owner := mh.ownerOfSharedClone(); owner == nil || owner.JobID != job.JobID || mh.turns.AnyRunning() {
+			return false
+		}
+	}
+	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
+	if err != nil {
+		return true
+	}
+	if !ownsFolderWork(job, work) {
+		log.Info("📦 The folder of job %s is not on its own branch; its work is kept, not saved", job.JobID)
+		mh.setAsideBeforeRemoval(job, usecases.NoJob)
+		return false
+	}
+	if job.FilesPutAway && work.Dirty {
+		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, usecases.NoJob); err != nil {
+			log.Error("❌ Failed to set aside files that are not job %s's: %v", job.JobID, err)
+			return false
+		}
+	}
+	return true
+}
+
+// setAsideBeforeRemoval keeps what a job folder that is about to be removed holds and GitHub does not:
+// its files set aside under owner, and commits on no branch under nairid's kept refs.
+func (mh *MessageHandler) setAsideBeforeRemoval(job models.JobData, owner string) {
 	if usesJobFolder(&job) || job.WorktreePath == "" {
 		return
 	}
 	work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
-	if err != nil || !work.Dirty {
+	if err != nil {
 		return
 	}
-	if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, job.JobID); err != nil {
-		log.Error("❌ Failed to set aside the files of job %s before its folder is removed: %v", job.JobID, err)
+	if work.Dirty {
+		if _, err := mh.gitUseCase.SetWorkAside(job.WorktreePath, owner); err != nil {
+			log.Error("❌ Failed to set aside the files of job %s before its folder is removed: %v", job.JobID, err)
+		}
+		return
+	}
+	if work.Branch == "" && work.Unpushed {
+		if err := mh.gitUseCase.KeepCommitsOnNoBranch(job.WorktreePath); err != nil {
+			log.Error("❌ Failed to keep the commits of job %s that are on no branch before its folder is removed: %v", job.JobID, err)
+		}
 	}
 }
 

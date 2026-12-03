@@ -108,7 +108,7 @@ func (mh *MessageHandler) jobFolderCanGoOn(job *models.JobData) bool {
 func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 	log.Warn("⚠️ Job %s cannot go on, this agent no longer has all its repo folders; ending it", jobID)
 	if job, exists := mh.appState.GetJobData(jobID); exists && usesJobFolder(job) && mh.appState.GetRepositoryContext().IsRepoMode {
-		mh.saveJobFolderBeforeItEnds(*job, mh.sendNotice)
+		mh.saveJobFolderBeforeItEnds(context.Background(), *job, mh.sendNotice)
 	}
 	if err := mh.sendJobCompleteMessage(jobID, jobFolderJobEndsText); err != nil {
 		return err

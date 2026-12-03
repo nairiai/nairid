@@ -314,10 +314,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	// A start run again with several jobs at a time makes the job a new folder: the work its cut turn left
-	// in the old one is saved first.
+	// in the old one is saved first. The job goes on, so a failed save is told.
 	if inJobFolder == nil && previous != nil && !usesJobFolder(previous) && previous.WorktreePath != "" &&
 		mh.gitUseCase.ShouldUseWorktrees() && mh.gitUseCase.WorktreeExists(previous.WorktreePath) {
-		mh.saveBeforeJobEnds(*previous)
+		mh.saveBeforeJobEnds(context.Background(), *previous, true)
 		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
 			previous = job
 			secureModeTold = previous.SecureModeTold
@@ -1097,7 +1097,7 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 			log.Info("⏳ Job %s changed during its idle check, retrying at the next check", jobID)
 			return nil
 		}
-		mh.saveBeforeJobEnds(*current)
+		mh.saveBeforeJobEnds(context.Background(), *current, false)
 
 		if err := mh.sendJobCompleteMessage(jobID, reason); err != nil {
 			log.Error("❌ Failed to send job complete message for job %s: %v", jobID, err)
