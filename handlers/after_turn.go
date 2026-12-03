@@ -70,6 +70,12 @@ func (mh *MessageHandler) saveWork(job models.JobData, processedMessageID, commi
 		log.Info("🔁 Job %s went to another agent before its work was pushed; nothing is pushed for it", job.JobID)
 		return true
 	}
+	if saved.Pushed && saved.Branch != job.BranchName {
+		// Stored before the PR lookup, so a stop during that GitHub call does not lose the pushed branch.
+		if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) { stored.BranchName = saved.Branch }); err != nil {
+			log.Error("❌ Failed to store branch %s of job %s: %v", saved.Branch, job.JobID, err)
+		}
+	}
 	filesPutAway := !saved.FilesLeft
 	if saveErr != nil {
 		log.Error("❌ Failed to save the work of job %s: %v", job.JobID, saveErr)
