@@ -411,3 +411,46 @@ func TestAnAgentBackOnTheDefaultBranchAfterItsPRMakesNoNewBranch(t *testing.T) {
 		t.Errorf("branches changed from %q to %q", branchesBefore, after)
 	}
 }
+
+// In secure mode the first work-saved notice of a job says why the agent did not push and how to allow
+// it; later notices of the job do not repeat that.
+func TestSecureModeIsExplainedOncePerJob(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "1", agent)
+	r.handler.SetSecureMode(true)
+	agent.turns = []func(string){writeIn(t, "one.txt"), writeIn(t, "two.txt")}
+
+	first := r.start("j1", "cmsg_1", models.AgentModeExecute)
+	second := r.reply("j1", "cmsg_2")
+
+	branch := r.job("j1").BranchName
+	saved := "Work saved on branch " + branch + ". No PR is open."
+	explained := saved + " This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"
+	if len(first) != 1 || first[0] != explained {
+		t.Errorf("first notices %q, want %q", first, explained)
+	}
+	if len(second) != 1 || second[0] != saved {
+		t.Errorf("second notices %q, want %q", second, saved)
+	}
+}
+
+// A change inside a submodule's own folder is that repository's, not the job's to save, so it does not
+// bring a notice at every turn.
+func TestAChangeInsideASubmoduleBringsNoNotice(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "1", agent)
+	sub := t.TempDir()
+	r.git(sub, "init", "-q", "-b", "main")
+	r.git(sub, "commit", "-q", "--allow-empty", "-m", "sub")
+	r.git(r.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub")
+	r.git(r.repo, "commit", "-q", "-m", "add sub")
+	r.git(r.repo, "push", "-q", "origin", "main")
+	agent.turns = []func(string){func(dir string) { writeIn(t, "inside.txt")(filepath.Join(dir, "sub")) }, func(string) {}}
+
+	first := r.start("j1", "cmsg_1", models.AgentModeExecute)
+	second := r.reply("j1", "cmsg_2")
+
+	if len(first)+len(second) != 0 {
+		t.Errorf("notices %q %q, want none", first, second)
+	}
+}

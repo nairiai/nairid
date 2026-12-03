@@ -1,8 +1,13 @@
 package usecases
 
 import (
+	"bytes"
+	"log/slog"
+	"os"
+	"strings"
 	"testing"
 
+	"nairid/core/log"
 	"nairid/models"
 )
 
@@ -91,4 +96,29 @@ func TestDeleteLocalBranchKeepsABranchWithCommitsNotOnGitHub(t *testing.T) {
 	}
 
 	r.requireBranchKept("nairid/pool-ready-1")
+}
+
+// A kept branch is logged once per process, as a warning, not at every clean-up as an error.
+func TestAKeptBranchIsLoggedOnceAndNotAsAnError(t *testing.T) {
+	r := newPushRuleRepo(t, "main")
+	r.branchWithAnUnpushedCommit("nairid/logged-once-20261101-120000")
+	var logged bytes.Buffer
+	log.SetWriterWithLevel(&logged, slog.LevelInfo)
+	t.Cleanup(func() { log.SetWriterWithLevel(os.Stdout, slog.Level(1000)) })
+
+	for range 2 {
+		if err := r.uc.CleanupStaleBranches(); err != nil {
+			t.Fatalf("CleanupStaleBranches: %v", err)
+		}
+	}
+
+	if n := strings.Count(logged.String(), "Keeping branch nairid/logged-once-20261101-120000"); n != 1 {
+		t.Errorf("logged %d times, want once", n)
+	}
+	for _, line := range strings.Split(logged.String(), "\n") {
+		if strings.Contains(line, "level=ERROR") && strings.Contains(line, "logged-once") {
+			t.Errorf("logged as an error: %s", line)
+		}
+	}
+	r.requireBranchKept("nairid/logged-once-20261101-120000")
 }
