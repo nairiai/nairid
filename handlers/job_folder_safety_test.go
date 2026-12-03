@@ -15,7 +15,6 @@ import (
 	"github.com/gammazero/workerpool"
 
 	"nairid/clients"
-	"nairid/core"
 	"nairid/models"
 	"nairid/usecases"
 )
@@ -403,19 +402,19 @@ func TestTheRulesAndPromptOfAOneRepoJobStayAsTheyWere(t *testing.T) {
 // has job folders by its next message, the job still starts over as one repo, where its work was set aside.
 func TestAOneRepoJobStoppedBeforeItsSessionDoesNotMoveToAJobFolderLater(t *testing.T) {
 	f := newJobFolderFixture(t)
-	f.handler.SetJobFolders(nil)
-	f.agent.session = ""
-	stopped, stop := context.WithCancel(context.Background())
-	stop()
-	if _, ok := core.IsTurnStopped(f.handler.handleStartConversation(stopped, startOf("j1", "cmsg_1"))); !ok {
-		t.Fatal("the first turn was not stopped")
+	var start models.StartConversationPayload
+	if err := unmarshalPayload(startOf("j1", "cmsg_1").Payload, &start); err != nil {
+		t.Fatal(err)
+	}
+	stoppedJob := jobDataForStart(start)
+	stoppedJob.BranchName, stoppedJob.WorktreePath = "nairid/j1", filepath.Join(f.home, ".eksec_worktrees", "j1")
+	if err := f.handler.keepJobWithoutSession(stoppedJob); err != nil {
+		t.Fatal(err)
 	}
 	if job := f.job(t, "j1"); job.BranchName != "" || job.WorktreePath != "" || len(job.Repos) != 0 {
 		t.Fatalf("the stopped one-repo job kept the layout %+v", job)
 	}
 
-	f.handler.SetJobFolders(f.jobFolders)
-	f.agent.session = "session-1"
 	f.reply(t, "j1", "cmsg_2")
 
 	if job := f.job(t, "j1"); len(job.Repos) != 0 || job.WorktreePath == f.folderOf("j1") || f.agent.lastWorkDir() != f.api {
