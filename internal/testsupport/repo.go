@@ -10,9 +10,10 @@ import (
 	"testing"
 )
 
-// isolatedGitEnv runs git with no user or system config and the tests' identity.
+// isolatedGitEnv runs git with no user or system config, no automatic maintenance and the tests' identity.
 var isolatedGitEnv = []string{
 	"GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_CONFIG_NOSYSTEM=1",
+	"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
 	"GIT_AUTHOR_NAME=test", "GIT_COMMITTER_NAME=test",
 	"GIT_AUTHOR_EMAIL=test@example.com", "GIT_COMMITTER_EMAIL=test@example.com",
 }
@@ -24,9 +25,11 @@ var repoOnBareRemoteTemplate struct {
 }
 
 // RepoOnBareRemote fills the empty folders remote and repo as these commands do, run with no user or system
-// config: remote is a bare repo whose main holds one empty commit, and repo is on main and tracks origin/main.
+// config and no automatic maintenance: remote is a bare repo whose main holds one empty commit, and repo is on
+// main and tracks origin/main. A push reaches remote with none of the pusher's config, so remote keeps its own.
 //
 //	git -C <remote> init -q --bare -b main
+//	git -C <remote> config maintenance.auto false
 //	git -C <repo> init -q -b main
 //	git -C <repo> commit -q --allow-empty -m base
 //	git -C <repo> remote add origin <remote>
@@ -72,6 +75,7 @@ func makeRepoOnBareRemote(remote, repo string) error {
 		args []string
 	}{
 		{remote, []string{"init", "-q", "--bare", "-b", "main"}},
+		{remote, []string{"config", "maintenance.auto", "false"}},
 		{repo, []string{"init", "-q", "-b", "main"}},
 		{repo, []string{"commit", "-q", "--allow-empty", "-m", "base"}},
 		{repo, []string{"remote", "add", "origin", remote}},

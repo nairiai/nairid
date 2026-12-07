@@ -1,6 +1,7 @@
 package testsupport
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -12,8 +13,9 @@ import (
 
 // FakeAgentUser lets the commands nairid runs as the agent user run here. Its sudo drops "-n -u <user>" and
 // records each call. Its git records each call, the HOME it runs with and its GH_TOKEN, then runs the real
-// git with no system config, the file transport only, and https://github.com/<owner>/<repo>.git read from
-// MakeRemote's bare repos, so nothing leaves this machine. Its df shows a disk 50% full, or as set.
+// git with no system config, no automatic maintenance, the file transport only, and
+// https://github.com/<owner>/<repo>.git read from MakeRemote's bare repos, so nothing leaves this machine. Its
+// df shows a disk 50% full, or as set.
 type FakeAgentUser struct {
 	dir     string
 	remotes string
@@ -35,7 +37,10 @@ func InstallFakeAgentUser(t *testing.T, gitConfig ...string) *FakeAgentUser {
 	}
 	sudo := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + quote(f.record("sudo")) + "\n" +
 		"[ \"$1\" = -n ] && shift\n[ \"$1\" = -u ] || exit 97\nshift 2\nexec \"$@\"\n"
-	configArgs := []string{"-c", quote("url.file://" + f.remotes + "/.insteadOf=https://github.com/")}
+	configArgs := []string{
+		"-c", "maintenance.auto=false",
+		"-c", quote("url.file://" + f.remotes + "/.insteadOf=https://github.com/"),
+	}
 	for _, entry := range gitConfig {
 		configArgs = append(configArgs, "-c", quote(entry))
 	}
@@ -141,7 +146,8 @@ func PutFirstOnPath(t *testing.T, name, script string) {
 // GitPath is the fake git, for a wrapper put before it on PATH.
 func (f *FakeAgentUser) GitPath() string { return filepath.Join(f.dir, "bin", "git") }
 
-// FilesHolding lists the files under dir whose content holds text.
+// FilesHolding lists the files under dir whose content holds text. A file removed between the listing of its
+// folder and its read, as git's lock files are, holds nothing.
 func FilesHolding(t *testing.T, dir, text string) []string {
 	t.Helper()
 	var found []string
@@ -150,6 +156,9 @@ func FilesHolding(t *testing.T, dir, text string) []string {
 			return err
 		}
 		data, err := os.ReadFile(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
 		if err == nil && strings.Contains(string(data), text) {
 			found = append(found, path)
 		}
