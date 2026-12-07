@@ -323,6 +323,8 @@ func RestoreAppState(statePath string) (*models.AppState, string, error) {
 
 	for jobID, jobData := range loadedState.Jobs {
 		log.Info("📥 Restored job state: %s (branch: %s, session: %s)", jobID, jobData.BranchName, jobData.ClaudeSessionID)
+		// Older versions saved any thread link they were sent.
+		jobData.MessageLink = plainLinkOrNone(jobID, jobData.MessageLink)
 	}
 	for _, queuedMsg := range loadedState.QueuedMessages {
 		log.Info("📥 Restored queued message: %s (job: %s, type: %s)", queuedMsg.ProcessedMessageID, queuedMsg.JobID, queuedMsg.MessageType)

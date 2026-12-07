@@ -249,6 +249,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		return fmt.Errorf("failed to unmarshal start conversation payload: %w", err)
 	}
 
+	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
 	jobData, exists := mh.appState.GetJobData(payload.JobID)
 	if exists {
 		payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
@@ -619,6 +620,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		return errLeftForPoller
 	}
 
+	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
 	// The job keeps the first thread link it got, across replies and restarts.
 	payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
 

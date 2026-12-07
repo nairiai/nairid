@@ -198,7 +198,7 @@ func jobDataForStart(start models.StartConversationPayload) models.JobData {
 		JobID:              start.JobID,
 		LastMessage:        start.Message,
 		ProcessedMessageID: start.ProcessedMessageID,
-		MessageLink:        start.MessageLink,
+		MessageLink:        plainLinkOrNone(start.JobID, start.MessageLink),
 		Mode:               start.Mode,
 		SystemPrompt:       start.SystemPrompt,
 		ReasoningEffort:    start.ReasoningEffort,
