@@ -631,7 +631,8 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 	}
 	if why := f.notSafeToLose(root, rootPath, name); why != "" {
 		if f.firstKeep(name) {
-			log.Warn("⚠️ Keeping the job folder %s that no job owns: %s. It stays until someone removes it", name, why)
+			log.Warn("⚠️ Keeping the job folder %s that no job owns: %s. It stays until someone removes it. "+
+				"Its files take %s", name, why, sizeOnDisk(root, name))
 		}
 		return false, nil
 	}
@@ -644,11 +645,12 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 	return true, removeJobFolderIn(root, rootPath, name)
 }
 
-// notSafeToLose walks what is on disk in the job folder name, without asking GitHub, and says why it is not
-// all safe to lose. Safe are only the rules files as nairid writes them for the agent's repos, plain files
-// that hold those bytes and nothing else, and the repo folders of the agent's repos, each in its owner folder,
-// with all their work on GitHub and no git repository of their own inside them, at any depth. A repo folder
-// that is not there holds nothing. Anything else, or anything that cannot be looked at, is not safe.
+// notSafeToLose walks what is on disk in the job folder name and says why it is not all safe to lose. Safe are
+// only the rules files as nairid writes them for the agent's repos, plain files that hold those bytes and
+// nothing else, and the repo folders of the agent's repos, each in its owner folder, with all their work on
+// GitHub (see workNotOnGitHub, the only step that may ask GitHub) and no git repository of their own inside
+// them, at any depth. A repo folder that is not there holds nothing. Anything else, or anything that cannot be
+// looked at, is not safe.
 func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
 	job, err := openDirIn(root, name)
 	if err != nil {
@@ -751,7 +753,7 @@ func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) str
 		if len(nested) > 0 {
 			return fmt.Sprintf("the repo folder of %s holds a git repository of its own, whose commits may not be on GitHub", repos[at])
 		}
-		why, err := clients.WorkNotOnGitHub(filepath.Join(jobPath, owner, entry.Name()))
+		why, err := f.workNotOnGitHub(repos[at], filepath.Join(jobPath, owner, entry.Name()))
 		if err != nil {
 			return fmt.Sprintf("the repo folder of %s could not be looked at by git", repos[at])
 		}
@@ -760,6 +762,76 @@ func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) str
 		}
 	}
 	return ""
+}
+
+// Why the commits of a repo folder whose branch is gone from origin do not count as on GitHub. They name no
+// file, so they can go in a log.
+const (
+	commitsInNoMergedPR = clients.CommitsNotOnGitHub + ", and no merged PR of its branch holds them"
+	mergedPRNotLookedUp = clients.CommitsNotOnGitHub + ", and GitHub could not be asked for a merged PR of its branch"
+)
+
+// workNotOnGitHub is clients.WorkNotOnGitHub for the repo folder dir of repo, where the commits of a merged PR of
+// the folder's branch count as on GitHub too, once that branch is gone from origin: a squash merge gives the
+// default branch new commits, and the fetch that prunes drops the deleted branch, but GitHub keeps the PR's
+// last commit. GitHub is asked only then.
+func (f *JobFolders) workNotOnGitHub(repo RepoName, dir string) (string, error) {
+	why, err := clients.WorkNotOnGitHub(dir)
+	if err != nil || why != clients.CommitsNotOnGitHub {
+		return why, err
+	}
+	at := slices.IndexFunc(f.clones, func(clone jobFolderClone) bool { return clone.name == repo })
+	branch, err := clients.BranchNotOnOrigin(dir)
+	if err != nil || branch == "" || at < 0 {
+		return why, nil
+	}
+	pullRequests, err := f.clones[at].git.PullRequestsOfBranch(dir, branch)
+	if err != nil {
+		return mergedPRNotLookedUp, nil
+	}
+	var lastCommits []string
+	for _, pullRequest := range pullRequests {
+		if pullRequest.State == "merged" {
+			lastCommits = append(lastCommits, pullRequest.HeadCommit)
+		}
+	}
+	if len(lastCommits) == 0 {
+		return commitsInNoMergedPR, nil
+	}
+	why, err = clients.WorkNotOnGitHub(dir, lastCommits...)
+	if err == nil && why == clients.CommitsNotOnGitHub {
+		return commitsInNoMergedPR, nil
+	}
+	return why, err
+}
+
+// sizeOnDisk is how much the files in the job folder name in root take, for a log line. It follows no link, and
+// says "at least" when part of the folder could not be read.
+func sizeOnDisk(root *os.Root, name string) string {
+	var size int64
+	complete := true
+	walkErr := fs.WalkDir(root.FS(), name, func(_ string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			complete = false
+			return nil
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			complete = false
+			return nil
+		}
+		size += info.Size()
+		return nil
+	})
+	const megabyte = 1 << 20
+	megabytes := (size + megabyte - 1) / megabyte
+	if walkErr != nil || !complete {
+		return fmt.Sprintf("at least %d MB", megabytes)
+	}
+	return fmt.Sprintf("%d MB", megabytes)
 }
 
 // firstKeep says whether the folder name is kept for the first time since nairid started.
