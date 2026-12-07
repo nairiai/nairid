@@ -279,9 +279,10 @@ func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bra
 }
 
 // JobCommitsOnGitHub says whether origin's copy of branch, as the clone of dir ("" for the repository itself)
-// last saw it, has commits made since the job began that the default branch does not have. It asks no remote.
+// last saw it, has commits made after the second the job began that the default branch does not have. It asks
+// no remote.
 func (g *GitUseCase) JobCommitsOnGitHub(dir, branch string, jobBegan time.Time) bool {
-	return g.gitClient.OriginBranchHasCommitsSinceIn(g.folder(dir), branch, jobBegan)
+	return g.gitClient.OriginBranchHasCommitsAfterIn(g.folder(dir), branch, jobBegan)
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.

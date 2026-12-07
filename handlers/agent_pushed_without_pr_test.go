@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"nairid/clients"
 	"nairid/internal/testsupport"
@@ -23,10 +24,18 @@ func newRepoThatKnowsItsDefault(t *testing.T, maxConcurrency string, agent *turn
 	return r
 }
 
-// commitAndPush is an agent that commits a file and pushes its branch itself, as the rules ask.
+// commitAndPush is an agent that commits a file and pushes its branch itself, as the rules ask. Git dates a
+// commit to the second, and a real agent commits seconds after its job began: the commit is dated a second on.
 func commitAndPush(t *testing.T, r *safetyNetRepo, name string) func(dir string) {
 	return func(dir string) {
-		commitIn(t, r.git, name)(dir)
+		writeIn(t, name)(dir)
+		r.git(dir, "add", name)
+		commit := exec.Command("git", "commit", "-q", "-m", "agent: "+name)
+		commit.Dir = dir
+		commit.Env = append(os.Environ(), "GIT_COMMITTER_DATE="+time.Now().Add(time.Second).Format(time.RFC3339))
+		if out, err := commit.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, out)
+		}
 		r.git(dir, "push", "-q", "-u", "origin", "HEAD")
 	}
 }
