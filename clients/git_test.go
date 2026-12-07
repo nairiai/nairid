@@ -1,7 +1,6 @@
 package clients
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -238,6 +237,14 @@ func TestCheckoutBranch_NonExistentBranch(t *testing.T) {
 func TestDeleteLocalBranch_ExistingBranch(t *testing.T) {
 	repoPath, cleanup := setupTestGitRepo(t)
 	defer cleanup()
+
+	// The branch is on the remote, so nothing of it is lost
+	remote := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "--bare", remote}, {"-C", repoPath, "remote", "add", "origin", remote}, {"-C", repoPath, "push", "-q", "-u", "origin", "HEAD"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
 
 	// Create and then delete a branch
 	branchName := "branch-to-delete"
@@ -955,49 +962,6 @@ exec "` + realGit + `" "$@"
 	}
 }
 
-func TestParsePRMergedBy(t *testing.T) {
-	tests := []struct {
-		name     string
-		json     string
-		expected string
-	}{
-		{
-			name:     "prefers full name",
-			json:     `{"mergedBy":{"id":"abc","is_bot":false,"login":"guillaumewrobel","name":"Guillaume Wrobel"}}`,
-			expected: "Guillaume Wrobel",
-		},
-		{
-			name:     "falls back to login when name empty",
-			json:     `{"mergedBy":{"login":"guillaumewrobel","name":""}}`,
-			expected: "guillaumewrobel",
-		},
-		{
-			name:     "falls back to login when name whitespace",
-			json:     `{"mergedBy":{"login":"octocat","name":"   "}}`,
-			expected: "octocat",
-		},
-		{
-			name:     "empty when mergedBy null (PR not merged)",
-			json:     `{"mergedBy":null}`,
-			expected: "",
-		},
-		{
-			name:     "empty on malformed json",
-			json:     `not json`,
-			expected: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := parsePRMergedBy([]byte(tt.json))
-			if got != tt.expected {
-				t.Errorf("parsePRMergedBy(%q) = %q, want %q", tt.json, got, tt.expected)
-			}
-		})
-	}
-}
-
 func TestRedactURLCredentials(t *testing.T) {
 	cases := map[string]string{
 		"https://x-access-token:ghs_abc123@github.com/org/repo.git": "https://github.com/org/repo.git",
@@ -1010,151 +974,5 @@ func TestRedactURLCredentials(t *testing.T) {
 		if got := RedactURLCredentials(in); got != want {
 			t.Errorf("RedactURLCredentials(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-// TestPullLatestInWorktree_ResumesWithUncommittedChanges covers a job interrupted
-// mid-edit (pod kill / OOM): the worktree is left dirty while origin moved on.
-// The pull must succeed and keep the interrupted edits, instead of failing with
-// "cannot pull with rebase: You have unstaged changes" forever.
-func TestPullLatestInWorktree_ResumesWithUncommittedChanges(t *testing.T) {
-	clonePath, _, cleanup := setupTestGitRepoWithBareOrigin(t)
-	defer cleanup()
-
-	run := func(dir string, args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-	}
-
-	run(clonePath, "checkout", "-b", "job-branch")
-	if err := os.WriteFile(filepath.Join(clonePath, "tracked.txt"), []byte("v1\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(clonePath, "add", "tracked.txt")
-	run(clonePath, "commit", "-m", "add tracked")
-	run(clonePath, "push", "-u", "origin", "job-branch")
-
-	// Origin moves ahead from a second clone.
-	other, err := os.MkdirTemp("", "git-other-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(other) }()
-	originURL, err := exec.Command("git", "-C", clonePath, "remote", "get-url", "origin").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	run("", "clone", "--branch", "job-branch", strings.TrimSpace(string(originURL)), other)
-	run(other, "config", "user.email", "test@example.com")
-	run(other, "config", "user.name", "Test User")
-	if err := os.WriteFile(filepath.Join(other, "remote.txt"), []byte("remote\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(other, "add", "remote.txt")
-	run(other, "commit", "-m", "remote change")
-	run(other, "push")
-
-	// The interrupted job's uncommitted work: one staged, one unstaged edit.
-	if err := os.WriteFile(filepath.Join(clonePath, "tracked.txt"), []byte("v2-interrupted\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(clonePath, "README.md"), []byte("staged\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	run(clonePath, "add", "README.md")
-
-	if err := NewGitClient().PullLatestInWorktree(clonePath); err != nil {
-		t.Fatalf("PullLatestInWorktree with dirty tree: %v", err)
-	}
-
-	if _, err := os.Stat(filepath.Join(clonePath, "remote.txt")); err != nil {
-		t.Errorf("remote commit not pulled: %v", err)
-	}
-	got, err := os.ReadFile(filepath.Join(clonePath, "tracked.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(got) != "v2-interrupted\n" {
-		t.Errorf("interrupted edit lost: got %q", got)
-	}
-	if out, _ := exec.Command("git", "-C", clonePath, "stash", "list").Output(); len(out) != 0 {
-		t.Errorf("autostash left an entry behind: %s", out)
-	}
-}
-
-// TestPullLatestInWorktree_AutostashConflictResetsTree covers an interrupted edit
-// to the same line the remote changed: git exits 0 but leaves conflict markers,
-// which would make every later pull fail on unmerged files.
-func TestPullLatestInWorktree_AutostashConflictResetsTree(t *testing.T) {
-	clonePath, _, cleanup := setupTestGitRepoWithBareOrigin(t)
-	defer cleanup()
-
-	run := func(dir string, args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
-		}
-	}
-	write := func(path, content string) {
-		t.Helper()
-		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	run(clonePath, "checkout", "-b", "job-branch")
-	write(filepath.Join(clonePath, "f.txt"), "base\n")
-	run(clonePath, "add", "f.txt")
-	run(clonePath, "commit", "-m", "add f")
-	run(clonePath, "push", "-u", "origin", "job-branch")
-
-	other, err := os.MkdirTemp("", "git-other-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.RemoveAll(other) }()
-	originURL, err := exec.Command("git", "-C", clonePath, "remote", "get-url", "origin").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	run("", "clone", "--branch", "job-branch", strings.TrimSpace(string(originURL)), other)
-	run(other, "config", "user.email", "test@example.com")
-	run(other, "config", "user.name", "Test User")
-	write(filepath.Join(other, "f.txt"), "remote\n")
-	run(other, "commit", "-am", "remote edit")
-	run(other, "push")
-
-	write(filepath.Join(clonePath, "f.txt"), "interrupted\n")
-
-	client := NewGitClient()
-	err = client.PullLatestInWorktree(clonePath)
-	if !errors.Is(err, ErrAutostashConflict) {
-		t.Fatalf("want ErrAutostashConflict, got %v", err)
-	}
-	// The error is shown to the user, so the git output stays in the log.
-	if err.Error() != ErrAutostashConflict.Error() {
-		t.Errorf("error carries more than the user message: %q", err)
-	}
-
-	got, _ := os.ReadFile(filepath.Join(clonePath, "f.txt"))
-	if string(got) != "remote\n" {
-		t.Errorf("tree not reset to pulled HEAD: f.txt = %q", got)
-	}
-	if out, _ := exec.Command("git", "-C", clonePath, "status", "--porcelain").Output(); len(out) != 0 {
-		t.Errorf("tree not clean after recovery: %s", out)
-	}
-	stash, _ := exec.Command("git", "-C", clonePath, "stash", "show", "-p", "stash@{0}").Output()
-	if !strings.Contains(string(stash), "+interrupted") {
-		t.Errorf("interrupted edit not kept in stash: %s", stash)
-	}
-
-	if err := client.PullLatestInWorktree(clonePath); err != nil {
-		t.Errorf("next resume pull should succeed, got %v", err)
 	}
 }

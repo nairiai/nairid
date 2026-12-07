@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -86,6 +87,9 @@ func NewDirLock(path string) (*DirLock, error) {
 	}, nil
 }
 
+// ErrDirLocked means another process holds the lock of the directory.
+var ErrDirLocked = errors.New("another eksecd instance is already running in this path")
+
 // TryLock attempts to acquire the directory lock
 // Returns nil if successful, error if lock is already held or other error occurs
 func (dl *DirLock) TryLock() error {
@@ -95,7 +99,7 @@ func (dl *DirLock) TryLock() error {
 	}
 
 	if !locked {
-		return fmt.Errorf("another eksecd instance is already running in this path")
+		return ErrDirLocked
 	}
 
 	return nil

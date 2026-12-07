@@ -55,7 +55,7 @@ func (a *stoppableAgent) run(ctx context.Context, sessionID string) (*services.C
 }
 
 func (a *stoppableAgent) StartNewConversationWithProgress(
-	ctx context.Context, prompt, systemPrompt, workDir, effort string, _ time.Duration, emitter services.ProgressEmitter,
+	ctx context.Context, prompt, systemPrompt, workDir, effort string, _ time.Duration, _ string, emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	a.startSystemPrompts = append(a.startSystemPrompts, systemPrompt)
@@ -64,7 +64,7 @@ func (a *stoppableAgent) StartNewConversationWithProgress(
 }
 
 func (a *stoppableAgent) ContinueConversationWithProgress(
-	ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, _ time.Duration, emitter services.ProgressEmitter,
+	ctx context.Context, sessionID, prompt, systemPrompt, workDir, effort string, _ time.Duration, _ string, emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return a.run(ctx, sessionID)
 }
@@ -81,6 +81,23 @@ func (a *stoppableAgent) AgentName() string {
 type outbox struct {
 	mu       sync.Mutex
 	messages []models.BaseMessage
+	arrived  []time.Time            // when each of messages reached the outbox
+	queue    chan<- OutgoingMessage // the sender's queue this outbox reads, for flush
+}
+
+// outboxFlush goes onto the sender's queue behind what was queued before it. The outbox closes it when it
+// gets to it.
+type outboxFlush chan struct{}
+
+// flush waits until the outbox holds every message queued before the call. The queue is first in, first out
+// and the outbox reads it alone, so nothing queued earlier can come later.
+func (o *outbox) flush() {
+	if o.queue == nil {
+		panic("flush needs the outbox of handlerWithOutbox")
+	}
+	done := make(outboxFlush)
+	o.queue <- OutgoingMessage{Data: done}
+	<-done
 }
 
 func (o *outbox) ofType(messageType string) []models.BaseMessage {
@@ -125,6 +142,7 @@ func newStopFixture(t *testing.T) *stopFixture {
 			if msg, ok := outgoing.Data.(models.BaseMessage); ok {
 				box.mu.Lock()
 				box.messages = append(box.messages, msg)
+				box.arrived = append(box.arrived, time.Now())
 				box.mu.Unlock()
 			}
 		}
@@ -132,7 +150,7 @@ func newStopFixture(t *testing.T) *stopFixture {
 	t.Cleanup(sender.Close)
 
 	agent := &stoppableAgent{sessionWhenDone: "session-1", started: make(chan struct{})}
-	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, agent, appState), appState, envManager, sender, apiClient)
+	handler := NewMessageHandler(agent, usecases.NewGitUseCase(nil, appState), appState, envManager, sender, apiClient)
 	return &stopFixture{handler: handler, agent: agent, outbox: box}
 }
 

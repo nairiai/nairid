@@ -35,7 +35,7 @@ func (a *timingOutAgent) killed(turn, workDir string) error {
 }
 
 func (a *timingOutAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	if len(a.turns) == 0 {
 		for name, content := range map[string]string{"README.md": "edited", "half-done.txt": "partial"} {
@@ -48,7 +48,7 @@ func (a *timingOutAgent) StartNewConversationWithProgress(
 }
 
 func (a *timingOutAgent) ContinueConversationWithProgress(
-	_ context.Context, sessionID, _, _, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	_ context.Context, sessionID, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	return nil, a.killed("continue "+sessionID, workDir)
 }
@@ -167,9 +167,9 @@ func TestReleasedStop_PushesNothingOfATurnThatTimedOutAsItLanded(t *testing.T) {
 
 	turn := handler.turns.Begin("j1")
 	handler.turns.releaseAfterTurn("j1")
-	handler.saveTimedOutWork(models.JobData{
+	handler.saveUnfinishedWork(models.JobData{
 		JobID: "j1", Mode: models.AgentModeExecute, WorktreePath: worktree, BranchName: "agent-branch", ClaudeSessionID: "session-1",
-	}, &core.ErrSessionTimeout{Timeout: time.Hour, SessionID: "session-1", Err: errors.New("signal: killed")})
+	})
 	handler.turns.End("j1", turn)
 
 	if pushed := git(repo, "ls-remote", "--heads", "origin", "agent-branch"); pushed != "" {

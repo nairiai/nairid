@@ -7,10 +7,48 @@ import (
 	"os"
 	"os/exec"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+var repoMode atomic.Bool
+
+// SetRepoMode tells agent commands whether nairid was started with a repository. Without one, the
+// tool gets nothing new about git.
+func SetRepoMode(isRepoMode bool) {
+	repoMode.Store(isRepoMode)
+}
+
+func IsRepoMode() bool {
+	return repoMode.Load()
+}
+
+// PushGuardVariable is set for the coding tool only, never for nairid's own git. nairid's pre-push hook
+// refuses a push to the default branch only when it is set. Codex drops names with KEY, SECRET or TOKEN.
+const PushGuardVariable = "NAIRI_PUSH_GUARD"
+
+// GitCeilingVariable is set for the coding tool of a job laid out in a job folder only.
+const GitCeilingVariable = "GIT_CEILING_DIRECTORIES"
+
+type gitCeilingKey struct{}
+
+// WithGitCeiling has the coding tool started with ctx run with GIT_CEILING_DIRECTORIES=dir: git run in a folder
+// below dir that is no repository says so, instead of taking a repository that dir is in.
+func WithGitCeiling(ctx context.Context, dir string) context.Context {
+	return context.WithValue(ctx, gitCeilingKey{}, dir)
+}
+
+func withGitCeiling(ctx context.Context, env []string) []string {
+	dir, _ := ctx.Value(gitCeilingKey{}).(string)
+	if dir == "" {
+		return env
+	}
+	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, GitCeilingVariable+"=") })
+	return append(env, GitCeilingVariable+"="+dir)
+}
 
 // Must outlast the whole stop signal ladder in process_unix.go; then Go kills the leader itself.
 const WaitDelayAfterCancel = 40 * time.Second
@@ -125,6 +163,10 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 	if name == "claude" {
 		filteredEnv = append(filteredEnv, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 	}
+	if repoMode.Load() {
+		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
+	}
+	filteredEnv = withGitCeiling(ctx, filteredEnv)
 
 	log.Printf("[BuildAgentCommandWithContext] execUser=%q, name=%q", execUser, name)
 
@@ -139,6 +181,9 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 
 	// Managed mode: run as specified user via sudo
 	filteredEnv = UpdateHomeForUser(filteredEnv, execUser)
+	if repoMode.Load() {
+		filteredEnv = append(filteredEnv, managedGitConfigEnv(completeGitConfigCount(filteredEnv))...)
+	}
 
 	shellCmd := buildShellCommand(name, args)
 	envArgs := make([]string, 0, len(filteredEnv)+2)

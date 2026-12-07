@@ -29,7 +29,7 @@ func newCleanupHoldFixture(t *testing.T) cleanupHoldFixture {
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	appState := models.NewAppState("agent", statePath)
 	appState.SetRepositoryContext(&models.RepositoryContext{RepoPath: mainRepo, IsRepoMode: true})
-	gitUseCase := NewGitUseCase(gitClient, nil, appState)
+	gitUseCase := NewGitUseCase(gitClient, appState)
 
 	t.Setenv("AGENT_EXEC_USER", "")
 	t.Setenv("HOME", worktreeBase)

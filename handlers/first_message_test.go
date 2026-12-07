@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,6 +24,7 @@ import (
 	"nairid/clients"
 	"nairid/core"
 	"nairid/core/env"
+	"nairid/internal/testsupport"
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
@@ -43,6 +45,7 @@ type agentRun struct {
 // recordingAgent finishes a turn at once, or fails it when told to, and records how it was run.
 type recordingAgent struct {
 	services.CLIAgent
+	name      string
 	mu        sync.Mutex
 	starts    []agentRun
 	continues []agentRun
@@ -59,7 +62,7 @@ func (a *recordingAgent) runHook(ctx context.Context, workDir string) error {
 }
 
 func (a *recordingAgent) StartNewConversationWithProgress(
-	ctx context.Context, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -75,7 +78,7 @@ func (a *recordingAgent) StartNewConversationWithProgress(
 }
 
 func (a *recordingAgent) ContinueConversationWithProgress(
-	ctx context.Context, sessionID, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ services.ProgressEmitter,
+	ctx context.Context, sessionID, prompt, systemPrompt, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -87,7 +90,7 @@ func (a *recordingAgent) ContinueConversationWithProgress(
 }
 
 func (a *recordingAgent) Model() string     { return "" }
-func (a *recordingAgent) AgentName() string { return "claude" }
+func (a *recordingAgent) AgentName() string { return cmp.Or(a.name, "claude") }
 
 func (a *recordingAgent) runs() (starts, continues []agentRun) {
 	a.mu.Lock()
@@ -171,7 +174,7 @@ func bootAgentProcess(t *testing.T, statePath, backendURL string) *agentProcess 
 	go sender.processQueue()
 	agent := &recordingAgent{session: "session-1"}
 	api := clients.NewAgentsApiClient("k", backendURL, "agent")
-	git := usecases.NewGitUseCase(nil, agent, appState)
+	git := usecases.NewGitUseCase(nil, appState)
 	return &agentProcess{
 		statePath: statePath,
 		state:     appState,
@@ -653,9 +656,7 @@ func TestASecondStartForAJobWhoseWorkspaceIsGoneStartsFresh(t *testing.T) {
 			git(repo, "push", "-q", "-u", "origin", "main")
 
 			ghDir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(ghDir, "gh"), []byte("#!/bin/sh\necho '[]'\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			testsupport.WriteScript(t, filepath.Join(ghDir, "gh"), "#!/bin/sh\necho '[]'\n")
 			t.Setenv("PATH", ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("AGENT_EXEC_USER", "")

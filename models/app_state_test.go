@@ -30,6 +30,21 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		SessionTimeoutMs:   7200000,
 		StartPayload:       json.RawMessage(`{"job_id":"j1"}`),
 		UpdatedAt:          time.Date(2026, 10, 2, 10, 0, 0, 0, time.UTC),
+		StartedAt:          time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC),
+		PullRequests:       []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
+		SessionInJobFolder: true,
+		SessionHasRules:    true,
+		UnsavedWork:        true,
+		LastTurnAt:         time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC),
+		FilesPutAway:       true,
+		SecureModeTold:     true,
+		WorkSavedTold:      "nairi/fix-login",
+		OutsideFilesTold:   true,
+		Repos: []JobRepo{{
+			Repo: "acme/api", ClonePath: "/tmp/repos/acme/api", WorktreePath: "/tmp/worktrees/j1/acme/api",
+			BranchName: "nairi/fix-login", PullRequests: []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},
+			WorkOnGitHub: true, FilesPutAway: true,
+		}},
 	}
 	fields := reflect.ValueOf(want)
 	for i := 0; i < fields.NumField(); i++ {
@@ -50,36 +65,6 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 	}
 	if all := state.GetAllJobs(); !reflect.DeepEqual(all["j1"], want) {
 		t.Errorf("GetAllJobs = %+v, want %+v", all["j1"], want)
-	}
-}
-
-func TestSetJobPullRequestIDKeepsConcurrentStatusChange(t *testing.T) {
-	state := NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
-	if err := state.UpdateJobData("j1", JobData{JobID: "j1", Status: JobStatusInProgress}); err != nil {
-		t.Fatalf("seed job: %v", err)
-	}
-
-	// Idle check takes its snapshot while the job is still running.
-	snapshot, _ := state.GetJobData("j1")
-
-	// The job handler finishes in between.
-	completed := *snapshot
-	completed.Status = JobStatusCompleted
-	if err := state.UpdateJobData("j1", completed); err != nil {
-		t.Fatalf("complete job: %v", err)
-	}
-
-	exists, err := state.SetJobPullRequestID("j1", "none")
-	if err != nil || !exists {
-		t.Fatalf("SetJobPullRequestID: exists=%v err=%v", exists, err)
-	}
-
-	got, _ := state.GetJobData("j1")
-	if got.Status != JobStatusCompleted {
-		t.Errorf("status = %q, want %q", got.Status, JobStatusCompleted)
-	}
-	if got.PullRequestID != "none" {
-		t.Errorf("PullRequestID = %q, want %q", got.PullRequestID, "none")
 	}
 }
 
@@ -112,24 +97,6 @@ func TestFailJobIfInProgressKeepsNoLastMessage(t *testing.T) {
 	}
 	if !strings.Contains(string(onDisk), "deploy staging") {
 		t.Errorf("the state file lost the first message a reply starts over from:\n%s", onDisk)
-	}
-}
-
-func TestSetJobPullRequestIDDoesNotRecreateRemovedJob(t *testing.T) {
-	state := NewAppState("agent", filepath.Join(t.TempDir(), "state.json"))
-	if err := state.UpdateJobData("j1", JobData{JobID: "j1"}); err != nil {
-		t.Fatalf("seed job: %v", err)
-	}
-	if err := state.RemoveJob("j1"); err != nil {
-		t.Fatalf("remove job: %v", err)
-	}
-
-	exists, err := state.SetJobPullRequestID("j1", "none")
-	if err != nil || exists {
-		t.Fatalf("SetJobPullRequestID: exists=%v err=%v", exists, err)
-	}
-	if _, ok := state.GetJobData("j1"); ok {
-		t.Error("removed job was recreated")
 	}
 }
 

@@ -3,11 +3,13 @@ package clients
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -16,6 +18,14 @@ import (
 
 // agentHomesDir is a var so tests can stand in for /home.
 var agentHomesDir = "/home"
+
+// SetAgentHomesDirForTest stands dir in for /home, for tests in other packages, and returns a function that
+// puts /home back.
+func SetAgentHomesDirForTest(dir string) (restore func()) {
+	original := agentHomesDir
+	agentHomesDir = dir
+	return func() { agentHomesDir = original }
+}
 
 // newRepoCommand builds a command that runs in the repo or a job worktree (git, gh, cat).
 // The agent can write there, hooks and config included, so in managed mode the command runs
@@ -33,9 +43,16 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 		}
 		return cmd
 	}
+	return newAgentUserCommand(ctx, execUser, os.Environ(), extraEnv, name, args...)
+}
 
+// newAgentUserCommand runs name as execUser with environ, cleaned for the agent, as its env. The env goes into
+// the command line, so every process list shows it.
+func newAgentUserCommand(
+	ctx context.Context, execUser string, environ, extraEnv []string, name string, args ...string,
+) *exec.Cmd {
 	// The GitHub token here can be a placeholder that only the secret proxy fills in.
-	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(os.Environ()), execUser))
+	env := InjectProxyEnv(UpdateHomeForUser(FilterEnvForAgent(environ), execUser))
 	env = append(env, managedGitEnv()...)
 	env = append(env, extraEnv...)
 	quoted := make([]string, 0, len(env))
@@ -46,10 +63,15 @@ func newRepoCommandContext(ctx context.Context, extraEnv []string, name string, 
 	return exec.CommandContext(ctx, "sudo", "-n", "-u", execUser, "bash", "-c", script)
 }
 
-// managedGitEnv passes config at command scope: git reads safe.directory only from protected
-// config, and the repo is still owned by nairid's user. Commits keep nairid's identity. sudo can
-// give git a fresh tty, so prompts are off or a bad token would hang the turn.
+// managedGitEnv: sudo can give git a fresh tty, so prompts are off or a bad token would hang the turn.
 func managedGitEnv() []string {
+	return append([]string{"GIT_TERMINAL_PROMPT=0"}, managedGitConfigEnv(0)...)
+}
+
+// managedGitConfigEnv passes config at command scope, which beats the repo's own config: git reads
+// safe.directory only from protected config, and the repo is still owned by nairid's user. Commits
+// keep nairid's identity. The entries start at index first, after the ones the env already holds.
+func managedGitConfigEnv(first int) []string {
 	pairs := [][2]string{{"safe.directory", "*"}}
 	name, email := daemonGitIdentity()
 	if name != "" {
@@ -58,11 +80,36 @@ func managedGitEnv() []string {
 	if email != "" {
 		pairs = append(pairs, [2]string{"user.email", email})
 	}
-	env := []string{"GIT_TERMINAL_PROMPT=0", fmt.Sprintf("GIT_CONFIG_COUNT=%d", len(pairs))}
+	env := []string{fmt.Sprintf("GIT_CONFIG_COUNT=%d", first+len(pairs))}
 	for i, pair := range pairs {
-		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, pair[0]), fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", i, pair[1]))
+		env = append(env,
+			fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", first+i, pair[0]),
+			fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", first+i, pair[1]),
+		)
 	}
 	return env
+}
+
+// completeGitConfigCount is the GIT_CONFIG_COUNT that env holds when every entry it counts is there.
+// Otherwise it is 0, so nairid's entries replace a set that git would reject on every command.
+func completeGitConfigCount(env []string) int {
+	vars := make(map[string]string, len(env))
+	for _, entry := range env {
+		if name, value, ok := strings.Cut(entry, "="); ok {
+			vars[name] = value
+		}
+	}
+	count, err := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
+	if err != nil || count < 0 {
+		return 0
+	}
+	for i := range count {
+		_, hasValue := vars[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)]
+		if vars[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)] == "" || !hasValue {
+			return 0
+		}
+	}
+	return count
 }
 
 // daemonGitIdentity reads nairid's own global identity. It runs from / so no repo config is
@@ -102,6 +149,73 @@ func readRepoFile(dir, path string) ([]byte, error) {
 		return nil, err
 	}
 	return stdout.Bytes(), nil
+}
+
+// ReadRepoFile is readRepoFile for other packages.
+func ReadRepoFile(dir, path string) ([]byte, error) {
+	return readRepoFile(dir, path)
+}
+
+// MakeRepoDir creates a folder in an agent-writable tree as the agent user, the way readRepoFile reads.
+// A folder that is already there is fine.
+func MakeRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		if err := os.Mkdir(path, 0o777); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		return nil
+	}
+	if output, err := newRepoCommand("mkdir", "-p", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
+// MakeNewRepoDir creates a folder in an agent-writable tree as MakeRepoDir does, but fails when anything is at
+// path already, so the folder it makes is new.
+func MakeNewRepoDir(path string) error {
+	if AgentExecUser() == "" {
+		return os.Mkdir(path, 0o777)
+	}
+	if output, err := newRepoCommand("mkdir", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("mkdir %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
+// RemoveRepoFile removes a file in an agent-writable tree as the agent user. A file that is gone is fine.
+func RemoveRepoFile(path string) error {
+	if AgentExecUser() == "" {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if output, err := newRepoCommand("rm", "-f", "--", path).CombinedOutput(); err != nil {
+		return fmt.Errorf("rm %s: %w\nOutput: %s", path, err, string(output))
+	}
+	return nil
+}
+
+// removeDirInScript: $1 is a folder with no link in its path, $2 one name in it. cd -P and pwd -P refuse $1
+// when a link was put on its path since, and rm never follows a link.
+const removeDirInScript = `cd -P -- "$1" || exit 1
+if [ "$(pwd -P)" != "$1" ]; then echo "$1 is now reached through a link" >&2; exit 1; fi
+rm -rf -- "./$2"`
+
+// RemoveRepoDirIn removes the entry name in dir and all in it, as the agent user, the way RemoveRepoFile
+// removes a file. dir must have no link in its path. Nothing outside dir is removed.
+func RemoveRepoDirIn(dir, name string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("refusing to remove in %q: not a clean absolute folder", dir)
+	}
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		return fmt.Errorf("refusing to remove %q: not one name in %s", name, dir)
+	}
+	if output, err := newRepoCommand("sh", "-c", removeDirInScript, "sh", dir, name).CombinedOutput(); err != nil {
+		return fmt.Errorf("remove %s in %s: %w\nOutput: %s", name, dir, err, string(output))
+	}
+	return nil
 }
 
 // EnsureWorktreeBaseDir creates the directory job worktrees go in. In managed mode the agent user

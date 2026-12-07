@@ -1,16 +1,19 @@
 package clients
 
 import (
+	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
+	"unicode"
 
 	"nairid/core/log"
 
@@ -19,6 +22,8 @@ import (
 
 type GitClient struct {
 	getRepoPath func() string // Function to get repository path (allows lazy evaluation)
+	// ghKnowsNoHeadRefOid is set once gh refused the PR field headRefOid, as gh before 2.18 does.
+	ghKnowsNoHeadRefOid atomic.Bool
 }
 
 // WorktreeInfo contains information about a git worktree
@@ -100,51 +105,6 @@ func isRecoverableGHError(err error, output string) bool {
 	return false
 }
 
-// executeWithRetry executes a GitHub CLI command with exponential backoff for recoverable errors.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
-func (g *GitClient) executeWithRetry(cmd *exec.Cmd, operationName string) ([]byte, error) {
-	var output []byte
-	var err error
-	var rateLimitDetected bool
-
-	retryBackoff := backoff.NewExponentialBackOff()
-	retryBackoff.InitialInterval = 2 * time.Second
-	retryBackoff.MaxInterval = 30 * time.Second
-	retryBackoff.MaxElapsedTime = 2 * time.Minute
-	retryBackoff.Multiplier = 2
-
-	retryOperation := func() error {
-		output, err = cmd.CombinedOutput()
-
-		if err != nil && isRecoverableGHError(err, string(output)) {
-			// On first rate limit detection, extend the backoff parameters
-			if !rateLimitDetected && isRateLimitError(err, string(output)) {
-				rateLimitDetected = true
-				retryBackoff.MaxInterval = 60 * time.Second
-				retryBackoff.MaxElapsedTime = 10 * time.Minute
-				log.Info("⏳ GitHub API rate limit detected for %s, extending retry window to 10 minutes...", operationName)
-			} else {
-				log.Info("⏳ GitHub API recoverable error detected for %s, retrying...", operationName)
-			}
-			cmd = rebuildCommand(cmd)
-			return err // This will trigger a retry
-		}
-
-		return nil // Success or non-recoverable error, stop retrying
-	}
-
-	retryErr := backoff.Retry(retryOperation, retryBackoff)
-	if retryErr != nil {
-		// If we still have the original error, use it
-		if err != nil {
-			return output, err
-		}
-		return output, retryErr
-	}
-
-	return output, err
-}
-
 func (g *GitClient) CheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to checkout branch: %s", branchName)
 
@@ -165,17 +125,13 @@ func (g *GitClient) CheckoutBranch(branchName string) error {
 func (g *GitClient) PullLatest() error {
 	log.Info("📋 Starting to pull latest changes")
 
-	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
-	// plain rebase pull refuses, so the job could never resume.
-	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
+	args, err := pullArgs(g.getRepoPath())
+	if err != nil {
+		return err
+	}
+	cmd := newRepoCommand("git", args...)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
-	if err == nil {
-		// Returned as is: the error reaches the user, and the pull output is logged inside.
-		if err := g.recoverAutostashConflict(cmd.Dir, output); err != nil {
-			return err
-		}
-	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -194,13 +150,7 @@ func (g *GitClient) PullLatest() error {
 		// This happens when branch was pushed but later deleted remotely (e.g., after PR merge)
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTracking()
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(g.getRepoPath()) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch has no upstream - never pushed, nothing to pull")
 				return nil
@@ -209,6 +159,10 @@ func (g *GitClient) PullLatest() error {
 			// Branch was pushed but now deleted on remote
 			log.Warn("⚠️ Remote branch has been deleted - this may indicate the PR was merged or branch was manually removed")
 			return fmt.Errorf("remote branch deleted: %w", err)
+		}
+
+		if conflictErr := undoStoppedRebase(g.getRepoPath(), output); conflictErr != nil {
+			return conflictErr
 		}
 
 		log.Error("❌ Git pull failed: %v\nOutput: %s", err, string(output))
@@ -281,49 +235,142 @@ func (g *GitClient) hasCommits() (bool, error) {
 	return err == nil, nil
 }
 
-// HasUpstreamTracking checks if the current branch has upstream tracking configured.
-// Returns true if the branch has been pushed and is tracking a remote branch.
-func (g *GitClient) HasUpstreamTracking() (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking: %w", err)
+// followsARemoteBranch reports whether the branch dir is on was pushed: git notes the branch it
+// follows when it is pushed, and keeps that note after a fetch prunes its copy of a deleted branch.
+func followsARemoteBranch(dir string) bool {
+	branch, err := currentBranchIn(dir)
+	if err != nil || branch == "" {
+		return false
 	}
-
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
+	upstream, err := branchUpstreamIn(dir, branch)
+	return err == nil && upstream != ""
 }
 
-// HasUpstreamTrackingInWorktree checks if the current branch in a worktree has upstream tracking.
-func (g *GitClient) HasUpstreamTrackingInWorktree(worktreePath string) (bool, error) {
-	cmd := newRepoCommand("git", "rev-parse", "--abbrev-ref", "@{u}")
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
-
+// pullArgs pulls a branch that follows another one as before. A branch that follows none is pulled
+// from its namesake on origin, which a plain pull would skip.
+func pullArgs(dir string) ([]string, error) {
+	branch, err := currentBranchIn(dir)
 	if err != nil {
-		outputStr := strings.ToLower(string(output))
-		// These errors indicate no upstream is configured (branch never pushed)
-		if strings.Contains(outputStr, "no upstream") ||
-			strings.Contains(outputStr, "does not point to a branch") ||
-			strings.Contains(outputStr, "no such branch") {
-			return false, nil
-		}
-		// Other errors are actual failures
-		return false, fmt.Errorf("failed to check upstream tracking in worktree: %w", err)
+		return nil, err
 	}
+	if branch == "" {
+		return []string{"pull", "--rebase"}, nil
+	}
+	upstream, err := branchUpstreamIn(dir, branch)
+	if err != nil {
+		return nil, err
+	}
+	if upstream != "" {
+		return []string{"pull", "--rebase"}, nil
+	}
+	return []string{"pull", "--rebase", "origin", "refs/heads/" + branch}, nil
+}
 
-	// If we got output without error, upstream exists
-	return strings.TrimSpace(string(output)) != "", nil
+// ErrPullConflict: the pull stopped on a conflict between the folder's commits that are not on GitHub
+// and new commits of its branch on GitHub. The rebase was undone, so the folder is as before the pull.
+var ErrPullConflict = errors.New("the job's commits conflict with new commits on its branch on GitHub")
+
+// ErrPullNotUndone: a pull in the folder stopped on a conflict, and undoing it failed, so the folder is
+// still in the middle of a rebase. No turn runs there until the undo works.
+var ErrPullNotUndone = errors.New("a pull in the folder stopped and could not be undone")
+
+// UndoStoppedPullIn undoes a pull in dir that stopped, for example one whose undo failed before. It
+// returns nil when no pull stopped there, ErrPullConflict when it was undone, ErrPullNotUndone otherwise.
+func (g *GitClient) UndoStoppedPullIn(dir string) error {
+	return undoStoppedRebase(dir, nil)
+}
+
+// undoStoppedRebase runs after a failed pull in dir. A rebase it left stopped is undone, so no folder
+// stays in the middle of one, and ErrPullConflict is returned. When the undo fails, ErrPullNotUndone is
+// returned instead, so no turn runs in that folder. Git's output goes to the log only. It returns nil
+// when no rebase was left.
+func undoStoppedRebase(dir string, pullOutput []byte) error {
+	paths, err := repoGitOutput(dir, "rev-parse", "--git-path", "rebase-merge", "--git-path", "rebase-apply")
+	if err != nil {
+		return nil
+	}
+	stopped := false
+	for _, path := range strings.Split(paths, "\n") {
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(dir, path)
+		}
+		if _, err := os.Stat(path); err == nil {
+			stopped = true
+		}
+	}
+	if !stopped {
+		return nil
+	}
+	log.Warn("⚠️ The pull in %s stopped on a conflict; undoing it\nOutput: %s", dir, string(pullOutput))
+	abort := newRepoCommand("git", "rebase", "--abort")
+	abort.Dir = dir
+	if output, err := abort.CombinedOutput(); err != nil {
+		log.Error("❌ Failed to undo the stopped pull in %s: %v\nOutput: %s", dir, err, string(output))
+		return ErrPullNotUndone
+	}
+	return ErrPullConflict
+}
+
+// currentBranchIn returns "" when HEAD is detached.
+func currentBranchIn(dir string) (string, error) {
+	cmd := newRepoCommand("git", "branch", "--show-current")
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current branch: %w\nOutput: %s", err, string(output))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// branchUpstreamIn reads the link from config, so it still answers after a fetch --prune removed
+// the remote-tracking ref the link names.
+func branchUpstreamIn(dir, branchName string) (string, error) {
+	cmd := newRepoCommand("git", "for-each-ref", "--format=%(upstream)", "refs/heads/"+branchName)
+	cmd.Dir = dir
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to read the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	return strings.TrimSpace(string(output)), nil
+}
+
+// CurrentBranchAndUpstreamInWorktree returns the checked-out branch and the branch it follows,
+// like "refs/remotes/origin/main". Each is "" when there is none.
+func (g *GitClient) CurrentBranchAndUpstreamInWorktree(worktreePath string) (string, string, error) {
+	branch, err := currentBranchIn(worktreePath)
+	if err != nil || branch == "" {
+		return "", "", err
+	}
+	upstream, err := branchUpstreamIn(worktreePath, branch)
+	if err != nil {
+		return "", "", err
+	}
+	return branch, upstream, nil
+}
+
+// UpstreamOfBranchInWorktree returns the branch that branchName follows, like
+// "refs/remotes/origin/main", or "" when there is none.
+func (g *GitClient) UpstreamOfBranchInWorktree(worktreePath, branchName string) (string, error) {
+	return branchUpstreamIn(worktreePath, branchName)
+}
+
+// UnsetUpstreamIfInWorktree clears branchName's link when it follows upstream, like
+// "refs/remotes/origin/main", and leaves any other link alone. It reports whether it cleared the link.
+func (g *GitClient) UnsetUpstreamIfInWorktree(worktreePath, branchName, upstream string) (bool, error) {
+	current, err := branchUpstreamIn(worktreePath, branchName)
+	if err != nil {
+		return false, err
+	}
+	if current != upstream {
+		return false, nil
+	}
+	cmd := newRepoCommand("git", "branch", "--unset-upstream", branchName)
+	cmd.Dir = worktreePath
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("failed to unset the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	log.Info("✂️ Branch %s no longer follows %s", branchName, upstream)
+	return true, nil
 }
 
 // StashAllChanges saves tracked edits and untracked files on the stash, the same files
@@ -358,120 +405,19 @@ func (g *GitClient) CleanUntracked() error {
 	return nil
 }
 
-func (g *GitClient) AddAll() error {
-	log.Info("📋 Starting to add all changes")
-
-	cmd := newRepoCommand("git", "add", ".")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		log.Error("❌ Git add failed: %v\nOutput: %s", err, string(output))
-		return fmt.Errorf("git add failed: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully added all changes")
-	log.Info("📋 Completed successfully - added all changes")
-	return nil
-}
-
-func (g *GitClient) Commit(message string) error {
-	log.Info("📋 Starting to commit with message: %s", message)
-
-	cmd := newRepoCommand("git", "commit", "-m", message)
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		log.Error("❌ Git commit failed with message '%s': %v\nOutput: %s", message, err, string(output))
-		return fmt.Errorf("git commit failed: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully committed changes")
-	log.Info("📋 Completed successfully - committed changes")
-	return nil
-}
-
-func (g *GitClient) PushBranch(branchName string) error {
-	log.Info("📋 Starting to push branch: %s", branchName)
-
-	cmd := newRepoCommand("git", "push", "-u", "origin", branchName)
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		log.Error("❌ Git push failed for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return fmt.Errorf("git push failed: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully pushed branch: %s", branchName)
-	log.Info("📋 Completed successfully - pushed branch")
-	return nil
-}
-
-func (g *GitClient) CreatePullRequest(title, body, baseBranch string) (string, error) {
-	log.Info("📋 Starting to create pull request: %s", title)
-
-	// Validate and truncate PR title if necessary
-	validationResult := ValidateAndTruncatePRTitle(title, body)
-
-	// If title was truncated, prepend overflow to description
-	finalBody := body
-	if validationResult.DescriptionPrefix != "" {
-		log.Warn("⚠️ PR title exceeded %d characters, truncating to '%s' and moving overflow to description",
-			MaxGitHubPRTitleLength, validationResult.Title)
-		finalBody = validationResult.DescriptionPrefix + body
-	}
-
-	cmd := newRepoCommand("gh", "pr", "create", "--title", validationResult.Title, "--body", finalBody, "--base", baseBranch)
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "create pull request")
-
-	if err != nil {
-		log.Error("❌ GitHub PR creation failed for title '%s': %v\nOutput: %s", validationResult.Title, err, string(output))
-		return "", fmt.Errorf("github pr creation failed: %w\nOutput: %s", err, string(output))
-	}
-
-	// The output contains the PR URL
-	prURL := strings.TrimSpace(string(output))
-
-	log.Info("✅ Successfully created pull request: %s", validationResult.Title)
-	log.Info("📋 Completed successfully - created pull request")
-	return prURL, nil
-}
-
-func (g *GitClient) GetPRURL(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR URL for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "url", "--jq", ".url")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR URL")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR URL for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR URL: %w\nOutput: %s", err, string(output))
-	}
-
-	prURL := strings.TrimSpace(string(output))
-
-	log.Info("✅ Successfully got PR URL: %s", prURL)
-	log.Info("📋 Completed successfully - got PR URL")
-	return prURL, nil
-}
-
 func (g *GitClient) GetCurrentBranch() (string, error) {
 	log.Info("📋 Starting to get current branch")
 
 	cmd := newRepoCommand("git", "branch", "--show-current")
 	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to get current branch: %v\nOutput: %s", err, string(output))
 		return "", fmt.Errorf("failed to get current branch: %w\nOutput: %s", err, string(output))
 	}
 
-	branch := strings.TrimSpace(string(output))
+	branch := strings.TrimSpace(string(stdout))
 
 	// When in detached HEAD state, git branch --show-current returns an empty string
 	// without an error. We need to detect this and return an error since many operations
@@ -521,10 +467,32 @@ func (g *GitClient) GetDefaultBranch() (string, error) {
 	return "", fmt.Errorf("could not determine default branch from remote show output")
 }
 
+// GetDefaultBranchWithTimeout asks the remote for its default branch, within the time a fetch has.
+func (g *GitClient) GetDefaultBranchWithTimeout() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), FetchOriginTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "remote", "show", "origin")
+	g.setWorkDir(cmd)
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("git remote show origin timed out after %s: %w", FetchOriginTimeout, err)
+		}
+		return "", fmt.Errorf("failed to get remote information: %w\nOutput: %s", err, string(output))
+	}
+	for _, line := range strings.Split(string(output), "\n") {
+		if branchName, found := strings.CutPrefix(strings.TrimSpace(line), "HEAD branch:"); found {
+			return strings.TrimSpace(branchName), nil
+		}
+	}
+	return "", fmt.Errorf("could not determine default branch from remote show output")
+}
+
 func (g *GitClient) CreateAndCheckoutBranch(branchName string) error {
 	log.Info("📋 Starting to create and checkout branch: %s", branchName)
 
-	cmd := newRepoCommand("git", "checkout", "-b", branchName)
+	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branchName)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 
@@ -646,78 +614,6 @@ func (g *GitClient) IsGitHubCLIAvailable() error {
 	return nil
 }
 
-func (g *GitClient) HasUncommittedChanges() (bool, error) {
-	log.Info("📋 Starting to check for uncommitted changes")
-
-	// Check for staged and unstaged changes
-	cmd := newRepoCommand("git", "status", "--porcelain")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		log.Error("❌ Failed to check git status: %v\nOutput: %s", err, string(output))
-		return false, fmt.Errorf("failed to check git status: %w\nOutput: %s", err, string(output))
-	}
-
-	statusOutput := strings.TrimSpace(string(output))
-	hasChanges := statusOutput != ""
-
-	if hasChanges {
-		log.Info("✅ Found uncommitted changes")
-		log.Info("📄 Git status output: %s", statusOutput)
-	} else {
-		log.Info("✅ No uncommitted changes found")
-	}
-
-	log.Info("📋 Completed successfully - checked for uncommitted changes")
-	return hasChanges, nil
-}
-
-func (g *GitClient) HasExistingPR(branchName string) (bool, error) {
-	log.Info("📋 Starting to check for existing PR for branch: %s", branchName)
-
-	// Use GitHub CLI to list PRs for the current branch
-	cmd := newRepoCommand("gh", "pr", "list", "--head", branchName, "--json", "number")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "check existing PR")
-
-	if err != nil {
-		log.Error("❌ Failed to check for existing PR for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return false, fmt.Errorf("failed to check for existing PR: %w\nOutput: %s", err, string(output))
-	}
-
-	// If output is "[]" (empty JSON array), no PRs exist for this branch
-	outputStr := strings.TrimSpace(string(output))
-	hasPR := outputStr != "[]" && outputStr != ""
-
-	if hasPR {
-		log.Info("✅ Found existing PR for branch: %s", branchName)
-	} else {
-		log.Info("✅ No existing PR found for branch: %s", branchName)
-	}
-
-	log.Info("📋 Completed successfully - checked for existing PR")
-	return hasPR, nil
-}
-
-func (g *GitClient) GetLatestCommitHash() (string, error) {
-	log.Info("📋 Starting to get latest commit hash")
-
-	cmd := newRepoCommand("git", "rev-parse", "HEAD")
-	g.setWorkDir(cmd)
-	output, err := cmd.CombinedOutput()
-
-	if err != nil {
-		log.Error("❌ Failed to get latest commit hash: %v\nOutput: %s", err, string(output))
-		return "", fmt.Errorf("failed to get latest commit hash: %w\nOutput: %s", err, string(output))
-	}
-
-	commitHash := strings.TrimSpace(string(output))
-	log.Info("✅ Latest commit hash: %s", commitHash)
-	log.Info("📋 Completed successfully - got latest commit hash")
-	return commitHash, nil
-}
-
 var urlCredentialsRe = regexp.MustCompile(`(https?://)[^/@\s]+@`)
 
 func RedactURLCredentials(s string) string {
@@ -802,211 +698,6 @@ func (g *GitClient) GetRepositoryIdentifier() (string, error) {
 	log.Info("✅ Repository identifier: %s", repoIdentifier)
 	log.Info("📋 Completed successfully - got repository identifier")
 	return repoIdentifier, nil
-}
-
-func (g *GitClient) GetPRDescription(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR description for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "body", "--jq", ".body")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR description")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR description for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR description: %w\nOutput: %s", err, string(output))
-	}
-
-	description := strings.TrimSpace(string(output))
-	log.Info("✅ Successfully got PR description")
-	log.Info("📋 Completed successfully - got PR description")
-	return description, nil
-}
-
-func (g *GitClient) UpdatePRDescription(branchName, newDescription string) error {
-	log.Info("📋 Starting to update PR description for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "edit", branchName, "--body", newDescription)
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "update PR description")
-
-	if err != nil {
-		log.Error("❌ Failed to update PR description for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return fmt.Errorf("failed to update PR description: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully updated PR description")
-	log.Info("📋 Completed successfully - updated PR description")
-	return nil
-}
-
-func (g *GitClient) GetPRTitle(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR title for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "title", "--jq", ".title")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR title")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR title for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR title: %w\nOutput: %s", err, string(output))
-	}
-
-	title := strings.TrimSpace(string(output))
-	log.Info("✅ Successfully got PR title: %s", title)
-	log.Info("📋 Completed successfully - got PR title")
-	return title, nil
-}
-
-func (g *GitClient) UpdatePRTitle(branchName, newTitle string) error {
-	log.Info("📋 Starting to update PR title for branch: %s", branchName)
-
-	// Get current description first in case we need to prepend overflow
-	currentDescription, err := g.GetPRDescription(branchName)
-	if err != nil {
-		log.Warn("⚠️ Failed to get current PR description, continuing with title update only: %v", err)
-		currentDescription = ""
-	}
-
-	// Validate and truncate PR title if necessary
-	validationResult := ValidateAndTruncatePRTitle(newTitle, currentDescription)
-
-	// If title was truncated, prepend overflow to description
-	if validationResult.DescriptionPrefix != "" {
-		log.Warn("⚠️ PR title exceeded %d characters, truncating to '%s' and moving overflow to description",
-			MaxGitHubPRTitleLength, validationResult.Title)
-
-		newDescription := validationResult.DescriptionPrefix + currentDescription
-
-		// Update both title and description
-		if err := g.UpdatePRDescription(branchName, newDescription); err != nil {
-			log.Error("❌ Failed to update PR description with overflow text: %v", err)
-			return fmt.Errorf("failed to update PR description with overflow: %w", err)
-		}
-	}
-
-	// Update the title
-	cmd := newRepoCommand("gh", "pr", "edit", branchName, "--title", validationResult.Title)
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "update PR title")
-
-	if err != nil {
-		log.Error("❌ Failed to update PR title for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return fmt.Errorf("failed to update PR title: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully updated PR title")
-	log.Info("📋 Completed successfully - updated PR title")
-	return nil
-}
-
-func (g *GitClient) GetPRState(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR state for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR state: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state: %s", state)
-	log.Info("📋 Completed successfully - got PR state")
-	return strings.ToLower(state), nil
-}
-
-func (g *GitClient) ExtractPRIDFromURL(prURL string) string {
-	if prURL == "" {
-		return ""
-	}
-
-	// Extract PR number from URL like https://github.com/user/repo/pull/1234
-	parts := strings.Split(prURL, "/")
-	if len(parts) > 0 && parts[len(parts)-1] != "" {
-		return parts[len(parts)-1]
-	}
-
-	return ""
-}
-
-func (g *GitClient) GetPRStateByID(prID string) (string, error) {
-	log.Info("📋 Starting to get PR state by ID: %s", prID)
-
-	cmd := newRepoCommand("gh", "pr", "view", prID, "--json", "state", "--jq", ".state")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR state by ID")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR state for PR ID %s: %v\nOutput: %s", prID, err, string(output))
-		return "", fmt.Errorf("failed to get PR state by ID: %w\nOutput: %s", err, string(output))
-	}
-
-	state := strings.TrimSpace(string(output))
-	log.Info("✅ Retrieved PR state by ID: %s", state)
-	log.Info("📋 Completed successfully - got PR state by ID")
-	return strings.ToLower(state), nil
-}
-
-// parsePRMergedBy extracts the display name of the user who merged a PR from
-// the JSON output of `gh pr view --json mergedBy`. It prefers the full name,
-// falls back to the GitHub login, and returns an empty string when the merger
-// cannot be determined (e.g. the PR isn't merged, so mergedBy is null).
-func parsePRMergedBy(jsonOutput []byte) string {
-	var parsed struct {
-		MergedBy *struct {
-			Login string `json:"login"`
-			Name  string `json:"name"`
-		} `json:"mergedBy"`
-	}
-	if err := json.Unmarshal(jsonOutput, &parsed); err != nil || parsed.MergedBy == nil {
-		return ""
-	}
-	if name := strings.TrimSpace(parsed.MergedBy.Name); name != "" {
-		return name
-	}
-	return strings.TrimSpace(parsed.MergedBy.Login)
-}
-
-// GetPRMergedBy returns the display name of the user who merged the PR for the
-// given branch. Returns an empty string when the merger is unknown.
-func (g *GitClient) GetPRMergedBy(branchName string) (string, error) {
-	log.Info("📋 Starting to get PR merger for branch: %s", branchName)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "mergedBy")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR merger")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR merger for branch %s: %v\nOutput: %s", branchName, err, string(output))
-		return "", fmt.Errorf("failed to get PR merger: %w\nOutput: %s", err, string(output))
-	}
-
-	merger := parsePRMergedBy(output)
-	log.Info("✅ Retrieved PR merger: %q", merger)
-	log.Info("📋 Completed successfully - got PR merger")
-	return merger, nil
-}
-
-// GetPRMergedByID returns the display name of the user who merged the PR with
-// the given ID. Returns an empty string when the merger is unknown.
-func (g *GitClient) GetPRMergedByID(prID string) (string, error) {
-	log.Info("📋 Starting to get PR merger by ID: %s", prID)
-
-	cmd := newRepoCommand("gh", "pr", "view", prID, "--json", "mergedBy")
-	g.setWorkDir(cmd)
-	output, err := g.executeWithRetry(cmd, "get PR merger by ID")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR merger for PR ID %s: %v\nOutput: %s", prID, err, string(output))
-		return "", fmt.Errorf("failed to get PR merger by ID: %w\nOutput: %s", err, string(output))
-	}
-
-	merger := parsePRMergedBy(output)
-	log.Info("✅ Retrieved PR merger by ID: %q", merger)
-	log.Info("📋 Completed successfully - got PR merger by ID")
-	return merger, nil
 }
 
 func (g *GitClient) GetLocalBranches() ([]string, error) {
@@ -1099,8 +790,15 @@ func (g *GitClient) CheckoutRemoteBranch(branchName string) error {
 	return nil
 }
 
+// DeleteLocalBranch deletes a branch, but never one with commits that are not on GitHub.
 func (g *GitClient) DeleteLocalBranch(branchName string) error {
 	log.Info("📋 Starting to delete local branch: %s", branchName)
+	if g.BranchHasCommitsNotOnOrigin(branchName) {
+		if _, told := keptBranchesLogged.LoadOrStore(branchName, true); !told {
+			log.Warn("⚠️ Keeping branch %s: it has commits that are not on GitHub", branchName)
+		}
+		return fmt.Errorf("kept branch %s: %w", branchName, ErrBranchNotOnGitHub)
+	}
 
 	cmd := newRepoCommand("git", "branch", "-D", branchName)
 	g.setWorkDir(cmd)
@@ -1344,32 +1042,23 @@ func (g *GitClient) FetchOrigin() error {
 	return nil
 }
 
-// FindPRTemplate searches for GitHub PR template in standard locations
-// Returns the template content if found, empty string otherwise
-func (g *GitClient) FindPRTemplate() (string, error) {
-	log.Info("🔍 Searching for GitHub PR template")
-
-	// Standard locations per GitHub docs
-	// https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/creating-a-pull-request-template-for-your-repository
-	templatePaths := []string{
-		"pull_request_template.md",
-		"PULL_REQUEST_TEMPLATE.md",
-		".github/pull_request_template.md",
-		".github/PULL_REQUEST_TEMPLATE.md",
-		"docs/pull_request_template.md",
-		"docs/PULL_REQUEST_TEMPLATE.md",
-		".github/PULL_REQUEST_TEMPLATE/pull_request_template.md",
-	}
-
-	for _, path := range templatePaths {
-		if content, err := readRepoFile("", path); err == nil {
-			log.Info("✅ Found PR template at: %s", path)
-			return strings.TrimSpace(string(content)), nil
+// FetchOriginBranch fetches only the branch from origin into its remote-tracking branch, with no tags and no
+// pruning, so no other ref of the clone changes.
+func (g *GitClient) FetchOriginBranch(branch string) error {
+	log.Info("📋 Starting to fetch %s from origin", branch)
+	ctx, cancel := context.WithTimeout(context.Background(), FetchOriginTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "fetch", "--no-tags", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
+	g.setWorkDir(cmd)
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return fmt.Errorf("git fetch of %s timed out after %s: %w\nOutput: %s", branch, FetchOriginTimeout, err, string(output))
 		}
+		return fmt.Errorf("git fetch of %s failed: %w\nOutput: %s", branch, err, string(output))
 	}
-
-	log.Info("ℹ️ No PR template found in standard locations")
-	return "", nil
+	return nil
 }
 
 // =============================================================================
@@ -1379,15 +1068,16 @@ func (g *GitClient) FindPRTemplate() (string, error) {
 // CreateWorktree creates a new worktree at the specified path for the given branch.
 // If baseRef is provided (e.g., "origin/main"), the branch is created from that ref.
 // If baseRef is empty, the branch is created from the current HEAD.
+// The branch follows no other branch, so a plain git push in it never suggests baseRef.
 func (g *GitClient) CreateWorktree(worktreePath, branchName, baseRef string) error {
 	log.Info("📋 Starting to create worktree at %s for branch %s (baseRef: %s)", worktreePath, branchName, baseRef)
 
 	// git worktree add <path> -b <branch> [<baseRef>] creates worktree with a new branch
 	var cmd *exec.Cmd
 	if baseRef != "" {
-		cmd = newRepoCommand("git", "worktree", "add", worktreePath, "-b", branchName, baseRef)
+		cmd = newRepoCommand("git", "worktree", "add", "--no-track", worktreePath, "-b", branchName, baseRef)
 	} else {
-		cmd = newRepoCommand("git", "worktree", "add", worktreePath, "-b", branchName)
+		cmd = newRepoCommand("git", "worktree", "add", "--no-track", worktreePath, "-b", branchName)
 	}
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
@@ -1402,11 +1092,11 @@ func (g *GitClient) CreateWorktree(worktreePath, branchName, baseRef string) err
 }
 
 // CreateBranch creates a local branch at baseRef without checking it out.
-// Like git worktree add -b, this may write tracking config to .git/config.
+// Like CreateWorktree, the branch follows no other branch.
 func (g *GitClient) CreateBranch(branchName, baseRef string) error {
 	log.Info("📋 Starting to create branch %s at %s", branchName, baseRef)
 
-	cmd := newRepoCommand("git", "branch", branchName, baseRef)
+	cmd := newRepoCommand("git", "branch", "--no-track", branchName, baseRef)
 	g.setWorkDir(cmd)
 	output, err := cmd.CombinedOutput()
 
@@ -1611,17 +1301,13 @@ func (g *GitClient) CleanUntrackedInWorktree(worktreePath string) error {
 func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 	log.Info("📋 Starting to pull latest changes in worktree: %s", worktreePath)
 
-	// --autostash: a job interrupted mid-edit (pod kill, OOM) leaves a dirty tree, which a
-	// plain rebase pull refuses, so the job could never resume.
-	cmd := newRepoCommand("git", "pull", "--rebase", "--autostash")
+	args, err := pullArgs(worktreePath)
+	if err != nil {
+		return err
+	}
+	cmd := newRepoCommand("git", args...)
 	cmd.Dir = worktreePath
 	output, err := cmd.CombinedOutput()
-	if err == nil {
-		// Returned as is: the error reaches the user, and the pull output is logged inside.
-		if err := g.recoverAutostashConflict(worktreePath, output); err != nil {
-			return err
-		}
-	}
 
 	if err != nil {
 		outputStr := strings.ToLower(string(output))
@@ -1637,13 +1323,7 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 		// Check if error is due to remote branch being deleted
 		if strings.Contains(outputStr, "no such ref was fetched") ||
 			strings.Contains(outputStr, "couldn't find remote ref") {
-			// Check if branch was ever pushed (has upstream tracking)
-			hasPushed, trackErr := g.HasUpstreamTrackingInWorktree(worktreePath)
-			if trackErr != nil {
-				log.Warn("⚠️ Failed to check upstream tracking in worktree: %v", trackErr)
-			}
-
-			if !hasPushed {
+			if !followsARemoteBranch(worktreePath) {
 				// Branch was never pushed - this is not an error, just nothing to pull
 				log.Info("ℹ️ Branch in worktree has no upstream - never pushed, nothing to pull")
 				return nil
@@ -1652,6 +1332,10 @@ func (g *GitClient) PullLatestInWorktree(worktreePath string) error {
 			// Branch was pushed but now deleted on remote
 			log.Warn("⚠️ Remote branch has been deleted for worktree")
 			return fmt.Errorf("remote branch deleted: %w", err)
+		}
+
+		if conflictErr := undoStoppedRebase(worktreePath, output); conflictErr != nil {
+			return conflictErr
 		}
 
 		log.Error("❌ Git pull failed in worktree: %v\nOutput: %s", err, string(output))
@@ -1696,13 +1380,18 @@ func (g *GitClient) CommitInWorktree(worktreePath, message string) error {
 	return nil
 }
 
-// PushBranchFromWorktree pushes a branch from the specified worktree
-func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName string) error {
+// PushBranchFromWorktree pushes branchName from worktreePath. jobBranch is the branch nairid made for the
+// job; when the default branch cannot be checked, only that one is pushed. target, when not nil, is
+// what LearnPushTarget said for this folder after the coding tool last ran.
+func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName, jobBranch string, target *PushTarget) error {
+	return g.PushBranchFromWorktreeWithin(context.Background(), worktreePath, branchName, jobBranch, target)
+}
+
+// PushBranchFromWorktreeWithin is PushBranchFromWorktree whose push is stopped once ctx ends.
+func (g *GitClient) PushBranchFromWorktreeWithin(ctx context.Context, worktreePath, branchName, jobBranch string, target *PushTarget) error {
 	log.Info("📋 Starting to push branch %s from worktree: %s", branchName, worktreePath)
 
-	cmd := newRepoCommand("git", "push", "-u", "origin", branchName)
-	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	output, err := g.pushBranch(ctx, worktreePath, branchName, jobBranch, target)
 
 	if err != nil {
 		log.Error("❌ Git push failed in worktree: %v\nOutput: %s", err, string(output))
@@ -1713,20 +1402,211 @@ func (g *GitClient) PushBranchFromWorktree(worktreePath, branchName string) erro
 	return nil
 }
 
+// ErrNotPushable is returned instead of pushing a branch nairid must not push.
+var ErrNotPushable = errors.New("nairid pushes only the branch it names, and never the default branch")
+
+// RemoteHeadTimeout bounds asking the remote for its default branch. A var so tests can shorten it.
+var RemoteHeadTimeout = 10 * time.Second
+
+// PushTimeout bounds nairid's own push, as FetchOriginTimeout bounds a fetch: a push that has not ended by then
+// is stopped and fails, and its work stays where it is. A var so tests can shorten it.
+var PushTimeout = 5 * time.Minute
+
+// pushBranch is the only place nairid pushes. It checks the branch against the default branch
+// (learning it unless given target), and the refspec names both ends and has no "+", so no push
+// setting or upstream in the clone can change which branch is updated, and nothing is forced. Tags
+// and push options the clone's config adds are not sent. When the default branch could not be
+// checked, origin is asked once more right before the push, and nothing is pushed unless it names
+// a default branch other than this one. The push is stopped after PushTimeout, or once ctx ends.
+func (g *GitClient) pushBranch(ctx context.Context, dir, branchName, jobBranch string, target *PushTarget) ([]byte, error) {
+	if target == nil {
+		target = g.LearnPushTarget(dir)
+	}
+	err := target.Allows(dir, branchName, jobBranch)
+	if err == nil && target.DefaultBranch() == "" {
+		err = notTheDefaultNow(dir, branchName)
+	}
+	if err != nil {
+		log.Error("🛑 Not pushing: %v", err)
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, PushTimeout)
+	defer cancel()
+	ref := "refs/heads/" + branchName
+	cmd := newRepoCommandContext(ctx, nil, "git", "-c", "push.pushOption=", "push", "-u", "--no-follow-tags", "--no-recurse-submodules", "--", "origin", ref+":"+ref)
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return output, fmt.Errorf("the push did not end in time: %w", ctx.Err())
+	}
+	return output, err
+}
+
+// notTheDefaultNow asks origin for its default branch and refuses branch when it is that one, or when
+// origin gives no answer.
+func notTheDefaultNow(dir, branch string) error {
+	name, err := remoteDefaultBranch(dir)
+	if err != nil {
+		return fmt.Errorf("%w: the default branch could not be checked: %v", ErrNotPushable, err)
+	}
+	if strings.EqualFold(branch, name) {
+		return fmt.Errorf("%w: %q is the default branch", ErrNotPushable, branch)
+	}
+	return nil
+}
+
+// PushTarget is what nairid learned about origin right before a push from a folder.
+type PushTarget struct {
+	defaultBranch string // "" when it could not be checked
+}
+
+// LearnPushTarget asks origin, by name, for its default branch. The answer counts only when a push
+// to origin goes to the one URL that is asked; otherwise the default could not be checked.
+func (g *GitClient) LearnPushTarget(dir string) *PushTarget {
+	target := &PushTarget{}
+	askedURL, askedErr := repoGitOutput(dir, "remote", "get-url", "--all", "origin")
+	pushURL, pushErr := repoGitOutput(dir, "remote", "get-url", "--push", "--all", "origin")
+	if askedErr != nil || pushErr != nil || pushURL == "" || pushURL != askedURL || strings.Contains(pushURL, "\n") {
+		log.Warn("⚠️ The default branch could not be checked: a push to origin does not go to exactly the one URL that is asked")
+		return target
+	}
+	name, err := remoteDefaultBranch(dir)
+	if err != nil {
+		log.Warn("⚠️ The default branch could not be checked: %v", err)
+		return target
+	}
+	target.defaultBranch = name
+	return target
+}
+
+// Allows returns ErrNotPushable unless branch is a plain branch name and not the default branch,
+// in any letter case. When the default could not be checked (also for a nil target), only
+// jobBranch, the branch nairid made for the job, may be pushed.
+// DefaultBranch is origin's default branch, "" when it could not be checked.
+func (t *PushTarget) DefaultBranch() string {
+	if t == nil {
+		return ""
+	}
+	return t.defaultBranch
+}
+
+func (t *PushTarget) Allows(dir, branch, jobBranch string) error {
+	if !plainBranchName(dir, branch) {
+		return fmt.Errorf("%w: %q is not a plain branch name", ErrNotPushable, branch)
+	}
+	if t == nil || t.defaultBranch == "" {
+		if branch == jobBranch && IsJobBranchName(branch) {
+			return nil
+		}
+		return fmt.Errorf("%w: the default branch could not be checked, and %q is not the branch nairid made for this job", ErrNotPushable, branch)
+	}
+	if strings.EqualFold(branch, t.defaultBranch) {
+		return fmt.Errorf("%w: %q is the default branch", ErrNotPushable, branch)
+	}
+	return nil
+}
+
+// jobBranchPattern matches the names generateRandomBranchName (usecases) gives job branches.
+var jobBranchPattern = regexp.MustCompile(`^nairid/[a-z0-9-]+-[0-9]{8}-[0-9]{6}$`)
+
+// IsJobBranchName reports whether name has the form of the branches nairid makes for jobs.
+func IsJobBranchName(name string) bool {
+	return jobBranchPattern.MatchString(name)
+}
+
+func plainBranchName(dir, branch string) bool {
+	if !plainName(branch) || strings.Trim(branch, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/-") != "" {
+		return false
+	}
+	out, err := repoGitOutput(dir, "check-ref-format", "--branch", branch)
+	return err == nil && out == branch
+}
+
+func plainName(name string) bool {
+	return name != "" && !strings.HasPrefix(name, "+") && !strings.HasPrefix(name, "-") &&
+		!strings.ContainsAny(name, ":*") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
+// remoteDefaultBranch asks origin for its default branch.
+func remoteDefaultBranch(dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), RemoteHeadTimeout)
+	defer cancel()
+	cmd := newRepoCommandContext(ctx, nil, "git", "ls-remote", "--symref", "--", "origin", "HEAD")
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("no answer within %s", RemoteHeadTimeout)
+	}
+	if err != nil {
+		return "", fmt.Errorf("git ls-remote failed: %w", err)
+	}
+	return parseRemoteHead(string(output))
+}
+
+// parseRemoteHead reads the default branch from ls-remote's stdout. Only exactly one
+// "ref: refs/heads/<name>\tHEAD" line with a plain branch name counts as an answer.
+func parseRemoteHead(stdout string) (string, error) {
+	var targets []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if target, ok := strings.CutSuffix(line, "\tHEAD"); ok && strings.HasPrefix(target, "ref: ") {
+			targets = append(targets, strings.TrimPrefix(target, "ref: "))
+		}
+	}
+	if len(targets) != 1 {
+		return "", errors.New("the remote did not name its default branch")
+	}
+	name, ok := strings.CutPrefix(targets[0], "refs/heads/")
+	if !ok || !plainName(name) {
+		return "", errors.New("the remote did not name its default branch")
+	}
+	return name, nil
+}
+
+// stdoutAndAll runs cmd and returns its stdout, the only part read as git's answer, and all it
+// printed, for logs and error texts.
+func stdoutAndAll(cmd *exec.Cmd) (stdout []byte, all []byte, err error) {
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err = cmd.Run()
+	return out.Bytes(), slices.Concat(out.Bytes(), errOut.Bytes()), err
+}
+
+func repoGitOutput(dir string, args ...string) (string, error) {
+	cmd := newRepoCommand("git", args...)
+	cmd.Dir = dir
+	output, err := cmd.Output()
+	return strings.TrimSpace(string(output)), err
+}
+
+// CreateAndCheckoutBranchInWorktree makes a branch at HEAD and switches to it; uncommitted changes
+// come along. It sets no upstream: the first push does.
+func (g *GitClient) CreateAndCheckoutBranchInWorktree(worktreePath, branchName string) error {
+	cmd := newRepoCommand("git", "checkout", "--no-track", "-b", branchName)
+	cmd.Dir = worktreePath
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git checkout -b failed: %w\nOutput: %s", err, string(output))
+	}
+	return nil
+}
+
 // HasUncommittedChangesInWorktree checks if the specified worktree has uncommitted changes
 func (g *GitClient) HasUncommittedChangesInWorktree(worktreePath string) (bool, error) {
 	log.Info("📋 Starting to check for uncommitted changes in worktree: %s", worktreePath)
 
 	cmd := newRepoCommand("git", "status", "--porcelain")
 	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to check git status in worktree: %v\nOutput: %s", err, string(output))
 		return false, fmt.Errorf("failed to check git status in worktree: %w\nOutput: %s", err, string(output))
 	}
 
-	statusOutput := strings.TrimSpace(string(output))
+	statusOutput := strings.TrimSpace(string(stdout))
 	hasChanges := statusOutput != ""
 
 	if hasChanges {
@@ -1744,14 +1624,14 @@ func (g *GitClient) GetCurrentBranchInWorktree(worktreePath string) (string, err
 
 	cmd := newRepoCommand("git", "branch", "--show-current")
 	cmd.Dir = worktreePath
-	output, err := cmd.CombinedOutput()
+	stdout, output, err := stdoutAndAll(cmd)
 
 	if err != nil {
 		log.Error("❌ Failed to get current branch in worktree: %v\nOutput: %s", err, string(output))
 		return "", fmt.Errorf("failed to get current branch in worktree: %w\nOutput: %s", err, string(output))
 	}
 
-	branch := strings.TrimSpace(string(output))
+	branch := strings.TrimSpace(string(stdout))
 	if branch == "" {
 		log.Error("❌ Worktree is in detached HEAD state")
 		return "", fmt.Errorf("worktree is in detached HEAD state")
@@ -1806,33 +1686,8 @@ func (g *GitClient) GetRemoteURLInWorktree(worktreePath string) (string, error) 
 	return remoteURL, nil
 }
 
-// HasExistingPRInWorktree checks if a PR already exists for a branch from the worktree context
-func (g *GitClient) HasExistingPRInWorktree(worktreePath, branchName string) (bool, error) {
-	log.Info("📋 Starting to check for existing PR for branch %s in worktree: %s", branchName, worktreePath)
-
-	cmd := newRepoCommand("gh", "pr", "list", "--head", branchName, "--json", "number")
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "check existing PR")
-
-	if err != nil {
-		log.Error("❌ Failed to check for existing PR: %v\nOutput: %s", err, string(output))
-		return false, fmt.Errorf("failed to check for existing PR: %w\nOutput: %s", err, string(output))
-	}
-
-	outputStr := strings.TrimSpace(string(output))
-	hasPR := outputStr != "[]" && outputStr != ""
-
-	if hasPR {
-		log.Info("✅ Found existing PR for branch: %s", branchName)
-	} else {
-		log.Info("✅ No existing PR found for branch: %s", branchName)
-	}
-
-	return hasPR, nil
-}
-
-// executeWithRetryInDir is like executeWithRetry but with explicit working directory.
-// Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
+// executeWithRetryInDir runs a GitHub CLI command in workDir with exponential backoff for recoverable
+// errors. Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
 func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName string) ([]byte, error) {
 	var output []byte
 	var err error
@@ -1876,51 +1731,6 @@ func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName 
 	return output, err
 }
 
-// CreatePullRequestInWorktree creates a pull request from the specified worktree context
-func (g *GitClient) CreatePullRequestInWorktree(worktreePath, title, body, baseBranch string) (string, error) {
-	log.Info("📋 Starting to create pull request from worktree: %s", worktreePath)
-
-	// Validate and truncate PR title if necessary
-	validationResult := ValidateAndTruncatePRTitle(title, body)
-
-	finalBody := body
-	if validationResult.DescriptionPrefix != "" {
-		log.Warn("⚠️ PR title exceeded %d characters, truncating", MaxGitHubPRTitleLength)
-		finalBody = validationResult.DescriptionPrefix + body
-	}
-
-	cmd := newRepoCommand("gh", "pr", "create", "--title", validationResult.Title, "--body", finalBody, "--base", baseBranch)
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "create pull request")
-
-	if err != nil {
-		log.Error("❌ GitHub PR creation failed: %v\nOutput: %s", err, string(output))
-		return "", fmt.Errorf("github pr creation failed: %w\nOutput: %s", err, string(output))
-	}
-
-	prURL := strings.TrimSpace(string(output))
-	log.Info("✅ Successfully created pull request: %s", prURL)
-	return prURL, nil
-}
-
-// GetPRURLInWorktree gets the PR URL for a branch from the worktree context
-func (g *GitClient) GetPRURLInWorktree(worktreePath, branchName string) (string, error) {
-	log.Info("📋 Starting to get PR URL for branch %s from worktree: %s", branchName, worktreePath)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "url", "--jq", ".url")
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "get PR URL")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR URL: %v\nOutput: %s", err, string(output))
-		return "", fmt.Errorf("failed to get PR URL: %w\nOutput: %s", err, string(output))
-	}
-
-	prURL := strings.TrimSpace(string(output))
-	log.Info("✅ PR URL: %s", prURL)
-	return prURL, nil
-}
-
 // GetDefaultBranchInWorktree gets the default branch from the worktree context
 func (g *GitClient) GetDefaultBranchInWorktree(worktreePath string) (string, error) {
 	log.Info("📋 Starting to determine default branch from worktree: %s", worktreePath)
@@ -1952,120 +1762,6 @@ func (g *GitClient) GetDefaultBranchInWorktree(worktreePath string) (string, err
 	return "", fmt.Errorf("could not determine default branch from remote show output")
 }
 
-// GetPRTitleInWorktree gets the PR title for a branch from the worktree context
-func (g *GitClient) GetPRTitleInWorktree(worktreePath, branchName string) (string, error) {
-	log.Info("📋 Starting to get PR title for branch %s from worktree: %s", branchName, worktreePath)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "title", "--jq", ".title")
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "get PR title")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR title: %v\nOutput: %s", err, string(output))
-		return "", fmt.Errorf("failed to get PR title: %w\nOutput: %s", err, string(output))
-	}
-
-	title := strings.TrimSpace(string(output))
-	log.Info("✅ PR title: %s", title)
-	return title, nil
-}
-
-// GetPRDescriptionInWorktree gets the PR description for a branch from the worktree context
-func (g *GitClient) GetPRDescriptionInWorktree(worktreePath, branchName string) (string, error) {
-	log.Info("📋 Starting to get PR description for branch %s from worktree: %s", branchName, worktreePath)
-
-	cmd := newRepoCommand("gh", "pr", "view", branchName, "--json", "body", "--jq", ".body")
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "get PR description")
-
-	if err != nil {
-		log.Error("❌ Failed to get PR description: %v\nOutput: %s", err, string(output))
-		return "", fmt.Errorf("failed to get PR description: %w\nOutput: %s", err, string(output))
-	}
-
-	description := strings.TrimSpace(string(output))
-	log.Info("✅ Got PR description")
-	return description, nil
-}
-
-// UpdatePRTitleInWorktree updates the PR title for a branch from the worktree context
-func (g *GitClient) UpdatePRTitleInWorktree(worktreePath, branchName, newTitle string) error {
-	log.Info("📋 Starting to update PR title for branch %s from worktree: %s", branchName, worktreePath)
-
-	// Get current description first in case we need to prepend overflow
-	currentDescription, err := g.GetPRDescriptionInWorktree(worktreePath, branchName)
-	if err != nil {
-		log.Warn("⚠️ Failed to get current PR description: %v", err)
-		currentDescription = ""
-	}
-
-	// Validate and truncate PR title if necessary
-	validationResult := ValidateAndTruncatePRTitle(newTitle, currentDescription)
-
-	if validationResult.DescriptionPrefix != "" {
-		log.Warn("⚠️ PR title exceeded %d characters, truncating", MaxGitHubPRTitleLength)
-		newDescription := validationResult.DescriptionPrefix + currentDescription
-		if err := g.UpdatePRDescriptionInWorktree(worktreePath, branchName, newDescription); err != nil {
-			return fmt.Errorf("failed to update PR description with overflow: %w", err)
-		}
-	}
-
-	cmd := newRepoCommand("gh", "pr", "edit", branchName, "--title", validationResult.Title)
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "update PR title")
-
-	if err != nil {
-		log.Error("❌ Failed to update PR title: %v\nOutput: %s", err, string(output))
-		return fmt.Errorf("failed to update PR title: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully updated PR title")
-	return nil
-}
-
-// UpdatePRDescriptionInWorktree updates the PR description for a branch from the worktree context
-func (g *GitClient) UpdatePRDescriptionInWorktree(worktreePath, branchName, newDescription string) error {
-	log.Info("📋 Starting to update PR description for branch %s from worktree: %s", branchName, worktreePath)
-
-	cmd := newRepoCommand("gh", "pr", "edit", branchName, "--body", newDescription)
-	cmd.Dir = worktreePath
-	output, err := g.executeWithRetryInDir(cmd, worktreePath, "update PR description")
-
-	if err != nil {
-		log.Error("❌ Failed to update PR description: %v\nOutput: %s", err, string(output))
-		return fmt.Errorf("failed to update PR description: %w\nOutput: %s", err, string(output))
-	}
-
-	log.Info("✅ Successfully updated PR description")
-	return nil
-}
-
-// FindPRTemplateInWorktree searches for GitHub PR template in the worktree
-func (g *GitClient) FindPRTemplateInWorktree(worktreePath string) (string, error) {
-	log.Info("🔍 Searching for GitHub PR template in worktree: %s", worktreePath)
-
-	templatePaths := []string{
-		"pull_request_template.md",
-		"PULL_REQUEST_TEMPLATE.md",
-		".github/pull_request_template.md",
-		".github/PULL_REQUEST_TEMPLATE.md",
-		"docs/pull_request_template.md",
-		"docs/PULL_REQUEST_TEMPLATE.md",
-		".github/PULL_REQUEST_TEMPLATE/pull_request_template.md",
-	}
-
-	for _, path := range templatePaths {
-		fullPath := filepath.Join(worktreePath, path)
-		if content, err := readRepoFile(worktreePath, path); err == nil {
-			log.Info("✅ Found PR template at: %s", fullPath)
-			return strings.TrimSpace(string(content)), nil
-		}
-	}
-
-	log.Info("ℹ️ No PR template found in worktree")
-	return "", nil
-}
-
 // =============================================================================
 // Additional Worktree Pool Support Methods
 // =============================================================================
@@ -2085,6 +1781,36 @@ func (g *GitClient) ResetHardInWorktreeToRef(worktreePath, ref string) error {
 
 	log.Info("✅ Successfully reset worktree to ref %s", ref)
 	return nil
+}
+
+// FastForwardToOriginInWorktree fetches origin/<branchName> and fast-forwards the worktree to it.
+// A HEAD with commits that origin/<branchName> lacks stays where it is, and false is returned.
+func (g *GitClient) FastForwardToOriginInWorktree(worktreePath, branchName string) (bool, error) {
+	originRef := "origin/" + branchName
+
+	fetch := newRepoCommand("git", "fetch", "origin", branchName)
+	fetch.Dir = worktreePath
+	if output, err := fetch.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("git fetch origin %s failed: %w\nOutput: %s", branchName, err, string(output))
+	}
+
+	isAncestor := newRepoCommand("git", "merge-base", "--is-ancestor", "HEAD", originRef)
+	isAncestor.Dir = worktreePath
+	if output, err := isAncestor.CombinedOutput(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			return false, nil
+		}
+		return false, fmt.Errorf("git merge-base --is-ancestor HEAD %s failed: %w\nOutput: %s", originRef, err, string(output))
+	}
+
+	merge := newRepoCommand("git", "merge", "--ff-only", originRef)
+	merge.Dir = worktreePath
+	if output, err := merge.CombinedOutput(); err != nil {
+		return false, fmt.Errorf("git merge --ff-only %s failed: %w\nOutput: %s", originRef, err, string(output))
+	}
+	log.Info("✅ Fast-forwarded worktree %s to %s", worktreePath, originRef)
+	return true, nil
 }
 
 // RenameBranchInWorktree renames a branch within a worktree context
@@ -2138,34 +1864,4 @@ func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
 
 	log.Info("✅ Successfully moved worktree to %s", newPath)
 	return nil
-}
-
-// ErrAutostashConflict means the pull succeeded but re-applying the uncommitted
-// changes conflicted. The tree has been reset to the pulled HEAD and the changes
-// are kept in the stash, so the next pull starts clean. The text is shown to the user.
-var ErrAutostashConflict = errors.New("edits left by an interrupted turn conflicted with new commits on the branch and were set aside (kept in git stash). Send your message again to continue from the latest branch")
-
-// recoverAutostashConflict handles `git pull --autostash` exiting 0 while leaving
-// conflict markers behind; left alone, every later pull fails on unmerged files.
-// It checks for unmerged paths rather than parsing the output, whose wording
-// differs between git versions and between the rebase and fast-forward paths.
-func (g *GitClient) recoverAutostashConflict(dir string, pullOutput []byte) error {
-	unmerged := newRepoCommand("git", "diff", "--name-only", "--diff-filter=U")
-	unmerged.Dir = dir
-	out, err := unmerged.Output()
-	if err != nil {
-		return fmt.Errorf("checking for unmerged files after pull: %w", err)
-	}
-	if len(strings.TrimSpace(string(out))) == 0 {
-		return nil
-	}
-	log.Warn("⚠️ Autostash conflicted after pull in %s - resetting tree, changes stay in stash\nOutput: %s", dir, string(pullOutput))
-
-	reset := newRepoCommand("git", "reset", "--hard", "HEAD")
-	reset.Dir = dir
-	if out, err := reset.CombinedOutput(); err != nil {
-		log.Error("❌ Resetting the conflicted tree in %s failed: %v\nOutput: %s", dir, err, string(out))
-		return fmt.Errorf("%w; resetting the conflicted tree failed: %v", ErrAutostashConflict, err)
-	}
-	return ErrAutostashConflict
 }

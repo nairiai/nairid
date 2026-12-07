@@ -370,6 +370,7 @@ func (o *OpenCodeService) StartNewConversationWithProgress(
 	ctx context.Context,
 	prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	finalPrompt := prompt
@@ -387,6 +388,7 @@ func (o *OpenCodeService) ContinueConversationWithProgress(
 	ctx context.Context,
 	sessionID, prompt, systemPrompt, workDir, effort string,
 	sessionTimeout time.Duration,
+	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
 	// OpenCode: system prompt persists from turn 1
