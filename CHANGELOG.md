@@ -16,7 +16,7 @@
 - An agent can work in up to five repositories: `--repo` can be given more than once, and a job with several repositories works in a job folder with one checkout per repository ([#286](https://github.com/nairiai/nairid/pull/286), [#287](https://github.com/nairiai/nairid/pull/287), [#289](https://github.com/nairiai/nairid/pull/289), [#290](https://github.com/nairiai/nairid/pull/290), [#291](https://github.com/nairiai/nairid/pull/291), [#295](https://github.com/nairiai/nairid/pull/295), [#298](https://github.com/nairiai/nairid/pull/298), [#299](https://github.com/nairiai/nairid/pull/299)). An agent with one repository works as before
 - A look-only job gets its rule on every turn, and the thread is told when the agent made a commit, pushed or opened a pull request anyway ([#284](https://github.com/nairiai/nairid/pull/284), [#297](https://github.com/nairiai/nairid/pull/297))
 - A job keeps the first thread link it got, and only a plain https link is used. Thanks to @navidemad for the thread-link lines ([#301](https://github.com/nairiai/nairid/pull/301))
-- Claude Code adds no co-author lines to the agent's commits and pull requests, from Claude Code 1.0.69 ([#278](https://github.com/nairiai/nairid/pull/278))
+- Claude Code adds no co-author lines to the agent's commits and PRs, from Claude Code 1.0.69 ([#278](https://github.com/nairiai/nairid/pull/278))
 
 ### Bugfixes
 
