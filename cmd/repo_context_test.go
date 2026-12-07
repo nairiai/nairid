@@ -131,7 +131,8 @@ func TestResolveRepositoryContext_SelfHostedRepoFolderGivesClaudeTheNoAttributio
 	startFolder(t, true)
 	fakeDir := t.TempDir()
 	argsFile := filepath.Join(fakeDir, "args")
-	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '2.1.334 (Claude Code)'; exit; fi\n" +
+		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
 	testsupport.WriteScript(t, filepath.Join(fakeDir, "claude"), script)
 	t.Setenv("PATH", fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CLAUDE_ARGS_FILE", argsFile)

@@ -24,11 +24,92 @@ func stubClaudeVersion(t *testing.T, output string, err error) *int {
 		return output, err
 	}
 	outboundDirOnce = sync.Once{}
+	settingsJSONOnce = sync.Once{}
 	t.Cleanup(func() {
 		runClaudeVersion = saved
 		outboundDirOnce = sync.Once{}
+		settingsJSONOnce = sync.Once{}
 	})
 	return &probes
+}
+
+// Claude Code gets the no-attribution settings only from 1.0.69, the first version that reads --settings as JSON.
+// Below that, or with an unknown version, a new and a resumed session get the command they got before the settings.
+func TestClaudeGetsTheNoAttributionSettingsOnlyFromVersion1069(t *testing.T) {
+	versions := []struct {
+		name          string
+		versionAnswer string
+		want          bool
+	}{
+		{"1.0.69", "echo '1.0.69 (Claude Code)'", true},
+		{"2.0.61", "echo '2.0.61 (Claude Code)'", true},
+		{"2.1.334", "echo '2.1.334 (Claude Code)'", true},
+		{"1.0.68", "echo '1.0.68 (Claude Code)'", false},
+		{"1.0.61", "echo '1.0.61 (Claude Code)'", false},
+		{"1.0.14", "echo '1.0.14 (Claude Code)'", false},
+		{"version check fails", "exit 1", false},
+		{"no version in the answer", "echo 'Claude Code'", false},
+	}
+	modes := []struct {
+		mode           string
+		permissionArgs []string
+	}{
+		{"bypassPermissions", []string{"--dangerously-skip-permissions"}},
+		{"acceptEdits", []string{"--permission-mode", "acceptEdits", "--allowedTools", "mcp__nairi"}},
+	}
+	withoutTheSettings := map[string][]string{
+		"new session":     {"--verbose", "--output-format", "stream-json", "-p", testPrompt, "--model", "sonnet"},
+		"resumed session": {"--verbose", "--output-format", "stream-json", "--resume", "session-1", "-p", testPrompt, "--model", "sonnet"},
+	}
+	for _, version := range versions {
+		for _, mode := range modes {
+			for _, start := range claudeStarts {
+				t.Run(version.name+"/"+mode.mode+"/"+start.name, func(t *testing.T) {
+					setRepoMode(t, true)
+					argsFile := installRecordingClaudeAnswering(t, version.versionAnswer)
+					client := NewClaudeClient(mode.mode, func() []string { return []string{"mcp__nairi"} })
+
+					if err := start.run(client, &clients.ClaudeOptions{Model: "sonnet"}); err != nil {
+						t.Fatal(err)
+					}
+
+					want := slices.Clone(mode.permissionArgs)
+					if version.want {
+						want = append(want, "--settings", noAttributionSettings)
+					}
+					want = append(want, withoutTheSettings[start.name]...)
+					if got := recordedArgs(t, argsFile); !slices.Equal(got, want) {
+						t.Errorf("claude got %q, want %q", got, want)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestClaudeVersionForTheSettingsIsReadOnceAndOnlyWithARepo(t *testing.T) {
+	installRecordingClaude(t)
+	probes := stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
+	client := NewClaudeClient("bypassPermissions", nil)
+	startAll := func() {
+		for _, start := range claudeStarts {
+			if err := start.run(client, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	setRepoMode(t, false)
+	startAll()
+	if *probes != 0 {
+		t.Fatalf("the version was read %d time(s) for an agent with no repository", *probes)
+	}
+	setRepoMode(t, true)
+	startAll()
+	startAll()
+	if *probes != 1 {
+		t.Errorf("the version was read %d times, want once", *probes)
+	}
 }
 
 // Claude Code gets the job's outbound folder only from 1.0.18, the first version that knows --add-dir. Below that,

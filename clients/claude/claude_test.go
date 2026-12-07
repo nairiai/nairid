@@ -8,17 +8,29 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"nairid/clients"
 )
 
-// installRecordingClaude puts a claude first on PATH that writes each argument it gets on its own line.
+// installRecordingClaude puts a claude first on PATH that answers --version as a current Claude Code and writes each
+// argument of any other start on its own line.
 func installRecordingClaude(t *testing.T) (argsFile string) {
 	t.Helper()
+	return installRecordingClaudeAnswering(t, "echo '2.1.334 (Claude Code)'")
+}
+
+// installRecordingClaudeAnswering is installRecordingClaude whose answer to --version is the shell command
+// versionAnswer. The version read for the settings before is forgotten.
+func installRecordingClaudeAnswering(t *testing.T, versionAnswer string) (argsFile string) {
+	t.Helper()
+	settingsJSONOnce = sync.Once{}
+	t.Cleanup(func() { settingsJSONOnce = sync.Once{} })
 	dir := t.TempDir()
 	argsFile = filepath.Join(dir, "args")
-	script := "#!/bin/sh\nfor a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then " + versionAnswer + "; exit; fi\n" +
+		"for a in \"$@\"; do printf '%s\\n' \"$a\"; done > \"$CLAUDE_ARGS_FILE\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
