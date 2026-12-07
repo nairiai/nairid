@@ -267,9 +267,14 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		return fmt.Errorf("failed to unmarshal start conversation payload: %w", err)
 	}
 
+	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
+	jobData, exists := mh.appState.GetJobData(payload.JobID)
+	if exists {
+		payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
+	}
 	// A start would replace the job's branch and session and lose its work, so a job that already has a
 	// session continues it, as recovery does. A job whose worktree or branch is gone starts fresh.
-	if jobData, exists := mh.appState.GetJobData(payload.JobID); exists && jobData.ClaudeSessionID != "" &&
+	if exists && jobData.ClaudeSessionID != "" &&
 		mh.jobWorkspaceExists(jobData) {
 		log.Warn("⚠️ Job %s already has a session; handling start %s as a reply", payload.JobID, payload.ProcessedMessageID)
 		return mh.handleUserMessage(turnCtx, models.BaseMessage{
@@ -682,6 +687,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
 		return mh.endJobFolderJob(payload.JobID)
 	}
+
+	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
+	// The job keeps the first thread link it got, across replies and restarts.
+	payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
 
 	// Send processing message notification that agent is starting to process
 	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {

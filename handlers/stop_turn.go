@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -98,6 +99,7 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
 				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+				kept.MessageLink = cmp.Or(earlier.MessageLink, kept.MessageLink)
 				if usesJobFolder(earlier) {
 					kept.BranchName, kept.WorktreePath, kept.Repos = earlier.BranchName, earlier.WorktreePath, earlier.Repos
 				}
@@ -208,7 +210,7 @@ func jobDataForStart(start models.StartConversationPayload) models.JobData {
 		JobID:              start.JobID,
 		LastMessage:        start.Message,
 		ProcessedMessageID: start.ProcessedMessageID,
-		MessageLink:        start.MessageLink,
+		MessageLink:        plainLinkOrNone(start.JobID, start.MessageLink),
 		Mode:               start.Mode,
 		SystemPrompt:       start.SystemPrompt,
 		ReasoningEffort:    start.ReasoningEffort,
