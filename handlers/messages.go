@@ -306,6 +306,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 	secureModeTold := previous != nil && previous.SecureModeTold
 	outsideFilesTold := previous != nil && previous.OutsideFilesTold
+	var workSavedTold string
+	if previous != nil {
+		workSavedTold = previous.WorkSavedTold
+	}
 
 	var inJobFolder *jobFolderStart
 	if mh.startsInJobFolder(previous) {
@@ -330,6 +334,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
 			previous = job
 			secureModeTold = previous.SecureModeTold
+			workSavedTold = previous.WorkSavedTold
 		}
 	}
 
@@ -412,6 +417,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
 		SecureModeTold:     secureModeTold,
+		WorkSavedTold:      workSavedTold,
 		OutsideFilesTold:   outsideFilesTold,
 		PullRequestID:      "",
 		LastMessage:        payload.Message,
@@ -517,6 +523,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SessionInJobFolder = toolFolder != ""
 		stoppedJob.SessionHasRules = sessionHasRules
 		stoppedJob.SecureModeTold = secureModeTold
+		stoppedJob.WorkSavedTold = workSavedTold
 		stoppedJob.OutsideFilesTold = outsideFilesTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
@@ -543,6 +550,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			SessionInJobFolder: toolFolder != "",
 			SessionHasRules:    sessionHasRules,
 			SecureModeTold:     secureModeTold,
+			WorkSavedTold:      workSavedTold,
 			OutsideFilesTold:   outsideFilesTold,
 			ClaudeSessionID:    sessionLeftByTimeout(err),
 			PullRequestID:      "",
@@ -616,6 +624,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		SessionInJobFolder: toolFolder != "",
 		SessionHasRules:    sessionHasRules,
 		SecureModeTold:     secureModeTold,
+		WorkSavedTold:      workSavedTold,
 		OutsideFilesTold:   outsideFilesTold,
 		ClaudeSessionID:    claudeResult.SessionID,
 		ProcessedMessageID: payload.ProcessedMessageID,

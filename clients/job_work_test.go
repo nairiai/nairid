@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,9 +202,10 @@ func TestSetAsideThatCannotWriteItsRefLeavesTheFilesInTheFolder(t *testing.T) {
 	}
 }
 
-// The answer comes from the clone alone: origin's copy of the branch must hold a commit made in a later second
-// than the given time that the default branch does not, and the clone must know which branch is the default.
-func TestOriginBranchHasCommitsAfter(t *testing.T) {
+// The answer comes from the clone alone: the branch must be where origin's copy of it is and hold a commit made
+// in a later second than the given time that the default branch does not, and the clone must know which branch
+// is the default.
+func TestPushedCommitWithWorkAfter(t *testing.T) {
 	git, repo := stashTestRepo(t)
 	remote := t.TempDir()
 	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "main", remote).CombinedOutput(); err != nil {
@@ -219,39 +221,99 @@ func TestOriginBranchHasCommitsAfter(t *testing.T) {
 	git("checkout", "-q", "-b", "fix/x")
 	git("commit", "-q", "--allow-empty", "-m", "the job's commit")
 	git("push", "-q", "-u", "origin", "fix/x")
+	jobsCommit := git("rev-parse", "HEAD")
+	git("checkout", "-q", "-b", "ahead")
+	git("push", "-q", "-u", "origin", "ahead")
+	git("commit", "-q", "--allow-empty", "-m", "not pushed yet")
 	git("checkout", "-q", "main")
 	git("commit", "-q", "--allow-empty", "-m", "on the default branch")
 	git("push", "-q", "origin", "main")
+	git("checkout", "-q", "-b", "as-main")
+	git("push", "-q", "-u", "origin", "as-main")
 	git("checkout", "-q", "-b", "not-pushed")
 	git("commit", "-q", "--allow-empty", "-m", "only here")
 	client := NewGitClient()
 	jobBegan := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
 	committed := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
-	if client.OriginBranchHasCommitsAfterIn(repo, "fix/x", jobBegan) {
-		t.Errorf("yes while the clone does not know origin's default branch")
+	if got := client.PushedCommitWithWorkAfterIn(repo, "fix/x", jobBegan); got != "" {
+		t.Errorf("%q while the clone does not know origin's default branch", got)
 	}
 	git("remote", "set-head", "origin", "main")
 	cases := []struct {
 		branch string
 		after  time.Time
-		want   bool
+		want   string
 	}{
-		{"fix/x", jobBegan, true},
-		{"fix/x", committed.Add(-time.Millisecond), true},
-		{"fix/x", committed, false},
-		{"fix/x", committed.Add(999 * time.Millisecond), false},
-		{"fix/x", jobBegan.Add(48 * time.Hour), false},
-		{"fix/x", time.Time{}, false},
-		{"old", jobBegan, false},
-		{"main", jobBegan, false},
-		{"MAIN", jobBegan, false},
-		{"not-pushed", jobBegan, false},
-		{"", jobBegan, false},
+		{"fix/x", jobBegan, jobsCommit},
+		{"fix/x", committed.Add(-time.Millisecond), jobsCommit},
+		{"fix/x", committed, ""},
+		{"fix/x", committed.Add(999 * time.Millisecond), ""},
+		{"fix/x", jobBegan.Add(48 * time.Hour), ""},
+		{"fix/x", time.Time{}, ""},
+		{"ahead", jobBegan, ""},
+		{"as-main", jobBegan, ""},
+		{"old", jobBegan, ""},
+		{"main", jobBegan, ""},
+		{"MAIN", jobBegan, ""},
+		{"not-pushed", jobBegan, ""},
+		{"", jobBegan, ""},
 	}
 	for _, c := range cases {
-		if got := client.OriginBranchHasCommitsAfterIn(repo, c.branch, c.after); got != c.want {
-			t.Errorf("branch %q after %v: %v, want %v", c.branch, c.after, got, c.want)
+		if got := client.PushedCommitWithWorkAfterIn(repo, c.branch, c.after); got != c.want {
+			t.Errorf("branch %q after %v: %q, want %q", c.branch, c.after, got, c.want)
 		}
+	}
+}
+
+// Origin is asked for exactly the branch named; a branch it does not have is "", and a remote that cannot be
+// reached is an error.
+func TestBranchCommitOnOrigin(t *testing.T) {
+	git, repo := stashTestRepo(t)
+	remote := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "main", remote).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	git("remote", "add", "origin", remote)
+	git("checkout", "-q", "-b", "fix/x")
+	git("push", "-q", "origin", "fix/x")
+	commit := git("rev-parse", "HEAD")
+	client := NewGitClient()
+
+	for branch, want := range map[string]string{"fix/x": commit, "x": "", "gone": ""} {
+		if got, err := client.BranchCommitOnOriginWithin(context.Background(), repo, branch); err != nil || got != want {
+			t.Errorf("branch %q: %q, %v; want %q", branch, got, err, want)
+		}
+	}
+	git("remote", "set-url", "origin", filepath.Join(remote, "missing"))
+	if got, err := client.BranchCommitOnOriginWithin(context.Background(), repo, "fix/x"); err == nil {
+		t.Errorf("an unreachable origin gave %q and no error", got)
+	}
+}
+
+// Any PR of the branch in this repository counts, whatever its state; a fork's PR does not.
+func TestBranchHasPullRequest(t *testing.T) {
+	cases := []struct {
+		answer string
+		want   bool
+	}{
+		{`[]`, false},
+		{`[{"number":7,"isCrossRepository":true}]`, false},
+		{`[{"number":41,"isCrossRepository":false}]`, true},
+	}
+	for _, c := range cases {
+		fakeGHAnswering(t, c.answer)
+		if got, err := NewGitClient().BranchHasPullRequestWithin(context.Background(), t.TempDir(), "nairid/fix-login"); err != nil || got != c.want {
+			t.Errorf("gh answered %s: %v, %v; want %v", c.answer, got, err, c.want)
+		}
+	}
+	bin := t.TempDir()
+	testsupport.WriteScript(t, filepath.Join(bin, "gh"), "#!/bin/sh\necho \"$*\" > '"+filepath.Join(bin, "args")+"'\necho 'HTTP 502' >&2\nexit 1\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if got, err := NewGitClient().BranchHasPullRequestWithin(context.Background(), t.TempDir(), "nairid/fix-login"); err == nil {
+		t.Errorf("a failing gh gave %v and no error", got)
+	}
+	if args, _ := os.ReadFile(filepath.Join(bin, "args")); !strings.Contains(string(args), "--head=nairid/fix-login --state=all") {
+		t.Errorf("gh was asked %q, want every state of the branch", args)
 	}
 }

@@ -278,11 +278,28 @@ func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bra
 	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
 }
 
-// JobCommitsOnGitHub says whether origin's copy of branch, as the clone of dir ("" for the repository itself)
-// last saw it, has commits made after the second the job began that the default branch does not have. It asks
-// no remote.
-func (g *GitUseCase) JobCommitsOnGitHub(dir, branch string, jobBegan time.Time) bool {
-	return g.gitClient.OriginBranchHasCommitsAfterIn(g.folder(dir), branch, jobBegan)
+// JobBranchPushedWithoutAnyPR says whether all of this is true now for the folder dir ("" for the repository
+// itself): it is on branch; branch is where origin's copy of it is, as the clone last saw origin, and holds a
+// commit made after the second the job began that origin's default branch does not have; GitHub has branch
+// now at that same commit; and branch has no PR, open, merged or closed. GitHub is asked last, once with gh
+// and once with git ls-remote, and only when the rest holds. A question that fails or outlasts ctx is an error.
+func (g *GitUseCase) JobBranchPushedWithoutAnyPR(ctx context.Context, dir, branch string, jobBegan time.Time) (bool, error) {
+	folder := g.folder(dir)
+	if branch == "" || g.gitClient.CurrentBranchIn(folder) != branch {
+		return false, nil
+	}
+	commit := g.gitClient.PushedCommitWithWorkAfterIn(folder, branch, jobBegan)
+	if commit == "" {
+		return false, nil
+	}
+	if hasPullRequest, err := g.gitClient.BranchHasPullRequestWithin(ctx, folder, branch); err != nil || hasPullRequest {
+		return false, err
+	}
+	onGitHub, err := g.gitClient.BranchCommitOnOriginWithin(ctx, folder, branch)
+	if err != nil {
+		return false, err
+	}
+	return onGitHub == commit, nil
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.
