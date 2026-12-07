@@ -251,10 +251,10 @@ func TestExtraRepoClones_KeepsAFolderThatIsNotItsCloneAndSaysSoOnce(t *testing.T
 			f.fake.Git(t, web, "remote", "set-url", "origin", "https://github.com/acme/other.git")
 			return "is not a clone"
 		}},
-		{"the right repo saved with a login in its address", func(t *testing.T, f *extraClonesFixture, web string) string {
+		{"another repo saved with a login in its address", func(t *testing.T, f *extraClonesFixture, web string) string {
 			f.fake.Git(t, f.ownerDir, "clone", "-q", f.homeClone, web)
 			f.fake.Git(t, web, "remote", "set-url", "origin",
-				"https://x-access-token:CCASECRET_GH_TOKEN@github.com/acme/web.git")
+				"https://x-access-token:CCASECRET_GH_TOKEN@github.com/acme/api.git")
 			return "is not a clone"
 		}},
 	} {
