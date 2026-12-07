@@ -38,6 +38,7 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		LastTurnAt:         time.Date(2026, 10, 2, 9, 30, 0, 0, time.UTC),
 		FilesPutAway:       true,
 		SecureModeTold:     true,
+		WorkSavedTold:      "nairi/fix-login",
 		OutsideFilesTold:   true,
 		Repos: []JobRepo{{
 			Repo: "acme/api", ClonePath: "/tmp/repos/acme/api", WorktreePath: "/tmp/worktrees/j1/acme/api",

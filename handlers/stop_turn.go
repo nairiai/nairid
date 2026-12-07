@@ -98,7 +98,7 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			droppedIDs = append(droppedIDs, start.ProcessedMessageID)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
-				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+				kept.StartedAt, kept.PullRequests, kept.WorkSavedTold = earlier.StartedAt, earlier.PullRequests, earlier.WorkSavedTold
 				kept.MessageLink = cmp.Or(earlier.MessageLink, kept.MessageLink)
 				if usesJobFolder(earlier) {
 					kept.BranchName, kept.WorktreePath, kept.Repos = earlier.BranchName, earlier.WorktreePath, earlier.Repos

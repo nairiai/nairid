@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -275,6 +276,30 @@ func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenP
 // OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends.
 func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*clients.OpenPullRequest, error) {
 	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
+}
+
+// JobBranchPushedWithoutAnyPR says whether all of this is true now for the folder dir ("" for the repository
+// itself): it is on branch; branch is where origin's copy of it is, as the clone last saw origin, and holds a
+// commit made after the second the job began that origin's default branch does not have; GitHub has branch
+// now at that same commit; and branch has no PR, open, merged or closed. GitHub is asked last, once with gh
+// and once with git ls-remote, and only when the rest holds. A question that fails or outlasts ctx is an error.
+func (g *GitUseCase) JobBranchPushedWithoutAnyPR(ctx context.Context, dir, branch string, jobBegan time.Time) (bool, error) {
+	folder := g.folder(dir)
+	if branch == "" || g.gitClient.CurrentBranchIn(folder) != branch {
+		return false, nil
+	}
+	commit := g.gitClient.PushedCommitWithWorkAfterIn(folder, branch, jobBegan)
+	if commit == "" {
+		return false, nil
+	}
+	if hasPullRequest, err := g.gitClient.BranchHasPullRequestWithin(ctx, folder, branch); err != nil || hasPullRequest {
+		return false, err
+	}
+	onGitHub, err := g.gitClient.BranchCommitOnOriginWithin(ctx, folder, branch)
+	if err != nil {
+		return false, err
+	}
+	return onGitHub == commit, nil
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.

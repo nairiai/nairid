@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,80 @@ func (g *GitClient) OriginHasBranchIn(dir, branch string) bool {
 	}
 	_, err := repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch)
 	return err == nil
+}
+
+// PushedCommitWithWorkAfterIn is the commit branch is at in the clone of dir when origin's copy of branch, as
+// the clone last saw it, is at the same commit, and that commit has in its history a commit made in a later
+// second than after that origin's default branch, as the clone knows it, does not have. Otherwise it is "".
+// Git dates commits to the second, so a commit of the second after itself is not counted. It asks no remote.
+// It is "" when the clone does not know origin's default branch, and for the default branch itself.
+func (g *GitClient) PushedCommitWithWorkAfterIn(dir, branch string, after time.Time) string {
+	defaultBranch := g.DefaultBranchKnownLocally(dir)
+	if branch == "" || after.IsZero() || defaultBranch == "" || strings.EqualFold(branch, defaultBranch) {
+		return ""
+	}
+	local, err := repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	if err != nil {
+		return ""
+	}
+	if origin, err := repoGitOutput(dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+branch); err != nil || origin != local {
+		return ""
+	}
+	count, err := repoGitOutput(dir, "rev-list", "--count", "--max-age="+strconv.FormatInt(after.Unix()+1, 10),
+		local, "--not", "refs/remotes/origin/"+defaultBranch, "--")
+	if err != nil || count == "0" {
+		return ""
+	}
+	return local
+}
+
+// BranchCommitOnOriginWithin asks origin once, with git ls-remote, for the commit branch is at there now. It
+// is "" when origin has no such branch. It is not retried, and stops when ctx ends.
+func (g *GitClient) BranchCommitOnOriginWithin(ctx context.Context, dir, branch string) (string, error) {
+	ref := "refs/heads/" + branch
+	cmd := newRepoCommandContext(ctx, nil, "git", "ls-remote", "--", "origin", ref)
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, time.Second)
+	stdout, all, err := stdoutAndAll(cmd)
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("asking origin for branch %s took too long: %w", branch, ctx.Err())
+	}
+	if err != nil {
+		return "", fmt.Errorf("git ls-remote failed: %w\nOutput: %s", err, RedactURLCredentials(string(all)))
+	}
+	for _, line := range strings.Split(string(stdout), "\n") {
+		if commit, name, found := strings.Cut(strings.TrimSpace(line), "\t"); found && name == ref {
+			return commit, nil
+		}
+	}
+	return "", nil
+}
+
+// BranchHasPullRequestWithin asks GitHub once whether branch has a PR in this repository, open, merged or
+// closed. A PR from a fork with a branch of the same name is not this repository's. It is not retried, and
+// stops when ctx ends.
+func (g *GitClient) BranchHasPullRequestWithin(ctx context.Context, dir, branch string) (bool, error) {
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=all", "--json=number,isCrossRepository")
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, time.Second)
+	output, err := cmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return false, fmt.Errorf("looking up the PRs of %s took too long: %w", branch, ctx.Err())
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to look up the PRs of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
+	}
+	start := bytes.IndexByte(output, '[')
+	if start < 0 {
+		return false, fmt.Errorf("failed to read the PRs of %s: no list in gh's answer", branch)
+	}
+	var pullRequests []OpenPullRequest
+	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&pullRequests); err != nil {
+		return false, fmt.Errorf("failed to read the PRs of %s: %w", branch, err)
+	}
+	return slices.ContainsFunc(pullRequests, func(pullRequest OpenPullRequest) bool {
+		return !pullRequest.IsCrossRepository && pullRequest.Number > 0
+	}), nil
 }
 
 // ErrBranchNotOnGitHub: the branch was not deleted because it has commits that are not on GitHub.

@@ -144,12 +144,18 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	}
 	workSavedWithoutPR := saveErr == nil && saved.Pushed && !isNew && openPRURL == ""
 	tellSecureMode := workSavedWithoutPR && mh.secureMode && !job.SecureModeTold
+	agentPushedWithoutPR := saveErr == nil && !saved.Pushed && lookupErr == nil && pullRequest == nil &&
+		len(job.PullRequests) == 0 && saved.Branch == job.BranchName && job.WorkSavedTold != saved.Branch &&
+		mh.agentPushedTheJobBranchWithoutAnyPR(ctx, job)
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
 		stored.UnsavedWork = saveErr != nil
 		stored.FilesPutAway = saveErr != nil && filesPutAway
 		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
+		if workSavedWithoutPR || agentPushedWithoutPR {
+			stored.WorkSavedTold = saved.Branch
+		}
 		if pullRequest != nil {
 			stored.PullRequestID = pullRequest.ID()
 			stored.PullRequests = models.WithPullRequest(stored.PullRequests, pullRequest.ID(), pullRequest.URL)
@@ -166,6 +172,8 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		if tellFailure {
 			mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
 		}
+	case agentPushedWithoutPR:
+		mh.sendNotice(workSavedNotice(saved.Branch, false), processedMessageID, job.JobID)
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)
@@ -177,6 +185,19 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		mh.sendNotice(workSavedNotice(saved.Branch, tellSecureMode), processedMessageID, job.JobID)
 	}
 	return saveErr != nil
+}
+
+// agentPushedTheJobBranchWithoutAnyPR checks on GitHub, just before the thread is told, that the job's branch
+// is there with all of the folder's work and has never had a PR. When GitHub cannot be asked in time, the
+// thread is told nothing.
+func (mh *MessageHandler) agentPushedTheJobBranchWithoutAnyPR(ctx context.Context, job models.JobData) bool {
+	ctx, cancel := context.WithTimeout(ctx, clients.PullRequestLookupTimeout)
+	defer cancel()
+	pushed, err := mh.gitUseCase.JobBranchPushedWithoutAnyPR(ctx, job.WorktreePath, job.BranchName, job.StartedAt)
+	if err != nil {
+		log.Warn("⚠️ Failed to check branch %s of job %s on GitHub, so its thread is not told the work is there: %v", job.BranchName, job.JobID, err)
+	}
+	return pushed
 }
 
 func (mh *MessageHandler) sendGitActivity(result *usecases.AutoCommitResult, processedMessageID, jobID string) {
