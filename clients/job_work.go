@@ -259,6 +259,8 @@ func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }
 
 // BranchPullRequest is a PR of a branch in this repository, as GitHub reports it. State is "open",
 // "merged" or "closed". HeadCommit is the PR's last commit, which GitHub keeps after the branch is gone.
+// A gh before 2.18 does not know headRefOid; then HeadCommit is read from the PR's ref on GitHub, for a
+// merged or closed PR only.
 type BranchPullRequest struct {
 	Number            int       `json:"number"`
 	State             string    `json:"state"`
@@ -272,13 +274,18 @@ var PullRequestLookupTimeout = 30 * time.Second
 
 // PullRequestsOfBranch asks GitHub once for the PRs whose head is branch in this repository, newest
 // first. A PR from a fork is left out. It is not retried, and gives up after PullRequestLookupTimeout.
+// When gh refuses headRefOid, it asks again without it, and does so from then on.
 func (g *GitClient) PullRequestsOfBranch(dir, branch string) ([]BranchPullRequest, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), PullRequestLookupTimeout)
 	defer cancel()
-	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=all", "--json=number,state,createdAt,headRefOid,isCrossRepository")
-	cmd.Dir = dir
-	configureFetchProcessGroup(cmd, time.Second)
-	output, err := cmd.CombinedOutput()
+	withoutHeadRefOid := g.ghKnowsNoHeadRefOid.Load()
+	output, err := listPullRequestsOfBranch(ctx, dir, branch, withoutHeadRefOid)
+	if err != nil && ctx.Err() == nil && !withoutHeadRefOid && ghRefusesHeadRefOid(output) {
+		g.ghKnowsNoHeadRefOid.Store(true)
+		log.Warn("⚠️ This gh is older than 2.18 and does not know the PR field headRefOid: from now on the last commit of a merged or closed PR is read with git ls-remote")
+		withoutHeadRefOid = true
+		output, err = listPullRequestsOfBranch(ctx, dir, branch, withoutHeadRefOid)
+	}
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("looking up the PRs of %s took longer than %s", branch, PullRequestLookupTimeout)
 	}
@@ -301,7 +308,69 @@ func (g *GitClient) PullRequestsOfBranch(dir, branch string) ([]BranchPullReques
 		pullRequest.State = strings.ToLower(pullRequest.State)
 		pullRequests = append(pullRequests, pullRequest)
 	}
+	if withoutHeadRefOid {
+		if err := addHeadCommitsOfEndedPullRequests(ctx, dir, pullRequests); err != nil {
+			log.Warn("⚠️ Failed to read the last commit of the merged or closed PRs of %s: %v", branch, err)
+		}
+	}
 	return pullRequests, nil
+}
+
+func listPullRequestsOfBranch(ctx context.Context, dir, branch string, withoutHeadRefOid bool) ([]byte, error) {
+	fields := "--json=number,state,createdAt,headRefOid,isCrossRepository"
+	if withoutHeadRefOid {
+		fields = "--json=number,state,createdAt,isCrossRepository"
+	}
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "list", "--head="+branch, "--state=all", fields)
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, time.Second)
+	return cmd.CombinedOutput()
+}
+
+// ghRefusesHeadRefOid says whether output is gh's refusal of the field headRefOid, which a gh before
+// 2.18 does not know. Its text, from gh's pkg/cmdutil/json_flags.go, has been the same since gh 1.9.
+func ghRefusesHeadRefOid(output []byte) bool {
+	return bytes.Contains(output, []byte(`Unknown JSON field: "headRefOid"`))
+}
+
+// addHeadCommitsOfEndedPullRequests sets the HeadCommit of each merged or closed PR to the commit of
+// refs/pull/<number>/head on origin, where GitHub keeps a PR's last commit, also after its branch is
+// gone. One git ls-remote asks for all of them. On a failure HeadCommit stays empty, and the branch's
+// commits then count as on GitHub only where a branch of origin holds them.
+func addHeadCommitsOfEndedPullRequests(ctx context.Context, dir string, pullRequests []BranchPullRequest) error {
+	args := []string{"ls-remote", "--", "origin"}
+	for _, pullRequest := range pullRequests {
+		if pullRequest.State == "merged" || pullRequest.State == "closed" {
+			args = append(args, pullRequestHeadRef(pullRequest.Number))
+		}
+	}
+	if len(args) == 3 {
+		return nil
+	}
+	cmd := newRepoCommandContext(ctx, nil, "git", args...)
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, time.Second)
+	stdout, all, err := stdoutAndAll(cmd)
+	if err != nil {
+		return fmt.Errorf("git ls-remote failed: %w\nOutput: %s", err, RedactURLCredentials(string(all)))
+	}
+	heads := map[string]string{}
+	for _, line := range strings.Split(string(stdout), "\n") {
+		commit, ref, found := strings.Cut(strings.TrimSpace(line), "\t")
+		if found && commit != "" && strings.Trim(commit, "0123456789abcdef") == "" {
+			heads[ref] = commit
+		}
+	}
+	for i, pullRequest := range pullRequests {
+		if pullRequest.State == "merged" || pullRequest.State == "closed" {
+			pullRequests[i].HeadCommit = heads[pullRequestHeadRef(pullRequest.Number)]
+		}
+	}
+	return nil
+}
+
+func pullRequestHeadRef(number int) string {
+	return "refs/pull/" + strconv.Itoa(number) + "/head"
 }
 
 // CommitsNotOnGitHub counts the commits of branch that no branch of origin holds, as git last saw

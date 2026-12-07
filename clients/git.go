@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -21,6 +22,8 @@ import (
 
 type GitClient struct {
 	getRepoPath func() string // Function to get repository path (allows lazy evaluation)
+	// ghKnowsNoHeadRefOid is set once gh refused the PR field headRefOid, as gh before 2.18 does.
+	ghKnowsNoHeadRefOid atomic.Bool
 }
 
 // WorktreeInfo contains information about a git worktree
