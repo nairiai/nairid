@@ -562,7 +562,7 @@ func TestABranchNameInATextIsShownOnlyWhenItIsAPlainGitName(t *testing.T) {
 		"":                     "Work saved on another branch. No PR is open.",
 	}
 	for name, want := range cases {
-		if got := workSavedNotice(name, false); got != want {
+		if got := workSavedNotice(name, true, false); got != want {
 			t.Errorf("%q gave %q, want %q", name, got, want)
 		}
 	}

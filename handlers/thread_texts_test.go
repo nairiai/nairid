@@ -16,18 +16,23 @@ import (
 func TestWorkSavedNamesABranchOnlyWhenItIsAPlainGitName(t *testing.T) {
 	cases := []struct {
 		branch         string
+		noPRKnown      bool
 		tellSecureMode bool
 		want           string
 	}{
-		{"nairid/fix-login-20261203", false, "Work saved on branch nairid/fix-login-20261203. No PR is open."},
-		{"fix/<!here>", false, "Work saved on another branch. No PR is open."},
-		{"<@U123>", false, "Work saved on another branch. No PR is open."},
-		{"nairid/fix-login-20261203", true, "Work saved on branch nairid/fix-login-20261203. No PR is open. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
-		{"*bold*", true, "Work saved on another branch. No PR is open. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
+		{"nairid/fix-login-20261203", true, false, "Work saved on branch nairid/fix-login-20261203. No PR is open."},
+		{"fix/<!here>", true, false, "Work saved on another branch. No PR is open."},
+		{"<@U123>", true, false, "Work saved on another branch. No PR is open."},
+		{"nairid/fix-login-20261203", true, true, "Work saved on branch nairid/fix-login-20261203. No PR is open. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
+		{"*bold*", true, true, "Work saved on another branch. No PR is open. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
+		{"nairid/fix-login-20261203", false, false, "Work saved on branch nairid/fix-login-20261203."},
+		{"fix/<!here>", false, false, "Work saved on another branch."},
+		{"nairid/fix-login-20261203", false, true, "Work saved on branch nairid/fix-login-20261203. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
+		{"*bold*", false, true, "Work saved on another branch. This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: https://nairi.ai/docs/help/secure-mode-pull-requests"},
 	}
 	for _, c := range cases {
-		if got := workSavedNotice(c.branch, c.tellSecureMode); got != c.want {
-			t.Errorf("branch %q, secure mode told %v:\n got %q\nwant %q", c.branch, c.tellSecureMode, got, c.want)
+		if got := workSavedNotice(c.branch, c.noPRKnown, c.tellSecureMode); got != c.want {
+			t.Errorf("branch %q, no PR known %v, secure mode told %v:\n got %q\nwant %q", c.branch, c.noPRKnown, c.tellSecureMode, got, c.want)
 		}
 	}
 }
