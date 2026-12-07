@@ -1,3 +1,37 @@
+## [v0.0.144] - 2026-12-07
+
+### Features
+
+- The agent now opens its own pull requests ([#292](https://github.com/nairiai/nairid/pull/292), [#294](https://github.com/nairiai/nairid/pull/294))
+  - In a job that may change code, the agent gets Nairi's rules on every turn: commit, `git push -u origin HEAD`, open a ready pull request with `gh pr create`, keep one open pull request per job, never push to the default branch. The agent's own rules and the person's words win
+  - nairid no longer opens pull requests or rewrites their title and text
+  - After a turn nairid saves work the agent did not push to the job's branch and tells the thread: "Work saved on branch …"
+  - Self-hosted: `gh` must be installed and logged in for the agent's user
+  - Secure mode: the agent cannot push or open a pull request by itself; its work is saved to a branch, with no pull request
+- A merged or closed pull request no longer ends a job ([#296](https://github.com/nairiai/nairid/pull/296))
+  - The next message continues on a fresh branch from the newest default branch
+  - No "Job complete" message and no `conversation.completed` webhook at merge time; a job ends after 24 hours or when a person reacts with ✅
+- A pre-push hook file appears in the repository's `.git/hooks` and refuses the agent's push to the default branch ([#283](https://github.com/nairiai/nairid/pull/283))
+  - It is not installed where husky (`core.hooksPath`), Git LFS or the repository's own `pre-push` hook exists, so a branch protection rule on the default branch is recommended
+- An agent can work in up to five repositories: `--repo` can be given more than once, and a job with several repositories works in a job folder with one checkout per repository ([#286](https://github.com/nairiai/nairid/pull/286), [#287](https://github.com/nairiai/nairid/pull/287), [#289](https://github.com/nairiai/nairid/pull/289), [#290](https://github.com/nairiai/nairid/pull/290), [#291](https://github.com/nairiai/nairid/pull/291), [#295](https://github.com/nairiai/nairid/pull/295), [#298](https://github.com/nairiai/nairid/pull/298), [#299](https://github.com/nairiai/nairid/pull/299)). An agent with one repository works as before
+- A look-only job gets its rule on every turn, and the thread is told when the agent made a commit, pushed or opened a pull request anyway ([#284](https://github.com/nairiai/nairid/pull/284), [#297](https://github.com/nairiai/nairid/pull/297))
+- A job keeps the first thread link it got, and only a plain https link is used. Thanks to @navidemad for the thread-link lines ([#301](https://github.com/nairiai/nairid/pull/301))
+- Claude Code adds no co-author lines to the agent's commits and pull requests, from Claude Code 1.0.69 ([#278](https://github.com/nairiai/nairid/pull/278))
+
+### Bugfixes
+
+- nairid's own pushes name the branch and never go to the default branch ([#288](https://github.com/nairiai/nairid/pull/288))
+- Job branches no longer follow the default branch, so a plain `git push` never suggests it ([#279](https://github.com/nairiai/nairid/pull/279))
+- The agent's own `git commit` works on hosted agents with a repository ([#277](https://github.com/nairiai/nairid/pull/277))
+- Codex and Cursor start in the job's folder ([#282](https://github.com/nairiai/nairid/pull/282))
+- Outbound files: the job's folder is handled without following links, a secure-mode agent can write it, and a file over 50 MB is not sent ([#280](https://github.com/nairiai/nairid/pull/280), [#281](https://github.com/nairiai/nairid/pull/281), [#285](https://github.com/nairiai/nairid/pull/285))
+- Edits left by a cut-short turn are saved to the job's branch before the next pull, instead of the autostash of 0.0.143
+
+### Compatibility
+
+- A state file from 0.0.143 loads, and 0.0.143 loads a state file from this version
+- A gh older than 2.18 still notices a merged pull request
+
 ## [v0.0.143] - 2026-12-03
 
 ### Bugfixes
