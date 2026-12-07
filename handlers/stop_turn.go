@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -96,6 +97,7 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
 				kept.StartedAt, kept.PullRequests = earlier.StartedAt, earlier.PullRequests
+				kept.MessageLink = cmp.Or(earlier.MessageLink, kept.MessageLink)
 			}
 			if err := mh.keepJobWithoutSession(kept); err != nil {
 				log.Error("❌ %v", err)
