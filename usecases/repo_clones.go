@@ -196,7 +196,9 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 	log.Info("📦 Cloned %s into %s", repo, path)
 }
 
-// notTheClone says why the folder at path is not the clone of address that nairid makes, or "" when it is.
+// notTheClone says why the folder at path is not the clone of address that nairid makes, or "" when it is. A
+// clone of the same repo saved with a login in its address, as the hosted image saves the home repo's, is made
+// the clone nairid makes: the repo can have been the agent's home repo before.
 func notTheClone(path string, info fs.FileInfo, address string) string {
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
@@ -204,7 +206,14 @@ func notTheClone(path string, info fs.FileInfo, address string) string {
 	case !info.IsDir():
 		return "is not a folder"
 	}
-	if isClone, err := clients.IsCloneOf(path, address); err != nil || !isClone {
+	isClone, err := clients.IsCloneOf(path, address)
+	if err == nil && !isClone {
+		if isClone, err = clients.TakeCloneSavedWithALogin(path, address); err == nil && isClone {
+			log.Info("📦 %s had a login in its address, as the home repo's clone has. It now has the address %s, "+
+				"and git takes the login as in the clones nairid makes", path, address)
+		}
+	}
+	if err != nil || !isClone {
 		return "is not a clone with the address " + address
 	}
 	return ""

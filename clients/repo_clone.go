@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -211,6 +212,49 @@ func IsCloneOf(dir, address string) (bool, error) {
 	}
 	origin, err := cloneLookGit(dir, "config", "--get", "remote.origin.url")
 	return err == nil && origin == address, err
+}
+
+// TakeCloneSavedWithALogin makes dir a clone of address as nairid makes one, when dir is the top folder of a
+// clone whose one origin is saved as address with a login in it, as the hosted image saves the home repo's: git
+// then gets the login from gitHubLoginHelper, and the origin is saved as address. It changes nothing when the
+// origin is any other address, and says whether it took the clone. The saved address goes into no log line and
+// no error. dir must have no link in its path.
+func TakeCloneSavedWithALogin(dir, address string) (bool, error) {
+	top, err := cloneLookGit(dir, "rev-parse", "--show-toplevel")
+	if err != nil || filepath.Clean(filepath.FromSlash(top)) != dir {
+		return false, err
+	}
+	saved, err := cloneLookGit(dir, "config", "--get-all", "remote.origin.url")
+	if err != nil || strings.Contains(saved, "\n") || !sameRepoWithALogin(saved, address) {
+		return false, nil
+	}
+	for _, setting := range [][2]string{
+		{"credential.helper", ""},
+		{"credential.https://github.com.helper", gitHubLoginHelper},
+		{"remote.origin.url", address},
+	} {
+		if _, err := cloneLookGit(dir, "config", "--replace-all", setting[0], setting[1]); err != nil {
+			return false, fmt.Errorf("failed to save %s in the clone of %s: %w", setting[0], address, err)
+		}
+	}
+	return true, nil
+}
+
+// sameRepoWithALogin says whether saved is address with a login added: the same scheme, host and path, the host
+// and the path in any case, the path with or without .git at its end, and nothing else in it.
+func sameRepoWithALogin(saved, address string) bool {
+	savedURL, err := url.Parse(saved)
+	if err != nil || savedURL.User == nil {
+		return false
+	}
+	want, err := url.Parse(address)
+	if err != nil || want.User != nil {
+		return false
+	}
+	repoPath := func(u *url.URL) string { return strings.ToLower(strings.TrimSuffix(u.Path, ".git")) }
+	return strings.EqualFold(savedURL.Scheme, want.Scheme) && strings.EqualFold(savedURL.Host, want.Host) &&
+		repoPath(savedURL) == repoPath(want) && savedURL.Opaque == "" && savedURL.RawPath == "" &&
+		savedURL.RawQuery == "" && !savedURL.ForceQuery && savedURL.Fragment == ""
 }
 
 func cloneLookGit(dir string, args ...string) (string, error) {

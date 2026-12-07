@@ -35,8 +35,11 @@ var lookGitArgs = []string{
 // WorkNotOnGitHub looks at the worktree dir without asking GitHub. It returns "" when all its work is on
 // GitHub: nothing uncommitted, untracked or hidden from git status, HEAD on a branch, and every commit in the
 // worktree's own HEAD reflog, and the tip of every local branch that reflog moves from or to, in a
-// remote-tracking ref of origin as last fetched. Otherwise it says why. dir must have no link in its path.
-func WorkNotOnGitHub(dir string) (string, error) {
+// remote-tracking ref of origin as last fetched, or in the history of a commit of keptByGitHub. Those are
+// commits GitHub keeps after their branch is gone, like the last commit of a merged PR. One that is not a full
+// commit id, or that git does not have, counts for nothing. Otherwise it says why. dir must have no link in its
+// path.
+func WorkNotOnGitHub(dir string, keptByGitHub ...string) (string, error) {
 	out, err := lookGit(dir, nil, "rev-parse", "--show-toplevel", "--symbolic-full-name", "HEAD")
 	if err != nil {
 		return "", err
@@ -94,8 +97,13 @@ func WorkNotOnGitHub(dir string) (string, error) {
 		}
 		commits = append(commits, strings.Fields(tips)...)
 	}
-	count, err := lookGit(dir, strings.NewReader(strings.Join(commits, "\n")+"\n"),
-		"rev-list", "--count", "--stdin", "--not", "--remotes=origin")
+	countArgs := []string{"rev-list", "--count", "--stdin", "--not", "--remotes=origin"}
+	for _, commit := range keptByGitHub {
+		if isObjectName(commit) && hasCommit(dir, commit) {
+			countArgs = append(countArgs, commit)
+		}
+	}
+	count, err := lookGit(dir, strings.NewReader(strings.Join(commits, "\n")+"\n"), countArgs...)
 	if err != nil {
 		return "", err
 	}
@@ -103,6 +111,34 @@ func WorkNotOnGitHub(dir string) (string, error) {
 		return CommitsNotOnGitHub, nil
 	}
 	return "", nil
+}
+
+func hasCommit(dir, commit string) bool {
+	_, err := lookGit(dir, nil, "cat-file", "-e", commit+"^{commit}")
+	return err == nil
+}
+
+// BranchNotOnOrigin gives the branch HEAD of the worktree dir is on when origin, as last fetched, has no branch
+// of that name: one deleted on GitHub after it was pushed, or one never pushed. It gives "" when origin has it.
+// dir must have no link in its path.
+func BranchNotOnOrigin(dir string) (string, error) {
+	head, err := lookGit(dir, nil, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	branch, onABranch := strings.CutPrefix(strings.TrimSuffix(head, "\n"), "refs/heads/")
+	if !onABranch || branch == "" {
+		return "", errors.New("HEAD is on no branch")
+	}
+	remoteRef := "refs/remotes/origin/" + branch
+	refs, err := lookGit(dir, nil, "for-each-ref", "--format=%(refname)", remoteRef)
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(strings.Split(refs, "\n"), remoteRef) {
+		return "", nil
+	}
+	return branch, nil
 }
 
 // hiddenFromStatus: ls-files -v marks skip-worktree with S and assume-unchanged with a lower-case letter.
