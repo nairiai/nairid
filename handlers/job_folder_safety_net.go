@@ -21,14 +21,15 @@ import (
 // The texts of a job laid out in a job folder name the repo. The lines without a PR link of one save go in one
 // message; a line with a PR link goes in a message of its own, since a message with a PR link becomes a PR card.
 const (
-	repoWorkSavedText       = "Work saved on %s. No PR is open."
-	repoCouldNotSaveText    = "Nairi could not save the work in %s to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
-	repoCommitAddedText     = "New commit added: %s in %s%s"
-	outsideFilesText        = "Files outside the repositories were not saved to GitHub: %s. They are still in the agent's folder."
-	outsideFilesUnnamedText = "Files outside the repositories were not saved to GitHub. They are still in the agent's folder."
-	jobEndedUnsavedText     = "Nairi could not save all the work of this job to GitHub before it ended. It is still in the agent's folder, on %s."
-	jobEndedFolderGoneText  = "Nairi could not save all the work of this job to GitHub before it ended. What is left of it is still on the agent, on %s."
-	outsideFilesNamedAtMost = 3
+	repoWorkSavedText          = "Work saved on %s. No PR is open."
+	repoWorkSavedUncheckedText = "Work saved on %s." // GitHub did not answer which PR the branch has
+	repoCouldNotSaveText       = "Nairi could not save the work in %s to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
+	repoCommitAddedText        = "New commit added: %s in %s%s"
+	outsideFilesText           = "Files outside the repositories were not saved to GitHub: %s. They are still in the agent's folder."
+	outsideFilesUnnamedText    = "Files outside the repositories were not saved to GitHub. They are still in the agent's folder."
+	jobEndedUnsavedText        = "Nairi could not save all the work of this job to GitHub before it ended. It is still in the agent's folder, on %s."
+	jobEndedFolderGoneText     = "Nairi could not save all the work of this job to GitHub before it ended. What is left of it is still on the agent, on %s."
+	outsideFilesNamedAtMost    = 3
 )
 
 // threadPoster posts a text into a job's thread.
@@ -56,6 +57,7 @@ type repoSaved struct {
 	isNew       bool
 	openPRURL   string
 	notSavedAt  string // the commit and the files of the work that could not be saved
+	noPRKnown   bool   // GitHub answered that the branch has no open PR
 }
 
 // couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's state.
@@ -155,6 +157,8 @@ func (mh *MessageHandler) saveRepos(
 			if text := mh.repoCommitAdded(result); text != "" {
 				commitTexts = append(commitTexts, text)
 			}
+		case !result.noPRKnown:
+			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedUncheckedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
 		default:
 			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
 		}
@@ -225,6 +229,7 @@ func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, 
 			log.Warn("⚠️ Failed to look up the open PR of job %s in %s: %v", job.JobID, repo.Repo, lookupErr)
 		}
 	}
+	result.noPRKnown = lookupErr == nil && result.pullRequest == nil
 	branch := saved.Branch
 	if saveErr == nil && !saved.Pushed && result.pullRequest == nil {
 		branch = jobBranch

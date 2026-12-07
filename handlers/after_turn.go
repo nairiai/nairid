@@ -17,6 +17,7 @@ import (
 )
 
 const workSavedText = "Work saved on %s. No PR is open."
+const workSavedUncheckedText = "Work saved on %s." // GitHub did not answer which PR the branch has
 const secureModeText = "This agent runs in secure mode, so it cannot push or open PRs by itself. How to allow it: %s"
 const couldNotSaveText = "Nairi could not save this work to GitHub: %s. It is still in the agent's folder. Mention the agent in this thread and ask it to push the work."
 
@@ -173,7 +174,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 			mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
 		}
 	case agentPushedWithoutPR:
-		mh.sendNotice(workSavedNotice(saved.Branch, false), processedMessageID, job.JobID)
+		mh.sendNotice(workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)
@@ -182,7 +183,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		}
 		mh.sendGitActivity(&usecases.AutoCommitResult{CommitHash: saved.CommitHash, RepositoryURL: repositoryURL, PullRequestLink: openPRURL}, processedMessageID, job.JobID)
 	default:
-		mh.sendNotice(workSavedNotice(saved.Branch, tellSecureMode), processedMessageID, job.JobID)
+		mh.sendNotice(workSavedNotice(saved.Branch, lookupErr == nil, tellSecureMode), processedMessageID, job.JobID)
 	}
 	return saveErr != nil
 }
@@ -236,8 +237,14 @@ func textSafeBranch(branch string) string {
 	}, branch)
 }
 
-func workSavedNotice(branch string, tellSecureMode bool) string {
-	text := fmt.Sprintf(workSavedText, branchPhrase(branch))
+// workSavedNotice says "No PR is open." only when noPRKnown: GitHub answered that the branch has no open PR,
+// or nairid just made the branch.
+func workSavedNotice(branch string, noPRKnown, tellSecureMode bool) string {
+	format := workSavedUncheckedText
+	if noPRKnown {
+		format = workSavedText
+	}
+	text := fmt.Sprintf(format, branchPhrase(branch))
 	if tellSecureMode {
 		text += " " + fmt.Sprintf(secureModeText, secureModeDocsURL)
 	}
@@ -439,7 +446,7 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 			continue
 		}
 		log.Info("📦 Files of job %s that did not go back cleanly are on branch %s", job.JobID, saved.Branch)
-		mh.sendNotice(workSavedNotice(saved.Branch, false), processedMessageID, job.JobID)
+		mh.sendNotice(workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
 	}
 }
 
