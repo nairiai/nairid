@@ -144,12 +144,18 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	}
 	workSavedWithoutPR := saveErr == nil && saved.Pushed && !isNew && openPRURL == ""
 	tellSecureMode := workSavedWithoutPR && mh.secureMode && !job.SecureModeTold
+	agentPushedWithoutPR := saveErr == nil && !saved.Pushed && lookupErr == nil && pullRequest == nil &&
+		len(job.PullRequests) == 0 && job.WorkSavedTold != saved.Branch &&
+		mh.gitUseCase.JobCommitsOnGitHub(job.WorktreePath, saved.Branch, job.StartedAt)
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
 		stored.UnsavedWork = saveErr != nil
 		stored.FilesPutAway = saveErr != nil && filesPutAway
 		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
+		if workSavedWithoutPR || agentPushedWithoutPR {
+			stored.WorkSavedTold = saved.Branch
+		}
 		if pullRequest != nil {
 			stored.PullRequestID = pullRequest.ID()
 			stored.PullRequests = models.WithPullRequest(stored.PullRequests, pullRequest.ID(), pullRequest.URL)
@@ -166,6 +172,8 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		if tellFailure {
 			mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
 		}
+	case agentPushedWithoutPR:
+		mh.sendNotice(workSavedNotice(saved.Branch, false), processedMessageID, job.JobID)
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)

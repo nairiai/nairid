@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"nairid/internal/testsupport"
 )
@@ -197,5 +198,56 @@ func TestSetAsideThatCannotWriteItsRefLeavesTheFilesInTheFolder(t *testing.T) {
 	}
 	if list := git("stash", "list"); list != "" {
 		t.Errorf("stash list %q, want it untouched", list)
+	}
+}
+
+// The answer comes from the clone alone: origin's copy of the branch must hold a commit made since the given
+// time that the default branch does not, and the clone must know which branch is the default.
+func TestOriginBranchHasCommitsSince(t *testing.T) {
+	git, repo := stashTestRepo(t)
+	remote := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "main", remote).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	git("remote", "add", "origin", remote)
+	git("push", "-q", "-u", "origin", "main")
+	t.Setenv("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+	git("checkout", "-q", "-b", "old")
+	git("commit", "-q", "--allow-empty", "-m", "a person's commit")
+	git("push", "-q", "-u", "origin", "old")
+	t.Setenv("GIT_COMMITTER_DATE", "2026-12-01T00:00:00Z")
+	git("checkout", "-q", "-b", "fix/x")
+	git("commit", "-q", "--allow-empty", "-m", "the job's commit")
+	git("push", "-q", "-u", "origin", "fix/x")
+	git("checkout", "-q", "main")
+	git("commit", "-q", "--allow-empty", "-m", "on the default branch")
+	git("push", "-q", "origin", "main")
+	git("checkout", "-q", "-b", "not-pushed")
+	git("commit", "-q", "--allow-empty", "-m", "only here")
+	client := NewGitClient()
+	jobBegan := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+
+	if client.OriginBranchHasCommitsSinceIn(repo, "fix/x", jobBegan) {
+		t.Errorf("yes while the clone does not know origin's default branch")
+	}
+	git("remote", "set-head", "origin", "main")
+	cases := []struct {
+		branch string
+		since  time.Time
+		want   bool
+	}{
+		{"fix/x", jobBegan, true},
+		{"fix/x", jobBegan.Add(48 * time.Hour), false},
+		{"fix/x", time.Time{}, false},
+		{"old", jobBegan, false},
+		{"main", jobBegan, false},
+		{"MAIN", jobBegan, false},
+		{"not-pushed", jobBegan, false},
+		{"", jobBegan, false},
+	}
+	for _, c := range cases {
+		if got := client.OriginBranchHasCommitsSinceIn(repo, c.branch, c.since); got != c.want {
+			t.Errorf("branch %q since %v: %v, want %v", c.branch, c.since, got, c.want)
+		}
 	}
 }

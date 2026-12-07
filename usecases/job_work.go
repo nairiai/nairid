@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -275,6 +276,12 @@ func (g *GitUseCase) OpenPullRequestOfBranch(dir, branch string) (*clients.OpenP
 // OpenPullRequestOfBranchWithin is OpenPullRequestOfBranch stopped once ctx ends.
 func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, branch string) (*clients.OpenPullRequest, error) {
 	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
+}
+
+// JobCommitsOnGitHub says whether origin's copy of branch, as the clone of dir ("" for the repository itself)
+// last saw it, has commits made since the job began that the default branch does not have. It asks no remote.
+func (g *GitUseCase) JobCommitsOnGitHub(dir, branch string, jobBegan time.Time) bool {
+	return g.gitClient.OriginBranchHasCommitsSinceIn(g.folder(dir), branch, jobBegan)
 }
 
 // PullRequestsOfBranch asks GitHub once, from dir, for the PRs of branch.

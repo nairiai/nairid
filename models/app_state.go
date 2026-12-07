@@ -79,6 +79,9 @@ type JobData struct {
 	FilesPutAway bool `json:"files_put_away,omitempty"`
 	// Whether the job's thread was told once that the agent runs in secure mode.
 	SecureModeTold bool `json:"secure_mode_told,omitempty"`
+	// The branch the thread was last told holds the job's work with no PR open. When the agent pushed the work
+	// itself and opened no PR, the thread is told so once for each branch.
+	WorkSavedTold string `json:"work_saved_told,omitempty"`
 	// Only a job laid out in a job folder has repos; every other job is saved without the key, as before.
 	Repos []JobRepo `json:"repos,omitempty"`
 	// Whether the thread of a job laid out in a job folder was told once that files outside its repo folders

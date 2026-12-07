@@ -57,6 +57,19 @@ func (g *GitClient) OriginHasBranchIn(dir, branch string) bool {
 	return err == nil
 }
 
+// OriginBranchHasCommitsSinceIn says whether origin's copy of branch, as the clone of dir last saw it, has a
+// commit made at or after since that origin's default branch, as the clone knows it, does not have. It asks no
+// remote. It says no when the clone does not know origin's default branch, and for the default branch itself.
+func (g *GitClient) OriginBranchHasCommitsSinceIn(dir, branch string, since time.Time) bool {
+	defaultBranch := g.DefaultBranchKnownLocally(dir)
+	if branch == "" || since.IsZero() || defaultBranch == "" || strings.EqualFold(branch, defaultBranch) {
+		return false
+	}
+	count, err := repoGitOutput(dir, "rev-list", "--count", "--max-age="+strconv.FormatInt(since.Unix(), 10),
+		"refs/remotes/origin/"+branch, "--not", "refs/remotes/origin/"+defaultBranch, "--")
+	return err == nil && count != "0"
+}
+
 // ErrBranchNotOnGitHub: the branch was not deleted because it has commits that are not on GitHub.
 var ErrBranchNotOnGitHub = errors.New("the branch has commits that are not on GitHub")
 
