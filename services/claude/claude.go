@@ -46,6 +46,9 @@ func NewClaudeService(
 
 // writeClaudeSessionLog writes Claude output to a timestamped log file and returns the filepath
 func (c *ClaudeService) writeClaudeSessionLog(rawOutput string) (string, error) {
+	if c.logDir == "" {
+		return "", nil
+	}
 	if err := os.MkdirAll(c.logDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create log directory: %w", err)
 	}
@@ -63,6 +66,9 @@ func (c *ClaudeService) writeClaudeSessionLog(rawOutput string) (string, error) 
 
 // CleanupOldLogs removes log files older than the specified number of days
 func (c *ClaudeService) CleanupOldLogs(maxAgeDays int) error {
+	if c.logDir == "" {
+		return nil
+	}
 	log.Info("📋 Starting to cleanup old Claude session logs older than %d days", maxAgeDays)
 
 	if maxAgeDays <= 0 {

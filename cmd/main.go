@@ -47,6 +47,7 @@ type CmdRunner struct {
 	messageSender   *handlers.MessageSender
 	connectionState *handlers.ConnectionState
 	gitUseCase      *usecases.GitUseCase
+	cliAgent        services.CLIAgent
 	appState        *models.AppState
 	rotatingWriter  *log.RotatingWriter
 	envManager      *env.EnvManager
@@ -852,7 +853,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config directory: %w", err)
 	}
-	logDir := filepath.Join(configDir, "logs")
+	logDir := sessionLogDir(configDir)
 
 	// Initialize environment manager first
 	envManager, err := env.NewEnvManager()
@@ -963,8 +964,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, fmt.Errorf("failed to create CLI agent: %w", err)
 	}
 
-	// Cleanup old session logs (older than 7 days)
-	err = cliAgent.CleanupOldLogs(7)
+	err = cliAgent.CleanupOldLogs(log.FileRetentionDays)
 	if err != nil {
 		log.Error("Warning: Failed to cleanup old session logs: %v", err)
 		// Don't exit - this is not critical for agent operation
@@ -1043,6 +1043,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		messageSender:     messageSender,
 		connectionState:   connectionState,
 		gitUseCase:        gitUseCase,
+		cliAgent:          cliAgent,
 		appState:          appState,
 		envManager:        envManager,
 		agentID:           agentID,
@@ -1317,7 +1318,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "Error setting up program logging: %v\n", err)
 		os.Exit(1)
 	}
-	log.Info("📝 Logging to: %s", logPath)
+	if logPath == "" {
+		log.Info("📝 Logging to stdout only (%s=false)", log.FilesVariable)
+	} else {
+		log.Info("📝 Logging to: %s", logPath)
+	}
 
 	// If in repo mode and repo path differs from cwd, acquire separate repository lock
 	// (If repo path == cwd, the dirLock already covers it)
@@ -1417,6 +1422,10 @@ func main() {
 
 	log.Info("🌐 WebSocket URL: %s", cmdRunner.wsURL)
 	log.Info("🔑 Agent ID: %s", cmdRunner.agentID)
+
+	endedJobsCtx, endedJobsCancel := context.WithCancel(context.Background())
+	defer endedJobsCancel()
+	cmdRunner.startEndedJobCleanupRoutine(endedJobsCtx)
 
 	// Start periodic cleanup routine (runs every 10 minutes) - only in repo mode
 	if repoCtx.IsRepoMode {
@@ -1787,12 +1796,18 @@ func (cr *CmdRunner) setupProgramLogging() (string, error) {
 		logsDir = filepath.Join(configDir, "logs")
 	}
 
+	if !log.FilesEnabled() {
+		log.RemoveExpiredFiles(logsDir, daemonLogPrefix+"-", ".log", "", time.Now())
+		return "", nil
+	}
+
 	// Set up rotating writer with 10MB file size limit
 	rotatingWriter, err := log.NewRotatingWriter(log.RotatingWriterConfig{
-		LogDir:      logsDir,
-		MaxFileSize: 10 * 1024 * 1024,
-		FilePrefix:  "eksecd",
-		Stdout:      os.Stdout,
+		LogDir:        logsDir,
+		MaxFileSize:   10 * 1024 * 1024,
+		FilePrefix:    daemonLogPrefix,
+		Stdout:        os.Stdout,
+		RetentionDays: log.FileRetentionDays,
 	})
 	if err != nil {
 		return "", fmt.Errorf("failed to create rotating writer: %w", err)
@@ -1842,6 +1857,103 @@ func (cr *CmdRunner) startPingRoutine(ctx context.Context, socketClient *socket.
 			}
 		}
 	}()
+}
+
+// daemonLogPrefix starts the name of each daemon log file.
+const daemonLogPrefix = "eksecd"
+
+// sessionLogPrefixes start the names of the CLI session logs of every agent nairid can run.
+var sessionLogPrefixes = []string{"claude-session-", "codex-session-", "cursor-session-", "opencode-session-"}
+
+// sessionLogDir is the folder for CLI session logs, or "" when nairid writes no log files; then the session
+// logs left from before are removed.
+func sessionLogDir(configDir string) string {
+	dir := filepath.Join(configDir, "logs")
+	if log.FilesEnabled() {
+		return dir
+	}
+	for _, prefix := range sessionLogPrefixes {
+		log.RemoveExpiredFiles(dir, prefix, ".log", "", time.Now())
+	}
+	return ""
+}
+
+const (
+	// endedJobCleanupInterval is how often nairid removes what its ended jobs left.
+	endedJobCleanupInterval = time.Hour
+	// endedJobGrace keeps a folder that changed this recently, such as one made for a job that is starting.
+	endedJobGrace = 2 * time.Hour
+)
+
+// startEndedJobCleanupRoutine removes, now and every endedJobCleanupInterval, what jobs nairid no longer
+// holds left behind, whichever way they ended: their outbound attachment folders and CLI sessions, and
+// expired session logs.
+func (cr *CmdRunner) startEndedJobCleanupRoutine(ctx context.Context) {
+	go func() {
+		reportUnsupported := true
+		cr.cleanupEndedJobs(&reportUnsupported)
+		ticker := time.NewTicker(endedJobCleanupInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				cr.cleanupEndedJobs(&reportUnsupported)
+			}
+		}
+	}()
+}
+
+func (cr *CmdRunner) cleanupEndedJobs(reportUnsupported *bool) {
+	activeJobIDs := make(map[string]bool)
+	for jobID := range cr.appState.GetAllJobs() {
+		activeJobIDs[jobID] = true
+	}
+	modifiedBefore := time.Now().Add(-endedJobGrace)
+
+	removed, err := utils.RemoveEndedJobAttachments(activeJobIDs, modifiedBefore)
+	if removed > 0 {
+		log.Info("🧹 Removed the attachment folders of %d ended jobs", removed)
+	}
+	if err != nil {
+		log.Warn("⚠️ Failed to remove attachments of ended jobs: %v", err)
+	}
+
+	if cr.appState.GetRepositoryContext().IsRepoMode {
+		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
+	}
+
+	if err := cr.cliAgent.CleanupOldLogs(log.FileRetentionDays); err != nil {
+		log.Warn("⚠️ Periodic session log cleanup failed: %v", err)
+	}
+}
+
+func (cr *CmdRunner) removeEndedSessions(activeJobIDs map[string]bool, modifiedBefore time.Time, reportUnsupported *bool) {
+	worktreeBase, err := cr.gitUseCase.GetWorktreeBasePath()
+	if err != nil {
+		log.Warn("⚠️ Failed to find the worktree folder for session cleanup: %v", err)
+		return
+	}
+	jobFoldersRoot, err := cr.gitUseCase.JobFoldersRoot()
+	if err != nil {
+		log.Warn("⚠️ Failed to find the job folders for session cleanup: %v", err)
+		return
+	}
+	jobBases := []string{worktreeBase, jobFoldersRoot}
+	removed, err := cr.cliAgent.RemoveEndedSessions(jobBases, activeJobIDs, modifiedBefore)
+	if removed > 0 {
+		log.Info("🧹 Removed the %s sessions of %d ended jobs", cr.cliAgent.AgentName(), removed)
+	}
+	switch {
+	case errors.Is(err, services.ErrSessionCleanupUnsupported):
+		if *reportUnsupported {
+			log.Info("📋 %s keeps the saved sessions of ended jobs: %v", cr.cliAgent.AgentName(), err)
+			*reportUnsupported = false
+		}
+	case err != nil:
+		log.Warn("⚠️ Failed to remove the sessions of ended jobs: %v", err)
+	}
 }
 
 func (cr *CmdRunner) startCleanupRoutine(ctx context.Context) {

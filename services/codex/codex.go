@@ -30,6 +30,9 @@ func NewCodexService(codexClient clients.CodexClient, logDir, model string) *Cod
 
 // writeCodexSessionLog writes Codex output to a timestamped log file and returns the filepath
 func (c *CodexService) writeCodexSessionLog(rawOutput string) (string, error) {
+	if c.logDir == "" {
+		return "", nil
+	}
 	if err := os.MkdirAll(c.logDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create log directory: %w", err)
 	}
@@ -47,6 +50,9 @@ func (c *CodexService) writeCodexSessionLog(rawOutput string) (string, error) {
 
 // CleanupOldLogs removes log files older than the specified number of days
 func (c *CodexService) CleanupOldLogs(maxAgeDays int) error {
+	if c.logDir == "" {
+		return nil
+	}
 	log.Info("📋 Starting to cleanup old Codex session logs older than %d days", maxAgeDays)
 
 	if maxAgeDays <= 0 {
@@ -406,4 +412,9 @@ func (c *CodexService) sessionIDFromOutput(output string) string {
 		return ""
 	}
 	return services.SessionIDIfKnown(ExtractCodexThreadID(messages))
+}
+
+// RemoveEndedSessions is not done for codex yet: nairid keeps its saved sessions.
+func (c *CodexService) RemoveEndedSessions([]string, map[string]bool, time.Time) (int, error) {
+	return 0, services.ErrSessionCleanupUnsupported
 }
