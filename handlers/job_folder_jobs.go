@@ -42,6 +42,7 @@ var errJobStartWaits = errors.New("the job folder cannot be made yet")
 type JobFolderMaker interface {
 	MakeJobFolder(jobID string) (string, []models.JobRepo, func(), error)
 	HasRepos(jobRepos []models.JobRepo) bool
+	StartFreshBranch(repo models.JobRepo, pullRequest clients.BranchPullRequest) (string, error)
 }
 
 // SetJobFolders gives every new job of an agent with two or more repos a job folder. Call it before the first

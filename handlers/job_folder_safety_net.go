@@ -58,6 +58,8 @@ type repoSaved struct {
 	openPRURL   string
 	notSavedAt  string // the commit and the files of the work that could not be saved
 	noPRKnown   bool   // GitHub answered that the branch has no open PR
+	// The agent pushed the repo's branch itself, nairid had nothing to push, and the branch never had a PR.
+	agentPushedWithoutPR bool
 }
 
 // couldNotSaveTold names a failed save as the repo stores it once told: the reason and the work's state.
@@ -112,14 +114,17 @@ func (mh *MessageHandler) saveRepos(
 	// A PR is new only if the stored job does not know it, so its message comes once also after a restart.
 	known := make(map[string][]models.JobPullRequest, len(job.Repos))
 	told := make(map[string]string, len(job.Repos))
+	savedTold := make(map[string]string, len(job.Repos))
 	for _, repo := range job.Repos {
 		known[repo.Repo] = repo.PullRequests
 		told[repo.Repo] = repo.CouldNotSaveTold
+		savedTold[repo.Repo] = repo.WorkSavedTold
 	}
 	if stored, exists := mh.appState.GetJobData(job.JobID); exists {
 		for _, repo := range stored.Repos {
 			known[repo.Repo] = append(slices.Clone(known[repo.Repo]), repo.PullRequests...)
 			told[repo.Repo] = repo.CouldNotSaveTold
+			savedTold[repo.Repo] = repo.WorkSavedTold
 		}
 	}
 	for _, repo := range job.Repos {
@@ -128,6 +133,7 @@ func (mh *MessageHandler) saveRepos(
 		}
 		repo.PullRequests = known[repo.Repo]
 		repo.CouldNotSaveTold = told[repo.Repo]
+		repo.WorkSavedTold = savedTold[repo.Repo]
 		result, err := mh.saveRepoWork(ctx, job, repo, commitMessage, released)
 		if errors.Is(err, usecases.ErrJobReleased) {
 			log.Info("🔁 Job %s went to another agent before its work in %s was pushed; nothing more is pushed for it", job.JobID, repo.Repo)
@@ -145,6 +151,7 @@ func (mh *MessageHandler) saveRepos(
 	}
 
 	var savedLines, failedLines, commitTexts []string
+	nairidPushedWithoutPR := false
 	for i, result := range results {
 		switch {
 		case result.saveErr != nil:
@@ -152,6 +159,9 @@ func (mh *MessageHandler) saveRepos(
 				failedLines = append(failedLines, fmt.Sprintf(repoCouldNotSaveText, repoInText(result.repo.Repo), saveFailureReason(result.saveErr)))
 				results[i].repo.CouldNotSaveTold = result.couldNotSaveTold()
 			}
+		case result.agentPushedWithoutPR:
+			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
+			results[i].repo.WorkSavedTold = result.saved.Branch
 		case !result.saved.Pushed || result.isNew:
 		case result.openPRURL != "":
 			if text := mh.repoCommitAdded(result); text != "" {
@@ -159,11 +169,15 @@ func (mh *MessageHandler) saveRepos(
 			}
 		case !result.noPRKnown:
 			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedUncheckedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
+			results[i].repo.WorkSavedTold = result.saved.Branch
+			nairidPushedWithoutPR = true
 		default:
 			savedLines = append(savedLines, fmt.Sprintf(repoWorkSavedText, branchInRepo(result.saved.Branch, result.repo.Repo)))
+			results[i].repo.WorkSavedTold = result.saved.Branch
+			nairidPushedWithoutPR = true
 		}
 	}
-	tellSecureMode := len(savedLines) > 0 && mh.secureMode && !job.SecureModeTold
+	tellSecureMode := nairidPushedWithoutPR && mh.secureMode && !job.SecureModeTold
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.Repos = withRepoResults(stored.Repos, results)
@@ -246,6 +260,12 @@ func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, 
 	}
 	result.repo.WorkOnGitHub = saveErr == nil
 	result.repo.FilesPutAway = saveErr != nil && !saved.FilesLeft
+	if saveErr == nil && !saved.Pushed && result.noPRKnown && len(repo.PullRequests) == 0 &&
+		saved.Branch == jobBranch && repo.WorkSavedTold != saved.Branch {
+		inRepo := job
+		inRepo.WorktreePath, inRepo.BranchName = repo.WorktreePath, jobBranch
+		result.agentPushedWithoutPR = mh.agentPushedTheJobBranchWithoutAnyPR(ctx, inRepo)
+	}
 	return result, nil
 }
 
@@ -261,6 +281,7 @@ func withRepoResults(stored []models.JobRepo, results []repoSaved) []models.JobR
 			updated[i].WorkOnGitHub = result.repo.WorkOnGitHub
 			updated[i].FilesPutAway = result.repo.FilesPutAway
 			updated[i].CouldNotSaveTold = result.repo.CouldNotSaveTold
+			updated[i].WorkSavedTold = result.repo.WorkSavedTold
 			if result.pullRequest != nil {
 				updated[i].PullRequests = models.WithPullRequest(updated[i].PullRequests, result.pullRequest.ID(), result.pullRequest.URL)
 			}

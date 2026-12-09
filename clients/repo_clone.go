@@ -217,8 +217,11 @@ func IsCloneOf(dir, address string) (bool, error) {
 // TakeCloneSavedWithALogin makes dir a clone of address as nairid makes one, when dir is the top folder of a
 // clone whose one origin is saved as address with a login in it, as the hosted image saves the home repo's: git
 // then gets the login from gitHubLoginHelper, and the origin is saved as address. It changes nothing when the
-// origin is any other address, and says whether it took the clone. The saved address goes into no log line and
-// no error. dir must have no link in its path.
+// origin is any other address, and says whether it took the clone. The origin is saved last, so a take that fails
+// leaves the address with the login, and the login settings it saved before are taken out again: the clone is
+// then as it was, and not taken. A login setting the clone had values of its own for is not put back, since its
+// values would have to go on a command line; the error then says so. The saved address goes into no log line, no
+// error and no command line. dir must have no link in its path.
 func TakeCloneSavedWithALogin(dir, address string) (bool, error) {
 	top, err := cloneLookGit(dir, "rev-parse", "--show-toplevel")
 	if err != nil || filepath.Clean(filepath.FromSlash(top)) != dir {
@@ -228,16 +231,70 @@ func TakeCloneSavedWithALogin(dir, address string) (bool, error) {
 	if err != nil || strings.Contains(saved, "\n") || !sameRepoWithALogin(saved, address) {
 		return false, nil
 	}
-	for _, setting := range [][2]string{
+	settings := [][2]string{
 		{"credential.helper", ""},
 		{"credential.https://github.com.helper", gitHubLoginHelper},
 		{"remote.origin.url", address},
-	} {
+	}
+	hadOwnValues := map[string]bool{}
+	for _, setting := range settings[:2] {
+		own, err := hasOwnValues(dir, setting[0])
+		if err != nil {
+			return false, fmt.Errorf("failed to read %s in the clone of %s: %w", setting[0], address, err)
+		}
+		hadOwnValues[setting[0]] = own
+	}
+	for i, setting := range settings {
 		if _, err := cloneLookGit(dir, "config", "--replace-all", setting[0], setting[1]); err != nil {
-			return false, fmt.Errorf("failed to save %s in the clone of %s: %w", setting[0], address, err)
+			if setting[0] == "remote.origin.url" && originIs(dir, address) {
+				return true, nil
+			}
+			err = fmt.Errorf("failed to save %s in the clone of %s: %w", setting[0], address, err)
+			return false, errors.Join(err, takeOutLoginSettings(dir, settings[:i+1], hadOwnValues))
 		}
 	}
 	return true, nil
+}
+
+// hasOwnValues says whether key has a value in the clone's own config.
+func hasOwnValues(dir, key string) (bool, error) {
+	_, err := cloneLookGit(dir, "config", "--local", "--get-all", key)
+	if exitCodeOf(err) == 1 {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func originIs(dir, address string) bool {
+	origin, err := cloneLookGit(dir, "config", "--get-all", "remote.origin.url")
+	return err == nil && origin == address
+}
+
+// takeOutLoginSettings takes the login settings among settings out of the clone's config again. The origin is
+// never among those: its old value holds the login.
+func takeOutLoginSettings(dir string, settings [][2]string, hadOwnValues map[string]bool) error {
+	var errs []error
+	for _, setting := range settings {
+		key := setting[0]
+		switch {
+		case key == "remote.origin.url":
+		case hadOwnValues[key]:
+			errs = append(errs, fmt.Errorf("%s had values of the clone's own, which may stay replaced", key))
+		default:
+			if _, err := cloneLookGit(dir, "config", "--unset-all", key); err != nil && exitCodeOf(err) != 5 {
+				errs = append(errs, fmt.Errorf("failed to take %s out again: %w", key, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func exitCodeOf(err error) int {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 // sameRepoWithALogin says whether saved is address with a login added: the same scheme, host and path, the host

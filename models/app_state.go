@@ -107,6 +107,8 @@ type JobRepo struct {
 	// The could-not-save line last told for the repo: its reason, the commit the work was on and its files that
 	// were not committed. The same failure of the same work is told once; new work or another reason is told again.
 	CouldNotSaveTold string `json:"could_not_save_told,omitempty"`
+	// The branch the thread was last told holds the repo's work with no PR open, as WorkSavedTold of a job.
+	WorkSavedTold string `json:"work_saved_told,omitempty"`
 }
 
 // TurnCutShortOnAnOlderVersion: 0.0.143 and earlier saved a running turn as in progress and knew no

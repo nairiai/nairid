@@ -351,7 +351,12 @@ var PullRequestLookupTimeout = 30 * time.Second
 // first. A PR from a fork is left out. It is not retried, and gives up after PullRequestLookupTimeout.
 // When gh refuses headRefOid, it asks again without it, and does so from then on.
 func (g *GitClient) PullRequestsOfBranch(dir, branch string) ([]BranchPullRequest, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), PullRequestLookupTimeout)
+	return g.PullRequestsOfBranchWithin(context.Background(), dir, branch)
+}
+
+// PullRequestsOfBranchWithin is PullRequestsOfBranch that also stops once parent ends.
+func (g *GitClient) PullRequestsOfBranchWithin(parent context.Context, dir, branch string) ([]BranchPullRequest, error) {
+	ctx, cancel := context.WithTimeout(parent, PullRequestLookupTimeout)
 	defer cancel()
 	withoutHeadRefOid := g.ghKnowsNoHeadRefOid.Load()
 	output, err := listPullRequestsOfBranch(ctx, dir, branch, withoutHeadRefOid)
@@ -360,6 +365,9 @@ func (g *GitClient) PullRequestsOfBranch(dir, branch string) ([]BranchPullReques
 		log.Warn("⚠️ This gh is older than 2.18 and does not know the PR field headRefOid: from now on the last commit of a merged or closed PR is read with git ls-remote")
 		withoutHeadRefOid = true
 		output, err = listPullRequestsOfBranch(ctx, dir, branch, withoutHeadRefOid)
+	}
+	if err := parent.Err(); err != nil {
+		return nil, fmt.Errorf("looking up the PRs of %s stopped: %w", branch, err)
 	}
 	if ctx.Err() != nil {
 		return nil, fmt.Errorf("looking up the PRs of %s took longer than %s", branch, PullRequestLookupTimeout)

@@ -307,6 +307,11 @@ func (g *GitUseCase) PullRequestsOfBranch(dir, branch string) ([]clients.BranchP
 	return g.gitClient.PullRequestsOfBranch(g.folder(dir), branch)
 }
 
+// PullRequestsOfBranchWithin is PullRequestsOfBranch that also stops once ctx ends.
+func (g *GitUseCase) PullRequestsOfBranchWithin(ctx context.Context, dir, branch string) ([]clients.BranchPullRequest, error) {
+	return g.gitClient.PullRequestsOfBranchWithin(ctx, g.folder(dir), branch)
+}
+
 // StartFreshBranch puts dir on a new job branch made from origin's newest default branch, and returns
 // it, when every commit of oldBranch is on GitHub. Those of a merged or closed PR are, also after its
 // branch was deleted. Without such a PR, a branch deleted on GitHub keeps only what other branches of

@@ -85,6 +85,53 @@ func (a *AgentJobFolders) MakeJobFolder(jobID string) (string, []models.JobRepo,
 	return folders.MakeJobFolder(jobID, branchName)
 }
 
+// StartFreshBranch puts the repo folder of a job on a new job branch made from origin's newest default branch, as
+// GitUseCase.StartFreshBranch does for the folder of a one-repo job, and returns it. The folder must be on the
+// repo's branch with every file committed, and every commit of that branch must be on GitHub: those of
+// pullRequest, a merged or closed PR, are, also after its branch was deleted. Otherwise nothing moves. The old
+// branch keeps all its commits, and git refuses the switch rather than drop a file.
+func (a *AgentJobFolders) StartFreshBranch(repo models.JobRepo, pullRequest clients.BranchPullRequest) (string, error) {
+	folders, err := a.jobFolders()
+	if err != nil {
+		return "", err
+	}
+	at := slices.IndexFunc(folders.clones, func(clone jobFolderClone) bool {
+		return clone.name.String() == repo.Repo && clone.path == repo.ClonePath
+	})
+	if at < 0 {
+		return "", fmt.Errorf("%s is not a repo of this agent", repo.Repo)
+	}
+	clone := folders.clones[at]
+	work, err := clone.git.FolderWorkIn(repo.WorktreePath)
+	if err != nil {
+		return "", err
+	}
+	if work.Branch != repo.BranchName || work.Dirty {
+		return "", errors.New("the folder is not on the repo's branch with all its files committed")
+	}
+	notOnGitHub, err := clone.git.CommitsNotOnGitHub(repo.WorktreePath, repo.BranchName, pullRequest.Number > 0, pullRequest.HeadCommit)
+	if err != nil {
+		return "", err
+	}
+	if notOnGitHub > 0 {
+		return "", fmt.Errorf("%d commits of the branch are not on GitHub", notOnGitHub)
+	}
+	defaultBranch, err := clone.fetchDefaultBranch(folders.personsClones)
+	if err != nil {
+		return "", err
+	}
+	branch, err := a.git.generateRandomBranchName()
+	if err != nil {
+		return "", fmt.Errorf("failed to generate branch name: %w", err)
+	}
+	if err := withLock(clone.branches, func() error {
+		return clone.git.CheckoutNewBranchFromOrigin(repo.WorktreePath, branch, defaultBranch)
+	}); err != nil {
+		return "", err
+	}
+	return branch, nil
+}
+
 // CleanupOrphanedJobFolders runs the clean-up of the job folders once the clones are there.
 func (a *AgentJobFolders) CleanupOrphanedJobFolders() error {
 	folders, err := a.jobFolders()
