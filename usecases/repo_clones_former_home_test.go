@@ -81,3 +81,37 @@ func TestExtraRepoClones_TakesTheCloneOfARepoThatWasTheHomeRepoBefore(t *testing
 		t.Errorf("the old login is still saved in %v", files)
 	}
 }
+
+// A former home clone whose take fails is refused as it was, and the log line says why the take failed. No job
+// folder is made from it until nairid restarts.
+func TestExtraRepoClones_RefusesAFormerHomeCloneWhoseTakeFailsAndSaysWhy(t *testing.T) {
+	f := newExtraClonesFixture(t, "acme/web")
+	web := filepath.Join(f.ownerDir, "web")
+	if out, err := exec.Command(f.fake.GitPath(), "clone", "-q", "https://github.com/acme/web.git", web).CombinedOutput(); err != nil {
+		t.Fatalf("git clone: %v\n%s", err, out)
+	}
+	f.fake.Git(t, web, "remote", "set-url", "origin", "https://x-access-token:"+formerHomeTestLogin+"@github.com/acme/web.git")
+	config := f.fake.Git(t, web, "config", "--local", "--list")
+	testsupport.PutFirstOnPath(t, "git", "#!/bin/sh\ncase \"$*\" in *\"--replace-all remote.origin.url \"*) exit 255 ;; esac\n"+
+		"exec '"+f.fake.GitPath()+"' \"$@\"\n")
+	clones := f.clones(t, "acme/web")
+
+	clones.MakeMissing()
+	clones.MakeMissing()
+
+	if got := clones.State(); got != ClonesNotMade {
+		t.Errorf("the state is %v, want the clone refused", got)
+	}
+	if got := f.fake.Git(t, web, "config", "--local", "--list"); got != config {
+		t.Errorf("the clone's config is\n%s\nwant it as it was:\n%s", got, config)
+	}
+	want := "Not cloning acme/web: " + web + " is not a clone with the address https://github.com/acme/web.git, and it could not " +
+		"be taken as one: failed to save remote.origin.url in the clone of https://github.com/acme/web.git: exit status 255. " +
+		"nairid neither deletes nor uses it"
+	if got := f.logLines(want); got != 1 {
+		t.Errorf("logged %q %d times, want once:\n%s", want, got, f.logs.String())
+	}
+	if strings.Contains(f.logs.String(), formerHomeTestLogin) || strings.Contains(f.fake.SudoCalls(), formerHomeTestLogin) {
+		t.Error("the old login is in the log or on a command line given to sudo")
+	}
+}

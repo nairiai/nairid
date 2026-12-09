@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -157,8 +158,8 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 	info, err := os.Lstat(path)
 	if err == nil {
 		c.done[repo.String()] = true
-		if why := notTheClone(path, info, address); why != "" {
-			log.Warn("⚠️ Not cloning %s: %s %s. nairid neither deletes nor uses it", repo, path, why)
+		if why := notTheClone(path, info, address); why != nil {
+			log.Warn("⚠️ Not cloning %s: %s %v. nairid neither deletes nor uses it", repo, path, why)
 			return
 		}
 		c.usable[repo.String()] = true
@@ -196,27 +197,35 @@ func (c *ExtraRepoClones) makeClone(repo RepoName) {
 	log.Info("📦 Cloned %s into %s", repo, path)
 }
 
-// notTheClone says why the folder at path is not the clone of address that nairid makes, or "" when it is. A
+// notTheClone says why the folder at path is not the clone of address that nairid makes, or nil when it is. A
 // clone of the same repo saved with a login in its address, as the hosted image saves the home repo's, is made
-// the clone nairid makes: the repo can have been the agent's home repo before.
-func notTheClone(path string, info fs.FileInfo, address string) string {
+// the clone nairid makes: the repo can have been the agent's home repo before. When that fails, the reason holds
+// why.
+func notTheClone(path string, info fs.FileInfo, address string) error {
 	switch {
 	case info.Mode()&fs.ModeSymlink != 0:
-		return "is a link"
+		return errors.New("is a link")
 	case !info.IsDir():
-		return "is not a folder"
+		return errors.New("is not a folder")
 	}
+	notAClone := "is not a clone with the address " + address
 	isClone, err := clients.IsCloneOf(path, address)
-	if err == nil && !isClone {
-		if isClone, err = clients.TakeCloneSavedWithALogin(path, address); err == nil && isClone {
-			log.Info("📦 %s had a login in its address, as the home repo's clone has. It now has the address %s, "+
-				"and git takes the login as in the clones nairid makes", path, address)
-		}
+	switch {
+	case err != nil:
+		return errors.New(notAClone)
+	case isClone:
+		return nil
 	}
-	if err != nil || !isClone {
-		return "is not a clone with the address " + address
+	taken, err := clients.TakeCloneSavedWithALogin(path, address)
+	if err != nil {
+		return fmt.Errorf("%s, and it could not be taken as one: %w", notAClone, err)
 	}
-	return ""
+	if !taken {
+		return errors.New(notAClone)
+	}
+	log.Info("📦 %s had a login in its address, as the home repo's clone has. It now has the address %s, "+
+		"and git takes the login as in the clones nairid makes", path, address)
+	return nil
 }
 
 // cloneTempName is where a clone is made before it gets its folder. A '+' is in no repo's name.
