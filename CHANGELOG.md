@@ -1,3 +1,20 @@
+## [v0.0.145] - 2026-12-09
+
+### Bugfixes
+
+Follow-ups for jobs with several repositories ([#305](https://github.com/nairiai/nairid/pull/305)). An agent with one repository runs the same code as in 0.0.144.
+
+- After a pull request of a job with several repositories was merged or closed, the next message moves that repository to a fresh branch from the newest default branch, as a job with one repository already does. The agent is told: "PR #41 was merged. You are on a fresh branch in acme/web. The old branch was nairid/x."
+  - A repository moves only when its folder is on its branch, nothing is uncommitted and every commit is on GitHub. Otherwise it stays on its branch
+- One pass of the job folder clean-up stops asking GitHub after 2 minutes and keeps the folders it could not decide on
+- A failed take of a former home repository's clone is logged with its reason, and the settings written so far are taken out again
+- A job with several repositories gets the "Work saved on branch …" line once per repository when the agent pushed the branch itself and no pull request is open. The secure-mode sentence now comes only after nairid's own save, as for one repository
+
+### Compatibility
+
+- A state file from 0.0.144 loads, and 0.0.144 loads a state file from this version
+- After going back to 0.0.144 and forward again, the "Work saved" line of a repository can repeat once
+
 ## [v0.0.144] - 2026-12-07
 
 ### Features
