@@ -42,7 +42,7 @@ func LatestChangeAsAgentUser(path string) (time.Time, error) {
 		return LatestChange(path)
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := runAsUser(execUser, "find", path, "-printf", "%T@\\n")
+	cmd := runAsUser(execUser, "find", path, "-exec", "stat", "-c", "%Y", "{}", "+")
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -53,7 +53,7 @@ func LatestChangeAsAgentUser(path string) (time.Time, error) {
 	return latestOf(stdout.String())
 }
 
-// latestOf is the newest of find's %T@ times, one per line in seconds since the epoch.
+// latestOf is the newest of the stat %Y times, one per line in seconds since the epoch.
 func latestOf(findTimes string) (time.Time, error) {
 	var latest time.Time
 	for _, line := range strings.Fields(findTimes) {
