@@ -1,6 +1,7 @@
 package usecases
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -554,10 +556,15 @@ func removeJobFolderIn(root *os.Root, rootPath, name string) error {
 	return root.RemoveAll(name)
 }
 
+// JobFolderCleanupTimeLimit bounds one pass of the job folder clean-up, which may ask GitHub once per kept repo
+// folder. A var so tests can shorten it.
+var JobFolderCleanupTimeLimit = 2 * time.Minute
+
 // CleanupOrphanedJobFolders removes the job folders no job owns, no saved job and none being made, once all
 // that is in them is known to be safe to lose. It looks only in the root, and deletes nothing while a lost
 // state file holds clean-ups back. Any other folder is kept with its worktrees until someone removes it, and
-// logged once per start.
+// logged once per start. A pass that reaches JobFolderCleanupTimeLimit stops asking GitHub and keeps the folders
+// it has not decided on, with one log line.
 func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	if hold := f.appState.CleanupHold(); hold != "" {
 		log.Error("🛑 Skipping the job folder clean-up: %s", hold)
@@ -576,10 +583,17 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 		return err
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), JobFolderCleanupTimeLimit)
+	defer cancel()
 	var errs []error
 	var removed []string
-	for _, name := range names {
-		gone, err := f.removeIfOrphaned(root, rootPath, name)
+	notLookedAt := 0
+	for i, name := range names {
+		if ctx.Err() != nil {
+			notLookedAt = len(names) - i
+			break
+		}
+		gone, err := f.removeIfOrphaned(ctx, root, rootPath, name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to remove the job folder %s: %w", name, err))
 			continue
@@ -587,6 +601,11 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 		if gone {
 			removed = append(removed, name)
 		}
+	}
+	if ctx.Err() != nil {
+		log.Warn("⏱️ The job folder clean-up reached its time limit of %s and stopped asking GitHub. "+
+			"It kept the folders it could not decide on, and %d it did not look at, until the next clean-up",
+			JobFolderCleanupTimeLimit, notLookedAt)
 	}
 	if len(removed) > 0 {
 		for _, clone := range f.clones {
@@ -625,11 +644,11 @@ func readDirIn(dir *os.Root) ([]fs.DirEntry, error) {
 // removeIfOrphaned looks at the folder's work with no lock held, then decides again and removes under mu: a job
 // whose folder is being made claims it before the folder exists and keeps the claim until the job is saved, so
 // no folder is taken away from a starting job.
-func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (bool, error) {
+func (f *JobFolders) removeIfOrphaned(ctx context.Context, root *os.Root, rootPath, name string) (bool, error) {
 	if f.owned(rootPath, name) {
 		return false, nil
 	}
-	if why := f.notSafeToLose(root, rootPath, name); why != "" {
+	if why := f.notSafeToLose(ctx, root, rootPath, name); why != "" {
 		if f.firstKeep(name) {
 			log.Warn("⚠️ Keeping the job folder %s that no job owns: %s. It stays until someone removes it. "+
 				"Its files take %s", name, why, sizeOnDisk(root, name))
@@ -651,7 +670,7 @@ func (f *JobFolders) removeIfOrphaned(root *os.Root, rootPath, name string) (boo
 // GitHub (see workNotOnGitHub, the only step that may ask GitHub) and no git repository of their own inside
 // them, at any depth. A repo folder that is not there holds nothing. Anything else, or anything that cannot be
 // looked at, is not safe.
-func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string {
+func (f *JobFolders) notSafeToLose(ctx context.Context, root *os.Root, rootPath, name string) string {
 	job, err := openDirIn(root, name)
 	if err != nil {
 		return "it could not be opened as a plain folder"
@@ -669,7 +688,7 @@ func (f *JobFolders) notSafeToLose(root *os.Root, rootPath, name string) string 
 			}
 			continue
 		}
-		if why := f.ownerNotSafeToLose(job, filepath.Join(rootPath, name), entry.Name()); why != "" {
+		if why := f.ownerNotSafeToLose(ctx, job, filepath.Join(rootPath, name), entry.Name()); why != "" {
 			return why
 		}
 	}
@@ -716,7 +735,7 @@ func holdsOnly(dir *os.Root, name, content string) bool {
 
 // ownerNotSafeToLose looks at the owner folder owner in the job folder job, whose path is jobPath. Only names
 // of the agent's repos go in the reason: a name the agent made could hold anything.
-func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) string {
+func (f *JobFolders) ownerNotSafeToLose(ctx context.Context, job *os.Root, jobPath, owner string) string {
 	const unknown = "it holds something that is neither a repo folder of the agent nor a file nairid puts there"
 	var repos []RepoName
 	for _, clone := range f.clones {
@@ -753,7 +772,7 @@ func (f *JobFolders) ownerNotSafeToLose(job *os.Root, jobPath, owner string) str
 		if len(nested) > 0 {
 			return fmt.Sprintf("the repo folder of %s holds a git repository of its own, whose commits may not be on GitHub", repos[at])
 		}
-		why, err := f.workNotOnGitHub(repos[at], filepath.Join(jobPath, owner, entry.Name()))
+		why, err := f.workNotOnGitHub(ctx, repos[at], filepath.Join(jobPath, owner, entry.Name()))
 		if err != nil {
 			return fmt.Sprintf("the repo folder of %s could not be looked at by git", repos[at])
 		}
@@ -774,8 +793,8 @@ const (
 // workNotOnGitHub is clients.WorkNotOnGitHub for the repo folder dir of repo, where the commits of a merged PR of
 // the folder's branch count as on GitHub too, once that branch is gone from origin: a squash merge gives the
 // default branch new commits, and the fetch that prunes drops the deleted branch, but GitHub keeps the PR's
-// last commit. GitHub is asked only then.
-func (f *JobFolders) workNotOnGitHub(repo RepoName, dir string) (string, error) {
+// last commit. GitHub is asked only then, and not once ctx has ended.
+func (f *JobFolders) workNotOnGitHub(ctx context.Context, repo RepoName, dir string) (string, error) {
 	why, err := clients.WorkNotOnGitHub(dir)
 	if err != nil || why != clients.CommitsNotOnGitHub {
 		return why, err
@@ -785,7 +804,10 @@ func (f *JobFolders) workNotOnGitHub(repo RepoName, dir string) (string, error) 
 	if err != nil || branch == "" || at < 0 {
 		return why, nil
 	}
-	pullRequests, err := f.clones[at].git.PullRequestsOfBranch(dir, branch)
+	if ctx.Err() != nil {
+		return mergedPRNotLookedUp, nil
+	}
+	pullRequests, err := f.clones[at].git.PullRequestsOfBranchWithin(ctx, dir, branch)
 	if err != nil {
 		return mergedPRNotLookedUp, nil
 	}
