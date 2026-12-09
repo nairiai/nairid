@@ -745,6 +745,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		if job, exists := mh.appState.GetJobData(payload.JobID); exists {
 			jobData = job
 		}
+		movedOffBranchNote = mh.startFreshBranchesInJobFolder(jobData)
 		jobData.Repos = reposForTurn(jobData.Repos)
 		keepFolder = true
 	} else if repoContext.IsRepoMode {

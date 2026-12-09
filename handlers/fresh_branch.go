@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"nairid/clients"
 	"nairid/core/log"
 	"nairid/models"
+	"nairid/usecases"
 )
 
 // startFreshBranchIfPRIsDone runs before a follow-up turn of a job that may change code, once its folder
@@ -41,6 +43,66 @@ func (mh *MessageHandler) startFreshBranchIfPRIsDone(job *models.JobData, branch
 		return fmt.Sprintf(pullRequestEndedNote, ended.Number, ended.State, branchForText(oldBranch))
 	}
 	return fmt.Sprintf(branchDeletedNote, branchForText(oldBranch))
+}
+
+// startFreshBranchesInJobFolder is startFreshBranchIfPRIsDone for each repo of a job laid out in a job folder,
+// once its repo folders are ready. GitHub is asked only about a repo whose branch it has, as the clone last saw
+// it, or that has a PR the job knows. All lookups together take at most PullRequestLookupTimeout, as the one
+// lookup of a one-repo job does; a repo not asked in time stays on its branch. A repo whose PR of this job was
+// merged or closed moves to a fresh branch, stored right away. It returns the notes for the agent, one line per
+// repo that moved, "" when none did. A repo that cannot move stays as it is, and the turn runs there.
+func (mh *MessageHandler) startFreshBranchesInJobFolder(job *models.JobData) string {
+	if job.Mode == models.AgentModeAsk {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), clients.PullRequestLookupTimeout)
+	defer cancel()
+	var notes []string
+	moved := map[string]string{}
+	for i, repo := range job.Repos {
+		if err := usecases.CheckJobRepoFolder(job.WorktreePath, repo); err != nil {
+			log.Warn("⚠️ Not looking up the PRs of %s of job %s: %v", repo.Repo, job.JobID, err)
+			continue
+		}
+		if len(repo.PullRequests) == 0 && !mh.gitUseCase.BranchIsOnGitHub(repo.WorktreePath, repo.BranchName) {
+			continue
+		}
+		if ctx.Err() != nil {
+			log.Warn("⚠️ Not looking up the PRs of %s of job %s: the lookups before its turn took %s", repo.Repo, job.JobID, clients.PullRequestLookupTimeout)
+			continue
+		}
+		pullRequests, err := mh.gitUseCase.PullRequestsOfBranchWithin(ctx, repo.WorktreePath, repo.BranchName)
+		if err != nil {
+			log.Warn("⚠️ Failed to look up the PRs of job %s in %s: %v", job.JobID, repo.Repo, err)
+			continue
+		}
+		ended := endedPullRequestOf(models.JobData{StartedAt: job.StartedAt, PullRequests: repo.PullRequests}, pullRequests)
+		if ended.Number == 0 {
+			continue
+		}
+		newBranch, err := mh.jobFolders.StartFreshBranch(repo, ended)
+		if err != nil {
+			log.Warn("⚠️ Job %s stays on branch %s in %s: %v", job.JobID, repo.BranchName, repo.Repo, err)
+			continue
+		}
+		log.Info("🌿 Job %s moved from branch %s to the fresh branch %s in %s", job.JobID, repo.BranchName, newBranch, repo.Repo)
+		job.Repos[i].BranchName = newBranch
+		moved[repo.Repo] = newBranch
+		notes = append(notes, fmt.Sprintf(repoPullRequestEndedNote, ended.Number, ended.State, repoInText(repo.Repo), branchForText(repo.BranchName)))
+	}
+	if len(moved) == 0 {
+		return ""
+	}
+	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
+		for i := range stored.Repos {
+			if branch, ok := moved[stored.Repos[i].Repo]; ok {
+				stored.Repos[i].BranchName = branch
+			}
+		}
+	}); err != nil {
+		log.Error("❌ Failed to store the fresh branches of job %s: %v", job.JobID, err)
+	}
+	return strings.Join(notes, "\n")
 }
 
 // endedPullRequestOf is the newest merged or closed PR of the job among the PRs of its branch, none

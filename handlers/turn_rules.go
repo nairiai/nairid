@@ -34,6 +34,8 @@ const openPullRequestLine = "The open PR of this job: %s\n"
 
 const pullRequestEndedNote = "PR #%d was %s. You are on a fresh branch. The old branch was %s."
 
+const repoPullRequestEndedNote = "PR #%d was %s. You are on a fresh branch in %s. The old branch was %s."
+
 const branchDeletedNote = "The branch of this job was deleted on GitHub. You are on a fresh branch. The old branch was %s."
 
 // TurnRulesInput is what the rules of one turn depend on.

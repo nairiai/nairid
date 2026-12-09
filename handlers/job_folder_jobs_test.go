@@ -306,9 +306,11 @@ func TestATurnInAJobFolderSavesTheWorkOfTheRepoItChanged(t *testing.T) {
 	if texts, reasons := f.sent(t); strings.Join(texts, "|") != strings.Join(want, "|") || len(reasons) != 0 {
 		t.Errorf("the thread got %q and the job ended with %q, want only %q", texts, reasons, want)
 	}
-	if calls := f.ghCalls(); len(calls) != 2 || !strings.HasPrefix(calls[0], "web pr list --head="+job.BranchName) ||
-		calls[1] != calls[0] {
-		t.Errorf("gh was called %q, want one PR lookup in acme/web after each turn", calls)
+	afterTurn := "web pr list --head=" + job.BranchName + " --state=open"
+	beforeTurn := "web pr list --head=" + job.BranchName + " --state=all"
+	if calls := f.ghCalls(); len(calls) != 3 || !strings.HasPrefix(calls[0], afterTurn) ||
+		!strings.HasPrefix(calls[1], beforeTurn) || calls[2] != calls[0] {
+		t.Errorf("gh was called %q, want one PR lookup in acme/web after each turn, and its PRs before the follow-up", calls)
 	}
 }
 
@@ -381,6 +383,9 @@ func (m fakeJobFolders) MakeJobFolder(string) (string, []models.JobRepo, func(),
 	return "", nil, nil, m.err
 }
 func (fakeJobFolders) HasRepos([]models.JobRepo) bool { return true }
+func (m fakeJobFolders) StartFreshBranch(models.JobRepo, clients.BranchPullRequest) (string, error) {
+	return "", m.err
+}
 
 func TestAStartThatCannotGetItsJobFolderYetWaitsThenGivesUp(t *testing.T) {
 	for _, tc := range []struct {

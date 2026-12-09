@@ -422,8 +422,23 @@ func (f *JobFolders) diskAlmostFull() bool {
 }
 
 // addWorktree fetches the clone, never resets or cleans it, and adds the job's worktree from its default branch.
-// Into a person's own clone it fetches only that branch, and prunes nothing.
 func (c jobFolderClone) addWorktree(folder, branchName string, personsClone bool) (models.JobRepo, error) {
+	defaultBranch, err := c.fetchDefaultBranch(personsClone)
+	if err != nil {
+		return models.JobRepo{}, fmt.Errorf("repo %s: %w", c.name, err)
+	}
+	worktreePath := filepath.Join(folder, c.name.Owner(), c.name.Repo())
+	if err := withLock(c.branches, func() error {
+		return c.git.CreateWorktree(worktreePath, branchName, "origin/"+defaultBranch)
+	}); err != nil {
+		return models.JobRepo{}, fmt.Errorf("repo %s: %w", c.name, err)
+	}
+	return models.JobRepo{Repo: c.name.String(), ClonePath: c.path, WorktreePath: worktreePath, BranchName: branchName}, nil
+}
+
+// fetchDefaultBranch fetches the clone and gives origin's default branch. Into a person's own clone it fetches only
+// that branch, and prunes nothing.
+func (c jobFolderClone) fetchDefaultBranch(personsClone bool) (string, error) {
 	var defaultBranch string
 	err := withLock(c.repo, func() error {
 		if personsClone {
@@ -440,16 +455,7 @@ func (c jobFolderClone) addWorktree(folder, branchName string, personsClone bool
 		defaultBranch, err = c.git.GetDefaultBranchWithTimeout()
 		return err
 	})
-	if err != nil {
-		return models.JobRepo{}, fmt.Errorf("repo %s: %w", c.name, err)
-	}
-	worktreePath := filepath.Join(folder, c.name.Owner(), c.name.Repo())
-	if err := withLock(c.branches, func() error {
-		return c.git.CreateWorktree(worktreePath, branchName, "origin/"+defaultBranch)
-	}); err != nil {
-		return models.JobRepo{}, fmt.Errorf("repo %s: %w", c.name, err)
-	}
-	return models.JobRepo{Repo: c.name.String(), ClonePath: c.path, WorktreePath: worktreePath, BranchName: branchName}, nil
+	return defaultBranch, err
 }
 
 // removeMadeFolder undoes a folder that could not be made whole. This call made the folder new, and the
