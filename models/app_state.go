@@ -79,6 +79,11 @@ type JobData struct {
 	FilesPutAway bool `json:"files_put_away,omitempty"`
 	// Whether the job's thread was told once that the agent runs in secure mode.
 	SecureModeTold bool `json:"secure_mode_told,omitempty"`
+	// The open merge request of a job whose repo is on GitLab, as pull_request_id is the open PR of a job on GitHub.
+	// A job on GitLab keeps its merge requests only under these new keys, so a version without them sees none.
+	MergeRequestID string `json:"merge_request_id,omitempty"`
+	// The merge requests of a job on GitLab, as PullRequests are the PRs of a job on GitHub.
+	MergeRequests []JobPullRequest `json:"merge_requests,omitempty"`
 	// The branch the thread was last told holds the job's work with no PR open. When the agent pushed the work
 	// itself and opened no PR, the thread is told so once for each branch.
 	WorkSavedTold string `json:"work_saved_told,omitempty"`
@@ -98,6 +103,8 @@ type JobRepo struct {
 	BranchName string `json:"branch_name"`
 	// The PRs found for the repo; each got its "Agent opened a pull request" message once.
 	PullRequests []JobPullRequest `json:"pull_requests,omitempty"`
+	// The merge requests found for a repo on GitLab, as PullRequests for a repo on GitHub.
+	MergeRequests []JobPullRequest `json:"merge_requests,omitempty"`
 	// Whether the repo's last save left all its work on GitHub. Work found in the repo before a turn is the
 	// job's only while this is false, so a version that drops the key leaves the work to the job.
 	WorkOnGitHub bool `json:"work_on_github,omitempty"`
@@ -161,6 +168,19 @@ func gitHubURLOfPullRequest(url string, number int) string {
 	return url
 }
 
+// WithMergeRequest is WithPullRequest for a merge request on GitLab, with link kept as it is: it was checked when
+// the merge request was looked up.
+func WithMergeRequest(mergeRequests []JobPullRequest, mergeRequestID, link string) []JobPullRequest {
+	number, err := strconv.Atoi(mergeRequestID)
+	if err != nil || number <= 0 {
+		return mergeRequests
+	}
+	if slices.ContainsFunc(mergeRequests, func(known JobPullRequest) bool { return known.Number == number }) {
+		return mergeRequests
+	}
+	return append(slices.Clone(mergeRequests), JobPullRequest{Number: number, URL: link})
+}
+
 // storedPullRequests keeps a caller from changing the stored list, and is never nil, so the file
 // says "no PRs" instead of looking like a job an older version wrote.
 func storedPullRequests(pullRequests []JobPullRequest) []JobPullRequest {
@@ -184,6 +204,7 @@ func (job *JobData) addWhatOlderVersionsDidNotSave(loadedAt time.Time) {
 func copyOfJob(job *JobData) JobData {
 	copied := *job
 	copied.PullRequests = slices.Clone(job.PullRequests)
+	copied.MergeRequests = slices.Clone(job.MergeRequests)
 	copied.Repos = copyOfRepos(job.Repos)
 	return copied
 }
@@ -192,6 +213,7 @@ func copyOfRepos(repos []JobRepo) []JobRepo {
 	copied := slices.Clone(repos)
 	for i := range copied {
 		copied[i].PullRequests = slices.Clone(copied[i].PullRequests)
+		copied[i].MergeRequests = slices.Clone(copied[i].MergeRequests)
 	}
 	return copied
 }
@@ -333,6 +355,7 @@ func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.MergeRequests = slices.Clone(data.MergeRequests)
 	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[jobID] = &data
 
@@ -355,6 +378,7 @@ func (a *AppState) ChangeJob(jobID string, change func(job *JobData)) (bool, err
 	}
 	change(data)
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.MergeRequests = slices.Clone(data.MergeRequests)
 
 	if err := a.persistStateLocked(); err != nil {
 		return true, fmt.Errorf("failed to persist state: %w", err)
@@ -520,6 +544,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
+	data.MergeRequests = slices.Clone(data.MergeRequests)
 	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
 	if reply != nil {
@@ -558,6 +583,7 @@ func (a *AppState) Restore(jobs map[string]*JobData, queued map[string]*QueuedMe
 	for jobID, jobData := range jobs {
 		copied := *jobData
 		copied.PullRequests = storedPullRequests(jobData.PullRequests)
+		copied.MergeRequests = slices.Clone(jobData.MergeRequests)
 		copied.Repos = copyOfRepos(jobData.Repos)
 		a.jobs[jobID] = &copied
 	}
