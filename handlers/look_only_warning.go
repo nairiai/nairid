@@ -35,13 +35,15 @@ func (mh *MessageHandler) warnAboutLookOnlyChanges(job models.JobData, processed
 		log.Warn("⚠️ Failed to check what look-only job %s did: %v", job.JobID, err)
 		return
 	}
-	if text := lookOnlyWarning(turn); text != "" {
+	if text := mh.words().lookOnlyWarning(turn); text != "" {
 		log.Warn("⚠️ Look-only job %s: %s", job.JobID, text)
 		mh.sendNotice(text, processedMessageID, job.JobID)
 	}
 }
 
-func lookOnlyWarning(turn usecases.LookOnlyTurn) string {
+func lookOnlyWarning(turn usecases.LookOnlyTurn) string { return gitHubWords.lookOnlyWarning(turn) }
+
+func (w threadWords) lookOnlyWarning(turn usecases.LookOnlyTurn) string {
 	var did string
 	switch {
 	case turn.Committed:
@@ -61,7 +63,7 @@ func lookOnlyWarning(turn usecases.LookOnlyTurn) string {
 		if did != "" {
 			did += " and"
 		}
-		did += " opened a pull request"
+		did += w.lookOnlyOpened
 	}
 	return lookOnlyWarningStart + did + "."
 }

@@ -42,7 +42,7 @@ func folderHelpText() string {
 }
 
 func turnWaitsNotice() string     { return fmt.Sprintf(turnWaitsText, folderHelpText()) }
-func pullNotUndoneNotice() string { return fmt.Sprintf(pullNotUndoneText, folderHelpText()) }
+func pullNotUndoneNotice() string { return gitHubWords.pullNotUndoneNotice() }
 
 // pullConflictNote tells the agent, once, why its turn starts on a new branch. It is not posted.
 const pullConflictNote = "The old branch got new commits on GitHub that conflict with your work, so your work, with all its commits and files, moved to a fresh branch. You are on a fresh branch. The old branch was %s. Its PR, if it has one, does not get these commits."
@@ -53,7 +53,7 @@ func (mh *MessageHandler) tellPullNotUndone(jobID, processedMessageID string) {
 	if _, told := mh.pullNotUndoneTold.LoadOrStore(jobID, true); told {
 		return
 	}
-	mh.sendNotice(pullNotUndoneNotice(), processedMessageID, jobID)
+	mh.sendNotice(mh.words().pullNotUndoneNotice(), processedMessageID, jobID)
 }
 
 // tellTurnWaits tells the thread once per message that its turn waits for a folder nairid could not
@@ -121,10 +121,12 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 			filesPutAway = mh.setAsideJobFiles(job)
 		}
 	}
+	home := mh.gitUseCase.HomeRepo()
+	words, requestsKnown := wordsOf(home), knownRequests(job, home)
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
 	if saved.Branch != "" {
-		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchOn(ctx, job.WorktreePath, mh.gitUseCase.HomeRepo(), saved.Branch)
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchOn(ctx, job.WorktreePath, home, saved.Branch)
 	}
 	if lookupFailed(lookupErr) {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
@@ -134,20 +136,20 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		branch = job.BranchName
 	}
 	branch = cmp.Or(branch, job.BranchName)
-	isNew := pullRequest != nil && !slices.ContainsFunc(job.PullRequests, func(known models.JobPullRequest) bool {
+	isNew := pullRequest != nil && !slices.ContainsFunc(requestsKnown, func(known models.JobPullRequest) bool {
 		return known.Number == pullRequest.Number
 	}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second))
 	openPRURL := ""
 	if pullRequest != nil {
 		openPRURL = pullRequest.URL
 	} else if lookupErr != nil {
-		openPRURL = openPullRequestURL(&job)
+		openPRURL = openRequestURL(&job, home)
 	}
 	workSavedWithoutPR := saveErr == nil && saved.Pushed && !isNew && openPRURL == ""
 	tellSecureMode := workSavedWithoutPR && mh.secureMode && !job.SecureModeTold
 	agentPushedWithoutPR := saveErr == nil && !saved.Pushed && lookupErr == nil && pullRequest == nil &&
-		len(job.PullRequests) == 0 && saved.Branch == job.BranchName && job.WorkSavedTold != saved.Branch &&
-		mh.agentPushedTheJobBranchWithoutAnyPR(ctx, job, mh.gitUseCase.HomeRepo())
+		len(requestsKnown) == 0 && saved.Branch == job.BranchName && job.WorkSavedTold != saved.Branch &&
+		mh.agentPushedTheJobBranchWithoutAnyPR(ctx, job, home)
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
@@ -158,8 +160,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 			stored.WorkSavedTold = saved.Branch
 		}
 		if pullRequest != nil {
-			stored.PullRequestID = pullRequest.ID()
-			stored.PullRequests = models.WithPullRequest(stored.PullRequests, pullRequest.ID(), pullRequest.URL)
+			rememberOpenRequest(stored, home, pullRequest)
 		}
 	}); err != nil {
 		log.Error("❌ Failed to store the saved work of job %s: %v", job.JobID, err)
@@ -171,10 +172,10 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	switch {
 	case saveErr != nil:
 		if tellFailure {
-			mh.sendNotice(couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
+			mh.sendNotice(words.couldNotSaveNotice(saveErr), processedMessageID, job.JobID)
 		}
 	case agentPushedWithoutPR:
-		mh.sendNotice(workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
+		mh.sendNotice(words.workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
 	case !saved.Pushed || isNew:
 	case openPRURL != "":
 		repositoryURL, err := mh.gitUseCase.RepositoryURL(job.WorktreePath)
@@ -183,7 +184,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		}
 		mh.sendGitActivity(&usecases.AutoCommitResult{CommitHash: saved.CommitHash, RepositoryURL: repositoryURL, PullRequestLink: openPRURL}, processedMessageID, job.JobID)
 	default:
-		mh.sendNotice(workSavedNotice(saved.Branch, lookupErr == nil, tellSecureMode), processedMessageID, job.JobID)
+		mh.sendNotice(words.workSavedNotice(saved.Branch, lookupErr == nil, tellSecureMode), processedMessageID, job.JobID)
 	}
 	return saveErr != nil
 }
@@ -237,30 +238,11 @@ func textSafeBranch(branch string) string {
 	}, branch)
 }
 
-// workSavedNotice says "No PR is open." only when noPRKnown: GitHub answered that the branch has no open PR,
-// or nairid just made the branch.
 func workSavedNotice(branch string, noPRKnown, tellSecureMode bool) string {
-	format := workSavedUncheckedText
-	if noPRKnown {
-		format = workSavedText
-	}
-	text := fmt.Sprintf(format, branchPhrase(branch))
-	if tellSecureMode {
-		text += " " + fmt.Sprintf(secureModeText, secureModeDocsURL)
-	}
-	return text
+	return gitHubWords.workSavedNotice(branch, noPRKnown, tellSecureMode)
 }
 
-// couldNotSaveNotice says why in words nairid chose. Git's own output goes to the log only.
-func couldNotSaveNotice(err error) string {
-	reason := "git failed"
-	for _, known := range []error{usecases.ErrWorkNotStaged, usecases.ErrCommitRefused, usecases.ErrPushRefused} {
-		if errors.Is(err, known) {
-			reason = known.Error()
-		}
-	}
-	return fmt.Sprintf(couldNotSaveText, reason)
-}
+func couldNotSaveNotice(err error) string { return gitHubWords.couldNotSaveNotice(err) }
 
 // keepWorkInJobFolder runs before a follow-up turn prepares the job's own folder. Work there that is
 // not on GitHub is saved when the job's last turn did not end with everything on GitHub. Files that are
@@ -331,13 +313,15 @@ func (mh *MessageHandler) moveWorkOffConflictingBranch(job *models.JobData) stri
 	}
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName, stored.PullRequestID = branch, ""
+		stored.MergeRequestID = ""
 		stored.UnsavedWork = true
 	}); err != nil {
 		log.Error("❌ Failed to store branch %s of job %s: %v", branch, job.JobID, err)
 	}
 	job.BranchName, job.PullRequestID = branch, ""
+	job.MergeRequestID = ""
 	job.UnsavedWork = true
-	return fmt.Sprintf(pullConflictNote, textSafeBranch(oldBranch))
+	return fmt.Sprintf(mh.words().pullConflict, textSafeBranch(oldBranch))
 }
 
 // keepWorkInSharedClone runs before a turn changes the repository that all jobs share when the agent
@@ -446,7 +430,7 @@ func (mh *MessageHandler) bringBackJobWork(job models.JobData, processedMessageI
 			continue
 		}
 		log.Info("📦 Files of job %s that did not go back cleanly are on branch %s", job.JobID, saved.Branch)
-		mh.sendNotice(workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
+		mh.sendNotice(mh.words().workSavedNotice(saved.Branch, true, false), processedMessageID, job.JobID)
 	}
 }
 

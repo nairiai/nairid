@@ -24,11 +24,12 @@ func (mh *MessageHandler) startFreshBranchIfPRIsDone(job *models.JobData, branch
 	if job.Mode == models.AgentModeAsk {
 		return ""
 	}
-	pullRequests, err := mh.gitUseCase.PullRequestsOfBranchOn(context.Background(), job.WorktreePath, mh.gitUseCase.HomeRepo(), job.BranchName)
+	home := mh.gitUseCase.HomeRepo()
+	pullRequests, err := mh.gitUseCase.PullRequestsOfBranchOn(context.Background(), job.WorktreePath, home, job.BranchName)
 	if lookupFailed(err) {
 		log.Warn("⚠️ Failed to look up the PRs of job %s: %v", job.JobID, err)
 	}
-	ended := endedPullRequestOf(*job, pullRequests)
+	ended := endedPullRequestOf(models.JobData{StartedAt: job.StartedAt, PullRequests: knownRequests(*job, home)}, pullRequests)
 	if ended.Number == 0 && !branchDeleted {
 		return ""
 	}
@@ -40,10 +41,11 @@ func (mh *MessageHandler) startFreshBranchIfPRIsDone(job *models.JobData, branch
 	}
 	log.Info("🌿 Job %s moved from branch %s to the fresh branch %s", job.JobID, oldBranch, newBranch)
 	job.BranchName, job.PullRequestID = newBranch, ""
+	job.MergeRequestID = ""
 	if ended.Number > 0 {
-		return fmt.Sprintf(pullRequestEndedNote, ended.Number, ended.State, branchForText(oldBranch))
+		return fmt.Sprintf(wordsOf(home).requestEnded, ended.Number, ended.State, branchForText(oldBranch))
 	}
-	return fmt.Sprintf(branchDeletedNote, branchForText(oldBranch))
+	return fmt.Sprintf(wordsOf(home).branchDeleted, branchForText(oldBranch))
 }
 
 // startFreshBranchesInJobFolder is startFreshBranchIfPRIsDone for each repo of a job laid out in a job folder,

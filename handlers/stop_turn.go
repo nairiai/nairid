@@ -99,6 +99,7 @@ func (mh *MessageHandler) dropQueuedMessages(jobID string) (droppedIDs []string)
 			kept := jobDataForStart(start)
 			if earlier, exists := mh.appState.GetJobData(jobID); exists {
 				kept.StartedAt, kept.PullRequests, kept.WorkSavedTold = earlier.StartedAt, earlier.PullRequests, earlier.WorkSavedTold
+				kept.MergeRequests = earlier.MergeRequests
 				kept.MessageLink = cmp.Or(earlier.MessageLink, kept.MessageLink)
 				if usesJobFolder(earlier) {
 					kept.BranchName, kept.WorktreePath, kept.Repos = earlier.BranchName, earlier.WorktreePath, earlier.Repos
@@ -190,6 +191,7 @@ func (mh *MessageHandler) keepJobWithoutSession(jobData models.JobData) error {
 	}
 	jobData.ClaudeSessionID = ""
 	jobData.PullRequestID = "none"
+	jobData.MergeRequestID = ""
 	jobData.LastMessage = ""
 	jobData.Status = models.JobStatusCompleted
 	jobData.UpdatedAt = time.Now()
