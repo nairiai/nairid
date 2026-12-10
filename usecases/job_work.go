@@ -347,9 +347,10 @@ func (g *GitUseCase) StartFreshBranch(dir, oldBranch string, pullRequest clients
 	return branch, nil
 }
 
-// RepositoryURL is the web address of origin, for commit links.
+// RepositoryURL is the web address of origin, for commit links, without a login.
 func (g *GitUseCase) RepositoryURL(dir string) (string, error) {
-	return g.gitClient.GetRemoteURLInWorktree(g.folder(dir))
+	address, err := g.gitClient.GetRemoteURLInWorktree(g.folder(dir))
+	return clients.WithoutLogin(address), err
 }
 
 func (g *GitUseCase) folder(dir string) string {

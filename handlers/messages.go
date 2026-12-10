@@ -1186,6 +1186,7 @@ func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {
 }
 
 func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string) error {
+	message = clients.LinksWithoutLogin(message)
 	payload := models.SystemMessagePayload{
 		Message:            message,
 		ProcessedMessageID: slackMessageID,

@@ -41,7 +41,7 @@ func (mh *MessageHandler) postLater(text, processedMessageID, jobID string) {
 		ID:   core.NewID("msg"),
 		Type: models.MessageTypeSystemMessage,
 		Payload: models.SystemMessagePayload{
-			Message:            text,
+			Message:            clients.LinksWithoutLogin(text),
 			ProcessedMessageID: processedMessageID,
 			JobID:              jobID,
 		},
