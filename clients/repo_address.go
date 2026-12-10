@@ -104,7 +104,8 @@ const (
 // ReadRepoAddress reads the address of a repo's origin: a web address (https:// or http://), an SSH address
 // (ssh://), or git's short SSH form, user@host:path. A login in it is left out, and so are a .git and a slash at
 // the end. It gives false for an address it cannot read for sure, so that repo stays of RepoKindOther: one with a
-// space, a star, a line break or another character that is not plain ASCII anywhere; a path part that is empty,
+// space, a star, a '?' or a '#' (where git ends the host), a line break or another character that is not plain
+// ASCII anywhere; a path part that is empty,
 // only dots, starts with '-' or holds other than letters, digits, '.', '_' and '-'; a path of one part or of more
 // than 21; or a host/path longer than 200 characters.
 func ReadRepoAddress(address string) (RepoAddress, bool) {
@@ -123,7 +124,7 @@ func ReadRepoAddress(address string) (RepoAddress, bool) {
 }
 
 func isOddInAddress(r rune) bool {
-	return r <= ' ' || r >= 0x7f || r == '*' || r == '\\'
+	return r <= ' ' || r >= 0x7f || r == '*' || r == '\\' || r == '?' || r == '#'
 }
 
 // splitRepoAddress gives the host, in lower case, and the path of address. The host keeps the port of a web

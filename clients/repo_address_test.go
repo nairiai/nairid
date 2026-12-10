@@ -128,6 +128,26 @@ func TestReadRepoAddressRefusesAnAddressItCannotReadForSure(t *testing.T) {
 	}
 }
 
+// git ends the host at a '?' or a '#', so https://evil.com?@gitlab.com/group/project goes to evil.com.
+func TestAnAddressWithAQuestionMarkOrAHashIsNotRead(t *testing.T) {
+	for _, address := range []string{
+		"https://evil.com?@gitlab.com/group/project",
+		"https://evil.com#@gitlab.com/group/project",
+		"http://evil.com?@gitlab.com/group/project",
+		"http://evil.com#@gitlab.com/group/project",
+		"https://gitlab.com?@evil.com/group/project",
+		"https://gitlab.com#@evil.com/group/project",
+		"https://user:p?ss@gitlab.com/group/project",
+		"https://user:p#ss@gitlab.com/group/project",
+		"ssh://evil.com?@gitlab.com/group/project",
+		"evil.com#@gitlab.com:group/project",
+	} {
+		if got, ok := ReadRepoAddress(address); ok || got != (RepoAddress{}) || got.Kind != RepoKindOther {
+			t.Errorf("ReadRepoAddress(%q) = %+v, %v, want it refused", address, got, ok)
+		}
+	}
+}
+
 func TestNAIRI_GITLAB_HOSTNamesOneMoreGitLabHostExactly(t *testing.T) {
 	useGitLabHost(t, "GitLab.Example.com")
 	for address, want := range map[string]RepoAddress{
