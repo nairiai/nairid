@@ -227,3 +227,26 @@ func TestOnlyTheExactLinkOfTheMergeRequestIsKept(t *testing.T) {
 		t.Errorf("a link with no address was kept: %q", got)
 	}
 }
+
+// Go folds KELVIN SIGN (U+212A) to k and LONG S (U+017F) to s, so a link with one of them could pass as the page of
+// a project whose name holds a k or an s.
+func TestALinkWithAByteThatIsNotASCIIIsNotKept(t *testing.T) {
+	kits := RepoAddress{Kind: RepoKindGitLab, Host: "gitlab.example.com", Path: "kits/project"}
+	for link, kept := range map[string]bool{
+		"https://gitlab.example.com/kits/project/-/merge_requests/12":           true,
+		"https://GitLab.Example.COM/KITS/Project/-/merge_requests/12":           true,
+		"https://gitlab.example.com/\u212aits/project/-/merge_requests/12":      false,
+		"https://gitlab.example.com/kit\u017f/project/-/merge_requests/12":      false,
+		"https://gitlab.example.com/\u212ait\u017f/project/-/merge_requests/12": false,
+		"https://gitlab.example.com/kits/project\u00a0/-/merge_requests/12":     false,
+		"https://gitlab.example.com/kits/project/-/merge_requests/12\xff":       false,
+	} {
+		want := ""
+		if kept {
+			want = link
+		}
+		if got := MergeRequestLink(link, kits, 12); got != want {
+			t.Errorf("MergeRequestLink(%q) = %q, want %q", link, got, want)
+		}
+	}
+}

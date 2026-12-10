@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // gitLabMergeRequest is a merge request as GitLab's API gives it.
@@ -182,13 +183,34 @@ func objectNameOrNone(commit string) string {
 }
 
 // MergeRequestLink is link when it is exactly https://<host>/<path>/-/merge_requests/<number> of the project at
-// address, host and path in any letter case. Any other link is "": on another host or project, with a login, or
-// with anything after the number.
+// address, host and path in any case of the letters A to Z. Any other link is "": on another host or project, with
+// a login, with anything after the number, or with any byte that is not ASCII.
 func MergeRequestLink(link string, address RepoAddress, number int) string {
 	project, isWeb := strings.CutPrefix(link, "https://")
 	project, isPage := strings.CutSuffix(project, "/-/merge_requests/"+strconv.Itoa(number))
-	if number <= 0 || address.Host == "" || !isWeb || !isPage || !strings.EqualFold(project, address.String()) {
+	if number <= 0 || address.Host == "" || !isWeb || !isPage || !isASCII(link) ||
+		lowerASCII(project) != lowerASCII(address.String()) {
 		return ""
 	}
 	return link
+}
+
+func isASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// lowerASCII writes the letters A to Z in lower case and leaves every other byte as it is.
+func lowerASCII(text string) string {
+	lower := []byte(text)
+	for i, b := range lower {
+		if 'A' <= b && b <= 'Z' {
+			lower[i] = b + 'a' - 'A'
+		}
+	}
+	return string(lower)
 }
