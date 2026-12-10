@@ -109,7 +109,7 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 
 	// Check if GitHub CLI is available (for PR creation)
 	if g.homeRepo.Kind == clients.RepoKindGitLab {
-		g.checkGitLabCLI()
+		g.CheckGitLabCLI()
 	} else if err := g.gitClient.IsGitHubCLIAvailable(); err != nil {
 		log.Error("❌ GitHub CLI not available: %v", err)
 		return fmt.Errorf("GitHub CLI (gh) must be installed and configured: %w", err)
@@ -139,11 +139,11 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	return nil
 }
 
-// checkGitLabCLI notes whether glab is installed and, on a self-hosted agent, logged in to the home repo's host.
+// CheckGitLabCLI notes whether glab is installed and, on a self-hosted agent, logged in to the home repo's host.
 // Without it the agent opens its merge request with git push options, so a missing or logged-out glab never
 // stops the start. A hosted agent's login is a stand-in that only the secret proxy fills, and only on merge
-// request paths, so its login is never checked.
-func (g *GitUseCase) checkGitLabCLI() {
+// request paths, so its login is never checked. ValidateGitEnvironment runs it for a home repo on GitLab.
+func (g *GitUseCase) CheckGitLabCLI() {
 	if err := g.gitClient.CheckGitLabCLIInstalled(); err != nil {
 		warnWithoutGlab(err)
 		return

@@ -238,8 +238,8 @@ func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, 
 
 	lookupErr := errBranchNotOnGitHub
 	if saved.Branch != "" && (saved.Pushed || mh.gitUseCase.BranchIsOnGitHub(repo.WorktreePath, saved.Branch)) {
-		result.pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchWithin(ctx, repo.WorktreePath, saved.Branch)
-		if lookupErr != nil {
+		result.pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchOn(ctx, repo.WorktreePath, usecases.JobRepoAddress(repo), saved.Branch)
+		if lookupFailed(lookupErr) {
 			log.Warn("⚠️ Failed to look up the open PR of job %s in %s: %v", job.JobID, repo.Repo, lookupErr)
 		}
 	}
@@ -264,7 +264,7 @@ func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, 
 		saved.Branch == jobBranch && repo.WorkSavedTold != saved.Branch {
 		inRepo := job
 		inRepo.WorktreePath, inRepo.BranchName = repo.WorktreePath, jobBranch
-		result.agentPushedWithoutPR = mh.agentPushedTheJobBranchWithoutAnyPR(ctx, inRepo)
+		result.agentPushedWithoutPR = mh.agentPushedTheJobBranchWithoutAnyPR(ctx, inRepo, usecases.JobRepoAddress(repo))
 	}
 	return result, nil
 }

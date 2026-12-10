@@ -124,9 +124,9 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	var pullRequest *clients.OpenPullRequest
 	lookupErr := errors.New("the job has no branch")
 	if saved.Branch != "" {
-		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchWithin(ctx, job.WorktreePath, saved.Branch)
+		pullRequest, lookupErr = mh.gitUseCase.OpenPullRequestOfBranchOn(ctx, job.WorktreePath, mh.gitUseCase.HomeRepo(), saved.Branch)
 	}
-	if lookupErr != nil {
+	if lookupFailed(lookupErr) {
 		log.Warn("⚠️ Failed to look up the open PR of job %s: %v", job.JobID, lookupErr)
 	}
 	branch := saved.Branch
@@ -147,7 +147,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	tellSecureMode := workSavedWithoutPR && mh.secureMode && !job.SecureModeTold
 	agentPushedWithoutPR := saveErr == nil && !saved.Pushed && lookupErr == nil && pullRequest == nil &&
 		len(job.PullRequests) == 0 && saved.Branch == job.BranchName && job.WorkSavedTold != saved.Branch &&
-		mh.agentPushedTheJobBranchWithoutAnyPR(ctx, job)
+		mh.agentPushedTheJobBranchWithoutAnyPR(ctx, job, mh.gitUseCase.HomeRepo())
 
 	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
 		stored.BranchName = branch
@@ -188,13 +188,13 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	return saveErr != nil
 }
 
-// agentPushedTheJobBranchWithoutAnyPR checks on GitHub, just before the thread is told, that the job's branch
-// is there with all of the folder's work and has never had a PR. When GitHub cannot be asked in time, the
-// thread is told nothing.
-func (mh *MessageHandler) agentPushedTheJobBranchWithoutAnyPR(ctx context.Context, job models.JobData) bool {
+// agentPushedTheJobBranchWithoutAnyPR checks on GitHub, or on GitLab for a repo at an address there, just before
+// the thread is told, that the job's branch is there with all of the folder's work and has never had a PR. When
+// it cannot be asked in time, the thread is told nothing.
+func (mh *MessageHandler) agentPushedTheJobBranchWithoutAnyPR(ctx context.Context, job models.JobData, address clients.RepoAddress) bool {
 	ctx, cancel := context.WithTimeout(ctx, clients.PullRequestLookupTimeout)
 	defer cancel()
-	pushed, err := mh.gitUseCase.JobBranchPushedWithoutAnyPR(ctx, job.WorktreePath, job.BranchName, job.StartedAt)
+	pushed, err := mh.gitUseCase.JobBranchPushedWithoutAnyPR(ctx, job.WorktreePath, address, job.BranchName, job.StartedAt)
 	if err != nil {
 		log.Warn("⚠️ Failed to check branch %s of job %s on GitHub, so its thread is not told the work is there: %v", job.BranchName, job.JobID, err)
 	}
