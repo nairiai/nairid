@@ -246,6 +246,32 @@ func TestAMergedOrClosedMergeRequestGivesTheNextTurnAFreshBranch(t *testing.T) {
 	}
 }
 
+// GitLab locks a merge request while it merges it. The job's closed merge request !11 does not move the job to a
+// fresh branch while !12 of the same branch is locked: it is still open.
+func TestALockedMergeRequestKeepsTheJobOnItsBranch(t *testing.T) {
+	r := newFreshBranchRepo(t, "2")
+	g := onGitLab(t, r.safetyNetRepo, glabLoggedIn, "nairid_test")
+	var during where
+	r.agent.turns = []func(string){writeIn(t, "fix.txt"), during.record(r)}
+	g.openMergeRequests(mergeRequestNow("opened"))
+	r.start("j1", "cmsg_1", models.AgentModeExecute)
+	old := r.job("j1").BranchName
+	r.advanceMain("")
+	closed := mergeRequestNow("closed")
+	closed.IID, closed.WebURL = 11, mergeRequestPage("11")
+	g.openMergeRequests()
+	g.mergeRequests(mergeRequestNow("locked"), closed)
+
+	r.reply("j1", "cmsg_2")
+
+	if job := r.job("j1"); during.branch != old || job.BranchName != old {
+		t.Errorf("the turn ran on %q and the job is on %q; want both on %q", during.branch, job.BranchName, old)
+	}
+	if got := g.lookups(); !strings.Contains(strings.Join(got, "|"), lookupOf(old, "all")) {
+		t.Errorf("GitLab was asked %q, want every merge request of %s", got, old)
+	}
+}
+
 // The agent pushed its branch itself and opened no merge request: GitLab is asked whether the branch ever had one.
 func TestAPushWithoutAMergeRequestIsToldOnlyWhenTheBranchNeverHadOne(t *testing.T) {
 	for _, before := range []string{"", "closed"} {

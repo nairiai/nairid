@@ -362,3 +362,13 @@ func TestGlabsStderrIsInTheErrorAndTheRetryCheck(t *testing.T) {
 		}
 	}
 }
+
+// GitLab locks a merge request while it merges it: it is still open.
+func TestALockedMergeRequestIsOpen(t *testing.T) {
+	fakeGlabAnswering(t, `[{"iid":12,"created_at":"2026-12-02T11:00:00Z","state":"locked","source_project_id":5,"target_project_id":5},`+
+		`{"iid":11,"created_at":"2026-12-02T10:00:00Z","state":"closed","source_project_id":5,"target_project_id":5}]`, 0)
+	got, err := NewGitClient().MergeRequestsOfBranchWithin(context.Background(), gitLabProject, "nairid/fix")
+	if err != nil || len(got) != 2 || got[0].Number != 12 || got[0].State != "open" || got[1].State != "closed" {
+		t.Fatalf("got %+v, %v; want !12 open and !11 closed", got, err)
+	}
+}

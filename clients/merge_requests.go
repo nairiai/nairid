@@ -182,10 +182,11 @@ func (g *GitClient) BranchHasMergeRequestWithin(ctx context.Context, address Rep
 	return slices.ContainsFunc(mergeRequests, gitLabMergeRequest.ofThisProject), nil
 }
 
-// stateInGitHubsWords: GitLab's "opened" is GitHub's "open"; "merged" and "closed" are the same words.
+// stateInGitHubsWords: GitLab's "opened" is GitHub's "open", and so is "locked", a merge request GitLab is merging
+// right now; "merged" and "closed" are the same words.
 func stateInGitHubsWords(state string) string {
 	state = strings.ToLower(state)
-	if state == "opened" {
+	if state == "opened" || state == "locked" {
 		return "open"
 	}
 	return state
