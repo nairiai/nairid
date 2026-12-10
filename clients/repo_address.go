@@ -104,10 +104,11 @@ const (
 // ReadRepoAddress reads the address of a repo's origin: a web address (https:// or http://), an SSH address
 // (ssh://), or git's short SSH form, user@host:path. A login in it is left out, and so are a .git and a slash at
 // the end. It gives false for an address it cannot read for sure, so that repo stays of RepoKindOther: one with a
-// space, a star, a '?' or a '#' (where git ends the host), a line break or another character that is not plain
-// ASCII anywhere; a path part that is empty,
-// only dots, starts with '-' or holds other than letters, digits, '.', '_' and '-'; a path of one part or of more
-// than 21; or a host/path longer than 200 characters.
+// space, a star, a '?' or a '#' (where git ends the host), a '[' or a ']' (git reads a host between brackets), a
+// line break or another character that is not plain ASCII anywhere; an SSH address, of either form, with a '%'
+// (git decodes an ssh:// address before it finds the host); a path part that is empty, only dots, starts with '-'
+// or holds other than letters, digits, '.', '_' and '-'; a path of one part or of more than 21; or a host/path
+// longer than 200 characters.
 func ReadRepoAddress(address string) (RepoAddress, bool) {
 	if strings.IndexFunc(address, isOddInAddress) >= 0 {
 		return RepoAddress{}, false
@@ -124,7 +125,7 @@ func ReadRepoAddress(address string) (RepoAddress, bool) {
 }
 
 func isOddInAddress(r rune) bool {
-	return r <= ' ' || r >= 0x7f || r == '*' || r == '\\' || r == '?' || r == '#'
+	return r <= ' ' || r >= 0x7f || r == '*' || r == '\\' || r == '?' || r == '#' || r == '[' || r == ']'
 }
 
 // splitRepoAddress gives the host, in lower case, and the path of address. The host keeps the port of a web
@@ -149,6 +150,9 @@ func splitRepoAddress(address string) (host, path string, ok bool) {
 	case "http":
 		return withWebPort(name, port, "80"), path, true
 	case "ssh":
+		if strings.Contains(address, "%") {
+			return "", "", false
+		}
 		return name, path, true
 	}
 	return "", "", false
@@ -158,7 +162,8 @@ func splitRepoAddress(address string) (host, path string, ok bool) {
 func splitShortSSHAddress(address string) (host, path string, ok bool) {
 	userAndHost, path, found := strings.Cut(address, ":")
 	user, host, hasUser := cutLogin(userAndHost)
-	if !found || !hasUser || user == "" || strings.HasPrefix(user, "-") || strings.Contains(userAndHost, "/") {
+	if !found || !hasUser || user == "" || strings.HasPrefix(user, "-") || strings.Contains(userAndHost, "/") ||
+		strings.Contains(address, "%") {
 		return "", "", false
 	}
 	return strings.ToLower(host), path, true

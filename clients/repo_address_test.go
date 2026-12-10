@@ -148,6 +148,37 @@ func TestAnAddressWithAQuestionMarkOrAHashIsNotRead(t *testing.T) {
 	}
 }
 
+// git reads a host between brackets after an '@', and decodes an ssh:// address before it finds the host, so
+// x@[evil.com]@gitlab.com:group/proj and ssh://git@evil.com%2F@gitlab.com/group/proj go to evil.com. A '%' in the
+// login of a web address goes to the host the reader reads, so that address is still read.
+func TestAnAddressWithABracketOrAnSSHAddressWithAPercentIsNotRead(t *testing.T) {
+	for _, address := range []string{
+		"x@[evil.com]@gitlab.com:group/proj",
+		"ssh://x@[evil.com]@gitlab.com/group/proj",
+		"ssh://git@[evil.com]@gitlab.com:22/group/proj",
+		"ssh://git@evil.com%2F@gitlab.com/group/proj",
+		"ssh://x%40%5Bevil.com%5D%40@gitlab.com/group/proj",
+		"x@[gitlab.com]@evil.com:group/proj",
+		"ssh://x@[gitlab.com]@evil.com/group/proj",
+		"ssh://git@[gitlab.com]@evil.com:22/group/proj",
+		"ssh://git@gitlab.com%2F@evil.com/group/proj",
+		"ssh://x%40%5Bgitlab.com%5D%40@evil.com/group/proj",
+		"git@evil.com%2F@gitlab.com:group/proj",
+		"https://x@[evil.com]@gitlab.com/group/proj",
+		"https://gitlab.com/group/[proj]",
+		"git@gitlab.com:group/[proj]",
+		"ssh://git@gitlab.com/[group]/proj",
+	} {
+		if got, ok := ReadRepoAddress(address); ok || got != (RepoAddress{}) || got.Kind != RepoKindOther {
+			t.Errorf("ReadRepoAddress(%q) = %+v, %v, want it refused", address, got, ok)
+		}
+	}
+	want := RepoAddress{Kind: RepoKindGitLab, Host: "gitlab.com", Path: "group/proj"}
+	if got, ok := ReadRepoAddress("https://user:p%40ss@gitlab.com/group/proj"); !ok || got != want {
+		t.Errorf("a web address with a '%%' in its login is read as %+v, %v, want %+v", got, ok, want)
+	}
+}
+
 func TestNAIRI_GITLAB_HOSTNamesOneMoreGitLabHostExactly(t *testing.T) {
 	useGitLabHost(t, "GitLab.Example.com")
 	for address, want := range map[string]RepoAddress{
