@@ -704,6 +704,18 @@ func resolveAutoDetectedRepoContext(gitClient *clients.GitClient) (*models.Repos
 	}, nil
 }
 
+// readHomeRepo reads once, at start, where the home repo's origin is. An address it cannot read is of
+// RepoKindOther, so the agent works as before.
+func readHomeRepo(gitClient *clients.GitClient) clients.RepoAddress {
+	homeRepo, err := gitClient.OriginAddress()
+	if err != nil {
+		log.Info("📦 The home repo is %s: %v", clients.RepoKindOther, err)
+		return clients.RepoAddress{}
+	}
+	log.Info("📦 The home repo %s is %s", homeRepo, homeRepo.Kind)
+	return homeRepo
+}
+
 // agentReposTryTimeout bounds each try at the repo list, which runs at every start of a hosted agent.
 var agentReposTryTimeout = 10 * time.Second
 
@@ -906,6 +918,10 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, fmt.Errorf("failed to fetch and apply env vars: %w", err)
 	}
 
+	if err := clients.SetGitLabHost(envManager.Get("NAIRI_GITLAB_HOST")); err != nil {
+		return nil, err
+	}
+
 	// Get current working directory for Codex client
 	workDir, err := os.Getwd()
 	if err != nil {
@@ -990,8 +1006,10 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Prevents multiple nairid instances from corrupting each other's worktrees and state.
 	// See: https://github.com/nairiai/nairid/issues/201
 	var repoIdentifier string
+	var homeRepo clients.RepoAddress
 	if repoContext.IsRepoMode {
 		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
+		homeRepo = readHomeRepo(gitClient)
 	}
 	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
 	if repoFolders != nil {
@@ -1033,6 +1051,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 
 	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	gitUseCase.SetNamespace(instanceNamespace)
+	gitUseCase.SetHomeRepo(homeRepo)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
 	messageHandler.SetSecureMode(inSecureMode(agentType, permissionMode))

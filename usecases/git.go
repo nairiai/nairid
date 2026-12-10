@@ -25,6 +25,7 @@ type GitUseCase struct {
 	lastGHToken  string
 	worktreePool *WorktreePool
 	namespace    string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
+	homeRepo     clients.RepoAddress
 }
 
 type AutoCommitResult struct {
@@ -709,6 +710,17 @@ func (g *GitUseCase) PrepareForNewConversationWithWorktree(jobID, conversationHi
 // Must be called before any worktree operations.
 func (g *GitUseCase) SetNamespace(namespace string) {
 	g.namespace = namespace
+}
+
+// SetHomeRepo keeps where the home repo's origin is, as read once at start.
+func (g *GitUseCase) SetHomeRepo(address clients.RepoAddress) {
+	g.homeRepo = address
+}
+
+// HomeRepo is where the home repo's origin is, as read at start: the zero RepoAddress, of RepoKindOther, when
+// it could not be read.
+func (g *GitUseCase) HomeRepo() clients.RepoAddress {
+	return g.homeRepo
 }
 
 // SetWorktreePool sets the worktree pool for fast worktree acquisition

@@ -679,6 +679,10 @@ func (g *GitClient) GetRepositoryIdentifier() (string, error) {
 
 	// Extract the repository identifier from the URL (e.g., "github.com/owner/repo")
 	if !strings.HasPrefix(remoteURL, "https://") {
+		if gitLab, ok := ReadRepoAddress(remoteURL); ok && gitLab.Kind == RepoKindGitLab {
+			log.Info("✅ Repository identifier: %s", gitLab)
+			return gitLab.String(), nil
+		}
 		log.Error("❌ Unsupported remote URL format: %s", RedactURLCredentials(remoteURL))
 		return "", fmt.Errorf("unsupported remote URL format: %s", RedactURLCredentials(remoteURL))
 	}
