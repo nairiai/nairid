@@ -12,18 +12,24 @@ import (
 // GitLabCLITimeout bounds each glab call of the start check. A var so tests can shorten it.
 var GitLabCLITimeout = 30 * time.Second
 
-// CheckGitLabCLI says why the GitLab CLI cannot be used for a repo on host, nil when it can: glab must be
-// installed and logged in to host. It changes nothing.
-func (g *GitClient) CheckGitLabCLI(host string) error {
-	log.Info("📋 Starting to check GitLab CLI availability for %s", host)
+// CheckGitLabCLIInstalled says why the GitLab CLI cannot be run, nil when it can. It changes nothing.
+func (g *GitClient) CheckGitLabCLIInstalled() error {
+	log.Info("📋 Starting to check whether the GitLab CLI is installed")
 	if output, err := g.runGitLabCLI("--version"); err != nil {
 		return fmt.Errorf("the GitLab CLI (glab) is not installed: %w\nOutput: %s", err, output)
 	}
+	log.Info("✅ GitLab CLI is installed")
+	return nil
+}
+
+// CheckGitLabCLILogin says why the GitLab CLI is not logged in to host, nil when it is. It changes nothing.
+func (g *GitClient) CheckGitLabCLILogin(host string) error {
+	log.Info("📋 Starting to check the GitLab CLI login to %s", host)
 	if output, err := g.runGitLabCLI("auth", "status", "--hostname", host); err != nil {
 		return fmt.Errorf("the GitLab CLI (glab) is not logged in to %s (run 'glab auth login --hostname %s'): %w\nOutput: %s",
 			host, host, err, output)
 	}
-	log.Info("✅ GitLab CLI is available and logged in to %s", host)
+	log.Info("✅ GitLab CLI is logged in to %s", host)
 	return nil
 }
 

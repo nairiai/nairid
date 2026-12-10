@@ -27,7 +27,9 @@ type GitUseCase struct {
 	worktreePool *WorktreePool
 	namespace    string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
 	homeRepo     clients.RepoAddress
-	glabUsable   atomic.Bool
+	hosted       bool
+	hasGlab      atomic.Bool
+	glabLoggedIn atomic.Bool
 }
 
 type AutoCommitResult struct {
@@ -137,20 +139,47 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	return nil
 }
 
-// checkGitLabCLI notes whether glab can be used on the home repo's host. Without it the agent opens its merge
-// request with git push options, so a missing or logged-out glab never stops the start.
+// checkGitLabCLI notes whether glab is installed and, on a self-hosted agent, logged in to the home repo's host.
+// Without it the agent opens its merge request with git push options, so a missing or logged-out glab never
+// stops the start. A hosted agent's login is a stand-in that only the secret proxy fills, and only on merge
+// request paths, so its login is never checked.
 func (g *GitUseCase) checkGitLabCLI() {
-	err := g.gitClient.CheckGitLabCLI(g.homeRepo.Host)
-	g.glabUsable.Store(err == nil)
-	if err != nil {
-		log.Warn("⚠️ The repo is on GitLab and nairid goes on without glab: %v. "+
-			"The agent opens its merge request with git push options, and the thread shows no link to it", err)
+	if err := g.gitClient.CheckGitLabCLIInstalled(); err != nil {
+		warnWithoutGlab(err)
+		return
 	}
+	g.hasGlab.Store(true)
+	if g.hosted {
+		log.Info("📦 glab is installed. On a hosted agent the secret proxy fills its login, so the start does not check it")
+		return
+	}
+	if err := g.gitClient.CheckGitLabCLILogin(g.homeRepo.Host); err != nil {
+		warnWithoutGlab(err)
+		return
+	}
+	g.glabLoggedIn.Store(true)
+}
+
+func warnWithoutGlab(err error) {
+	log.Warn("⚠️ The repo is on GitLab and nairid goes on without glab: %v. "+
+		"The agent opens its merge request with git push options, and the thread shows no link to it", err)
 }
 
 // GlabUsable says whether the start check found glab installed and logged in to the home repo's GitLab host.
+// It is never true on a hosted agent, whose login the start does not check.
 func (g *GitUseCase) GlabUsable() bool {
-	return g.glabUsable.Load()
+	return g.hasGlab.Load() && g.glabLoggedIn.Load()
+}
+
+// GlabCanLookUp says whether nairid may ask GitLab with glab for the merge requests of a branch: the start check
+// found glab installed, and on a self-hosted agent logged in.
+func (g *GitUseCase) GlabCanLookUp() bool {
+	return g.hasGlab.Load() && (g.hosted || g.glabLoggedIn.Load())
+}
+
+// SetHosted says the agent is hosted, not self-hosted. Call it before ValidateGitEnvironment.
+func (g *GitUseCase) SetHosted(hosted bool) {
+	g.hosted = hosted
 }
 
 // PullLatestChanges pulls latest changes on the current branch

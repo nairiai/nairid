@@ -1052,6 +1052,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	gitUseCase.SetNamespace(instanceNamespace)
 	gitUseCase.SetHomeRepo(homeRepo)
+	gitUseCase.SetHosted(!agentsApiClient.IsSelfHosted())
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
 	messageHandler.SetSecureMode(inSecureMode(agentType, permissionMode))
