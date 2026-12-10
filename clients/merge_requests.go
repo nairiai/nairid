@@ -52,13 +52,27 @@ func mergeRequestsCommand(ctx context.Context, address RepoAddress, branch, stat
 	return cmd
 }
 
-func readMergeRequests(output []byte, branch string) ([]gitLabMergeRequest, error) {
-	start := bytes.IndexByte(output, '[')
-	if start < 0 {
-		return nil, fmt.Errorf("failed to read the MRs of %s: no list in glab's answer", branch)
+// glabRun runs glab and keeps what it wrote on stdout, its answer, apart from all it wrote.
+type glabRun struct{ stdout []byte }
+
+// run gives all glab wrote, stdout then stderr, which an error shows and the retry check reads.
+func (r *glabRun) run(cmd *exec.Cmd) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	r.stdout = stdout.Bytes()
+	return slices.Concat(stdout.Bytes(), stderr.Bytes()), err
+}
+
+// readMergeRequests reads glab's answer, which must be one JSON list, with white space around it and nothing else.
+func readMergeRequests(stdout []byte, branch string) ([]gitLabMergeRequest, error) {
+	answer := bytes.TrimSpace(stdout)
+	if !bytes.HasPrefix(answer, []byte("[")) {
+		return nil, fmt.Errorf("failed to read the MRs of %s: glab's answer is not a list", branch)
 	}
 	var mergeRequests []gitLabMergeRequest
-	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&mergeRequests); err != nil {
+	if err := json.Unmarshal(answer, &mergeRequests); err != nil {
 		return nil, fmt.Errorf("failed to read the MRs of %s: %w", branch, err)
 	}
 	return mergeRequests, nil
@@ -73,18 +87,19 @@ func (g *GitClient) OpenMergeRequestOfBranchWithin(ctx context.Context, address 
 		return nil, errNoBranchToLookUp
 	}
 	cmd := mergeRequestsCommand(ctx, address, branch, "opened")
+	var glab glabRun
 	var output []byte
 	var err error
 	if ctx.Done() == nil {
-		output, err = g.executeWithRetryInDir(cmd, gitLabLookupDir, "look up the open MR of the job's branch")
+		output, err = g.executeWithRetryInDirRunning(cmd, gitLabLookupDir, "look up the open MR of the job's branch", glab.run)
 	} else {
 		configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
-		output, err = cmd.CombinedOutput()
+		output, err = glab.run(cmd)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the open MR of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}
-	mergeRequests, err := readMergeRequests(output, branch)
+	mergeRequests, err := readMergeRequests(glab.stdout, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +128,8 @@ func (g *GitClient) MergeRequestsOfBranchWithin(parent context.Context, address 
 	defer cancel()
 	cmd := mergeRequestsCommand(ctx, address, branch, "all")
 	configureFetchProcessGroup(cmd, time.Second)
-	output, err := cmd.CombinedOutput()
+	var glab glabRun
+	output, err := glab.run(cmd)
 	if err := parent.Err(); err != nil {
 		return nil, fmt.Errorf("looking up the MRs of %s stopped: %w", branch, err)
 	}
@@ -123,7 +139,7 @@ func (g *GitClient) MergeRequestsOfBranchWithin(parent context.Context, address 
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the MRs of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}
-	answered, err := readMergeRequests(output, branch)
+	answered, err := readMergeRequests(glab.stdout, branch)
 	if err != nil {
 		return nil, err
 	}
@@ -151,14 +167,15 @@ func (g *GitClient) BranchHasMergeRequestWithin(ctx context.Context, address Rep
 	}
 	cmd := mergeRequestsCommand(ctx, address, branch, "all")
 	configureFetchProcessGroup(cmd, time.Second)
-	output, err := cmd.CombinedOutput()
+	var glab glabRun
+	output, err := glab.run(cmd)
 	if ctx.Err() != nil {
 		return false, fmt.Errorf("looking up the MRs of %s took too long: %w", branch, ctx.Err())
 	}
 	if err != nil {
 		return false, fmt.Errorf("failed to look up the MRs of %s: %w\nOutput: %s", branch, err, RedactURLCredentials(string(output)))
 	}
-	mergeRequests, err := readMergeRequests(output, branch)
+	mergeRequests, err := readMergeRequests(glab.stdout, branch)
 	if err != nil {
 		return false, err
 	}

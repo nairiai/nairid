@@ -250,3 +250,115 @@ func TestALinkWithAByteThatIsNotASCIIIsNotKept(t *testing.T) {
 		}
 	}
 }
+
+// fakeGlabWriting puts a glab first on PATH that writes stderr on its stderr, then stdout on its stdout, and
+// exits 0.
+func fakeGlabWriting(t *testing.T, stdout, stderr string) {
+	t.Helper()
+	bin := t.TempDir()
+	for name, text := range map[string]string{"stdout": stdout, "stderr": stderr} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	testsupport.WriteScript(t, filepath.Join(bin, "glab"),
+		"#!/bin/sh\ncat '"+filepath.Join(bin, "stderr")+"' >&2\ncat '"+filepath.Join(bin, "stdout")+"'\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// mergeRequestLookups asks for the merge requests of a branch in each of the four ways, and says what each found:
+// the open merge request's number, the numbers of all of them, and whether there is any.
+func mergeRequestLookups(t *testing.T) map[string]func() (string, error) {
+	t.Helper()
+	client := NewGitClient()
+	open := func(ctx context.Context) (string, error) {
+		mergeRequest, err := client.OpenMergeRequestOfBranchWithin(ctx, gitLabProject, "nairid/fix")
+		if mergeRequest == nil {
+			return "none", err
+		}
+		return strconv.Itoa(mergeRequest.Number), err
+	}
+	return map[string]func() (string, error){
+		"open, retried": func() (string, error) { return open(context.Background()) },
+		"open, within": func() (string, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			return open(ctx)
+		},
+		"all": func() (string, error) {
+			mergeRequests, err := client.MergeRequestsOfBranchWithin(context.Background(), gitLabProject, "nairid/fix")
+			var found []string
+			for _, mergeRequest := range mergeRequests {
+				found = append(found, strconv.Itoa(mergeRequest.Number)+" "+mergeRequest.State)
+			}
+			return strings.Join(found, ", "), err
+		},
+		"any": func() (string, error) {
+			has, err := client.BranchHasMergeRequestWithin(context.Background(), gitLabProject, "nairid/fix")
+			return strconv.FormatBool(has), err
+		},
+	}
+}
+
+const openMergeRequest12 = `{"iid":12,"web_url":"https://gitlab.example.com/group/sub/project/-/merge_requests/12","created_at":"2026-12-02T11:00:00Z","state":"opened","source_project_id":5,"target_project_id":5}`
+
+// glab's answer is its stdout, which must be one JSON list and nothing else. A list anywhere else is not read.
+func TestGlabsAnswerIsOneListOnStdoutAndNothingElse(t *testing.T) {
+	for name, c := range map[string]struct{ stdout, stderr string }{
+		"a message that holds []":   {`{"message":"[]"}`, ""},
+		"a list and then more":      {`[] trailing [` + openMergeRequest12 + `]`, ""},
+		"two lists":                 {"[]\n[" + openMergeRequest12 + "]", ""},
+		"a list and then text":      {"[]\nx", ""},
+		"null":                      {"null", ""},
+		"nothing":                   {"", ""},
+		"the list only on stderr":   {"", "[" + openMergeRequest12 + "]"},
+		"text then a list":          {"glab: note [x]\n[" + openMergeRequest12 + "]", ""},
+		"a list that is not closed": {"[" + openMergeRequest12, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fakeGlabWriting(t, c.stdout, c.stderr)
+			for lookup, ask := range mergeRequestLookups(t) {
+				if found, err := ask(); err == nil {
+					t.Errorf("%s: found %q, want a failed lookup", lookup, found)
+				}
+			}
+		})
+	}
+	t.Run("one list, with white space around it and a note on stderr", func(t *testing.T) {
+		fakeGlabWriting(t, "\n  ["+openMergeRequest12+"]  \n", "glab: a note [with brackets]\n")
+		want := map[string]string{"open, retried": "12", "open, within": "12", "all": "12 open", "any": "true"}
+		for lookup, ask := range mergeRequestLookups(t) {
+			if found, err := ask(); err != nil || found != want[lookup] {
+				t.Errorf("%s: found %q, %v, want %q", lookup, found, err, want[lookup])
+			}
+		}
+	})
+}
+
+// What glab writes on stderr is still in the error, and the retry check still reads it.
+func TestGlabsStderrIsInTheErrorAndTheRetryCheck(t *testing.T) {
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls")
+	testsupport.WriteScript(t, filepath.Join(bin, "glab"), "#!/bin/sh\necho run >> '"+calls+"'\n"+
+		"if [ -f '"+filepath.Join(bin, "not-found")+"' ]; then echo '{\"message\":\"404 Project Not Found\"}'; echo 'glab: 404 Not Found (HTTP 404)' >&2; exit 1; fi\n"+
+		"if [ ! -f '"+filepath.Join(bin, "tried")+"' ]; then : > '"+filepath.Join(bin, "tried")+"'; echo 'dial tcp 192.0.2.1:443: i/o timeout' >&2; exit 1; fi\n"+
+		"echo '[]'\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	mergeRequest, err := NewGitClient().OpenMergeRequestOfBranchWithin(context.Background(), gitLabProject, "nairid/fix")
+	if err != nil || mergeRequest != nil {
+		t.Fatalf("got %+v, %v; want none after a retry", mergeRequest, err)
+	}
+	if runs := strings.Count(glabRuns(t, calls), "run"); runs != 2 {
+		t.Errorf("glab ran %d times, want 2: once timed out on stderr, once answered", runs)
+	}
+
+	if err := os.WriteFile(filepath.Join(bin, "not-found"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for lookup, ask := range mergeRequestLookups(t) {
+		if _, err := ask(); err == nil || !strings.Contains(err.Error(), "glab: 404 Not Found (HTTP 404)") {
+			t.Errorf("%s: %v, want an error with what glab wrote on stderr", lookup, err)
+		}
+	}
+}
