@@ -46,10 +46,14 @@ type TurnRulesInput struct {
 	OpenPRURL     string
 	FreshBranch   string           // the note of a turn that starts on a fresh branch
 	Repos         []models.JobRepo // the repos of a job laid out in a job folder
+	RepoRules     RepoRules        // GitHubRules, the zero value, for every host that is not GitLab
 }
 
 // TurnRules is the fixed text the tool gets with every turn.
 func TurnRules(in TurnRulesInput) string {
+	if in.RepoRules != GitHubRules {
+		return gitLabTurnRules(in)
+	}
 	switch {
 	case in.Mode == models.AgentModeAsk:
 		return lookOnlyRule

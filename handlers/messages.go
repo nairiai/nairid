@@ -404,6 +404,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		MessageLink:   payload.MessageLink,
 		OpenPRURL:     openPullRequestURL(earlier),
 		Repos:         jobRepos,
+		RepoRules:     mh.repoRules(),
 	})
 	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
@@ -905,6 +906,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		OpenPRURL:     openPullRequestURL(jobData),
 		FreshBranch:   freshBranch,
 		Repos:         jobData.Repos,
+		RepoRules:     mh.repoRules(),
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
