@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lucasepe/codename"
@@ -26,6 +27,7 @@ type GitUseCase struct {
 	worktreePool *WorktreePool
 	namespace    string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
 	homeRepo     clients.RepoAddress
+	glabUsable   atomic.Bool
 }
 
 type AutoCommitResult struct {
@@ -50,6 +52,10 @@ func (g *GitUseCase) GithubTokenUpdateHook() {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
 		log.Debug("No-repo mode: Skipping GitHub token update hook")
+		return
+	}
+	if g.homeRepo.Kind == clients.RepoKindGitLab {
+		log.Debug("The home repo is on GitLab: Skipping GitHub token update hook")
 		return
 	}
 
@@ -100,7 +106,9 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	}
 
 	// Check if GitHub CLI is available (for PR creation)
-	if err := g.gitClient.IsGitHubCLIAvailable(); err != nil {
+	if g.homeRepo.Kind == clients.RepoKindGitLab {
+		g.checkGitLabCLI()
+	} else if err := g.gitClient.IsGitHubCLIAvailable(); err != nil {
 		log.Error("❌ GitHub CLI not available: %v", err)
 		return fmt.Errorf("GitHub CLI (gh) must be installed and configured: %w", err)
 	}
@@ -127,6 +135,22 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	log.Info("✅ Git environment validation passed")
 	log.Info("📋 Completed successfully - validated Git environment")
 	return nil
+}
+
+// checkGitLabCLI notes whether glab can be used on the home repo's host. Without it the agent opens its merge
+// request with git push options, so a missing or logged-out glab never stops the start.
+func (g *GitUseCase) checkGitLabCLI() {
+	err := g.gitClient.CheckGitLabCLI(g.homeRepo.Host)
+	g.glabUsable.Store(err == nil)
+	if err != nil {
+		log.Warn("⚠️ The repo is on GitLab and nairid goes on without glab: %v. "+
+			"The agent opens its merge request with git push options, and the thread shows no link to it", err)
+	}
+}
+
+// GlabUsable says whether the start check found glab installed and logged in to the home repo's GitLab host.
+func (g *GitUseCase) GlabUsable() bool {
+	return g.glabUsable.Load()
 }
 
 // PullLatestChanges pulls latest changes on the current branch
