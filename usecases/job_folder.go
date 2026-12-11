@@ -65,6 +65,9 @@ type JobFolders struct {
 	clones          []jobFolderClone
 	appState        *models.AppState
 	diskUsedPercent func(path string) (int, error)
+	// gitUseCase looks up the PRs of a repo on GitHub with the clone's git client, or the merge requests of a repo
+	// on GitLab.
+	gitUseCase *GitUseCase
 
 	// The clones are the person's own folders, given with --repo, not clones nairid made.
 	personsClones bool
@@ -136,6 +139,7 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 		root:            filepath.Join(home, jobFoldersDirName, g.namespace),
 		appState:        g.appState,
 		diskUsedPercent: utils.DiskUsedPercent,
+		gitUseCase:      g,
 		making:          make(map[string]bool),
 		kept:            make(map[string]bool),
 	}
@@ -822,7 +826,7 @@ func (f *JobFolders) workNotOnGitHub(ctx context.Context, repo RepoName, dir str
 	if ctx.Err() != nil {
 		return mergedPRNotLookedUp, nil
 	}
-	pullRequests, err := f.clones[at].git.PullRequestsOfBranchWithin(ctx, dir, branch)
+	pullRequests, err := f.gitUseCase.pullRequestsOfBranchWith(ctx, f.clones[at].git, dir, repo.Address(), branch)
 	if err != nil {
 		return mergedPRNotLookedUp, nil
 	}

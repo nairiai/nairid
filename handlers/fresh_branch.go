@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -23,11 +24,12 @@ func (mh *MessageHandler) startFreshBranchIfPRIsDone(job *models.JobData, branch
 	if job.Mode == models.AgentModeAsk {
 		return ""
 	}
-	pullRequests, err := mh.gitUseCase.PullRequestsOfBranch(job.WorktreePath, job.BranchName)
-	if err != nil {
+	home := mh.gitUseCase.HomeRepo()
+	pullRequests, err := mh.gitUseCase.PullRequestsOfBranchOn(context.Background(), job.WorktreePath, home, job.BranchName)
+	if lookupFailed(err) {
 		log.Warn("⚠️ Failed to look up the PRs of job %s: %v", job.JobID, err)
 	}
-	ended := endedPullRequestOf(*job, pullRequests)
+	ended := endedPullRequestOf(models.JobData{StartedAt: job.StartedAt, PullRequests: knownRequests(*job, home)}, pullRequests)
 	if ended.Number == 0 && !branchDeleted {
 		return ""
 	}
@@ -39,10 +41,11 @@ func (mh *MessageHandler) startFreshBranchIfPRIsDone(job *models.JobData, branch
 	}
 	log.Info("🌿 Job %s moved from branch %s to the fresh branch %s", job.JobID, oldBranch, newBranch)
 	job.BranchName, job.PullRequestID = newBranch, ""
+	job.MergeRequestID = ""
 	if ended.Number > 0 {
-		return fmt.Sprintf(pullRequestEndedNote, ended.Number, ended.State, branchForText(oldBranch))
+		return fmt.Sprintf(wordsOf(home).requestEnded, ended.Number, ended.State, branchForText(oldBranch))
 	}
-	return fmt.Sprintf(branchDeletedNote, branchForText(oldBranch))
+	return fmt.Sprintf(wordsOf(home).branchDeleted, branchForText(oldBranch))
 }
 
 // startFreshBranchesInJobFolder is startFreshBranchIfPRIsDone for each repo of a job laid out in a job folder,
@@ -71,9 +74,11 @@ func (mh *MessageHandler) startFreshBranchesInJobFolder(job *models.JobData) str
 			log.Warn("⚠️ Not looking up the PRs of %s of job %s: the lookups before its turn took %s", repo.Repo, job.JobID, clients.PullRequestLookupTimeout)
 			continue
 		}
-		pullRequests, err := mh.gitUseCase.PullRequestsOfBranchWithin(ctx, repo.WorktreePath, repo.BranchName)
-		if err != nil {
+		pullRequests, err := mh.gitUseCase.PullRequestsOfBranchOn(ctx, repo.WorktreePath, usecases.JobRepoAddress(repo), repo.BranchName)
+		if lookupFailed(err) {
 			log.Warn("⚠️ Failed to look up the PRs of job %s in %s: %v", job.JobID, repo.Repo, err)
+		}
+		if err != nil {
 			continue
 		}
 		ended := endedPullRequestOf(models.JobData{StartedAt: job.StartedAt, PullRequests: repo.PullRequests}, pullRequests)
@@ -133,4 +138,10 @@ func branchForText(branch string) string {
 
 func remoteBranchDeleted(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "remote branch deleted")
+}
+
+// lookupFailed says whether a lookup of PRs or merge requests failed in a way worth a warning. GitLab not asked
+// for want of glab is not: the start warned once.
+func lookupFailed(err error) bool {
+	return err != nil && !errors.Is(err, usecases.ErrGitLabNotAsked)
 }

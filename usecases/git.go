@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/lucasepe/codename"
@@ -25,6 +26,10 @@ type GitUseCase struct {
 	lastGHToken  string
 	worktreePool *WorktreePool
 	namespace    string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
+	homeRepo     clients.RepoAddress
+	hosted       bool
+	hasGlab      atomic.Bool
+	glabLoggedIn atomic.Bool
 }
 
 type AutoCommitResult struct {
@@ -49,6 +54,10 @@ func (g *GitUseCase) GithubTokenUpdateHook() {
 	repoContext := g.appState.GetRepositoryContext()
 	if !repoContext.IsRepoMode {
 		log.Debug("No-repo mode: Skipping GitHub token update hook")
+		return
+	}
+	if g.homeRepo.Kind == clients.RepoKindGitLab {
+		log.Debug("The home repo is on GitLab: Skipping GitHub token update hook")
 		return
 	}
 
@@ -99,7 +108,9 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	}
 
 	// Check if GitHub CLI is available (for PR creation)
-	if err := g.gitClient.IsGitHubCLIAvailable(); err != nil {
+	if g.homeRepo.Kind == clients.RepoKindGitLab {
+		g.CheckGitLabCLI()
+	} else if err := g.gitClient.IsGitHubCLIAvailable(); err != nil {
 		log.Error("❌ GitHub CLI not available: %v", err)
 		return fmt.Errorf("GitHub CLI (gh) must be installed and configured: %w", err)
 	}
@@ -126,6 +137,49 @@ func (g *GitUseCase) ValidateGitEnvironment() error {
 	log.Info("✅ Git environment validation passed")
 	log.Info("📋 Completed successfully - validated Git environment")
 	return nil
+}
+
+// CheckGitLabCLI notes whether glab is installed and, on a self-hosted agent, logged in to the home repo's host.
+// Without it the agent opens its merge request with git push options, so a missing or logged-out glab never
+// stops the start. A hosted agent's login is a stand-in that only the secret proxy fills, and only on merge
+// request paths, so its login is never checked. ValidateGitEnvironment runs it for a home repo on GitLab.
+func (g *GitUseCase) CheckGitLabCLI() {
+	if err := g.gitClient.CheckGitLabCLIInstalled(); err != nil {
+		warnWithoutGlab(err)
+		return
+	}
+	g.hasGlab.Store(true)
+	if g.hosted {
+		log.Info("📦 glab is installed. On a hosted agent the secret proxy fills its login, so the start does not check it")
+		return
+	}
+	if err := g.gitClient.CheckGitLabCLILogin(g.homeRepo.Host); err != nil {
+		warnWithoutGlab(err)
+		return
+	}
+	g.glabLoggedIn.Store(true)
+}
+
+func warnWithoutGlab(err error) {
+	log.Warn("⚠️ The repo is on GitLab and nairid goes on without glab: %v. "+
+		"The agent opens its merge request with git push options, and the thread shows no link to it", err)
+}
+
+// GlabUsable says whether the start check found glab installed and logged in to the home repo's GitLab host.
+// It is never true on a hosted agent, whose login the start does not check.
+func (g *GitUseCase) GlabUsable() bool {
+	return g.hasGlab.Load() && g.glabLoggedIn.Load()
+}
+
+// GlabCanLookUp says whether nairid may ask GitLab with glab for the merge requests of a branch: the start check
+// found glab installed, and on a self-hosted agent logged in.
+func (g *GitUseCase) GlabCanLookUp() bool {
+	return g.hasGlab.Load() && (g.hosted || g.glabLoggedIn.Load())
+}
+
+// SetHosted says the agent is hosted, not self-hosted. Call it before ValidateGitEnvironment.
+func (g *GitUseCase) SetHosted(hosted bool) {
+	g.hosted = hosted
 }
 
 // PullLatestChanges pulls latest changes on the current branch
@@ -709,6 +763,17 @@ func (g *GitUseCase) PrepareForNewConversationWithWorktree(jobID, conversationHi
 // Must be called before any worktree operations.
 func (g *GitUseCase) SetNamespace(namespace string) {
 	g.namespace = namespace
+}
+
+// SetHomeRepo keeps where the home repo's origin is, as read once at start.
+func (g *GitUseCase) SetHomeRepo(address clients.RepoAddress) {
+	g.homeRepo = address
+}
+
+// HomeRepo is where the home repo's origin is, as read at start: the zero RepoAddress, of RepoKindOther, when
+// it could not be read.
+func (g *GitUseCase) HomeRepo() clients.RepoAddress {
+	return g.homeRepo
 }
 
 // SetWorktreePool sets the worktree pool for fast worktree acquisition
