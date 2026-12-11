@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"nairid/core/env"
@@ -34,6 +36,15 @@ func LatestChange(path string) (time.Time, error) {
 	return latest, err
 }
 
+// The agent user owns what LatestChangeAsAgentUser reads and can stop or flood the command that reads it,
+// so nairid waits and keeps only this much. agentUserReadTimeout is a variable so tests can shorten it.
+var agentUserReadTimeout = time.Minute
+
+const (
+	keptChangeTimesBytes = 1 << 20
+	keptStderrBytes      = 4 << 10
+)
+
 // LatestChangeAsAgentUser is LatestChange read as the agent user for a path in its home, which nairid's
 // own user may not be able to read in managed mode.
 func LatestChangeAsAgentUser(path string) (time.Time, error) {
@@ -41,16 +52,56 @@ func LatestChangeAsAgentUser(path string) (time.Time, error) {
 	if execUser == "" || !strings.HasPrefix(filepath.Clean(path), filepath.Join(agentHomesDir, execUser)+"/") {
 		return LatestChange(path)
 	}
-	var stdout, stderr bytes.Buffer
+	changeTimes := &firstBytes{limit: keptChangeTimesBytes}
+	stderr := &firstBytes{limit: keptStderrBytes}
 	cmd := runAsUser(execUser, "find", path, "-exec", "stat", "-c", "%Y", "{}", "+")
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
+	cmd.Stdout = changeTimes
+	cmd.Stderr = stderr
+	if err := runWithTimeout(cmd, agentUserReadTimeout); err != nil {
 		return time.Time{}, fmt.Errorf(
-			"failed to read change times as user %s: %w (stderr: %s)", execUser, err, stderr.String(),
+			"failed to read change times as user %s: %w (stderr: %s)", execUser, err, stderr.kept.String(),
 		)
 	}
-	return latestOf(stdout.String())
+	if changeTimes.dropped {
+		return time.Time{}, fmt.Errorf("%s holds more files than nairid checks", path)
+	}
+	return latestOf(changeTimes.kept.String())
+}
+
+// firstBytes keeps the first limit bytes written to it and drops the rest.
+type firstBytes struct {
+	kept    bytes.Buffer
+	limit   int
+	dropped bool
+}
+
+func (f *firstBytes) Write(p []byte) (int, error) {
+	room := f.limit - f.kept.Len()
+	if len(p) > room {
+		f.dropped = true
+	}
+	f.kept.Write(p[:min(room, len(p))])
+	return len(p), nil
+}
+
+// runWithTimeout runs cmd and kills it after timeout. A child the kill leaves behind keeps the output
+// pipes open, so WaitDelay closes them.
+func runWithTimeout(cmd *exec.Cmd, timeout time.Duration) error {
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	var timedOut atomic.Bool
+	timer := time.AfterFunc(timeout, func() {
+		timedOut.Store(true)
+		_ = cmd.Process.Kill()
+	})
+	defer timer.Stop()
+	err := cmd.Wait()
+	if timedOut.Load() {
+		return fmt.Errorf("stopped after %s", timeout)
+	}
+	return err
 }
 
 // latestOf is the newest of the stat %Y times, one per line in seconds since the epoch.

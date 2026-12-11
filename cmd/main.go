@@ -1906,6 +1906,18 @@ func (cr *CmdRunner) startEndedJobCleanupRoutine(ctx context.Context) {
 }
 
 func (cr *CmdRunner) cleanupEndedJobs(reportUnsupported *bool) {
+	if hold := cr.appState.CleanupHold(); hold != "" {
+		log.Error("🛑 Skipping the clean-up of ended jobs: %s", hold)
+	} else {
+		cr.removeWhatEndedJobsLeft(reportUnsupported)
+	}
+
+	if err := cr.cliAgent.CleanupOldLogs(log.FileRetentionDays); err != nil {
+		log.Warn("⚠️ Periodic session log cleanup failed: %v", err)
+	}
+}
+
+func (cr *CmdRunner) removeWhatEndedJobsLeft(reportUnsupported *bool) {
 	activeJobIDs := make(map[string]bool)
 	for jobID := range cr.appState.GetAllJobs() {
 		activeJobIDs[jobID] = true
@@ -1922,10 +1934,6 @@ func (cr *CmdRunner) cleanupEndedJobs(reportUnsupported *bool) {
 
 	if cr.appState.GetRepositoryContext().IsRepoMode {
 		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
-	}
-
-	if err := cr.cliAgent.CleanupOldLogs(log.FileRetentionDays); err != nil {
-		log.Warn("⚠️ Periodic session log cleanup failed: %v", err)
 	}
 }
 
