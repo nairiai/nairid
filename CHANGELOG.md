@@ -1,3 +1,24 @@
+## [v0.0.146] - 2026-12-11
+
+### Features
+
+- `NAIRI_LOG_FILES=false` turns nairid's log files off where stdout is already collected, such as a Kubernetes pod: no daemon log (`eksecd-*.log`), no CLI session logs, and the ones left from before are removed at start ([#304](https://github.com/nairiai/nairid/pull/304)). The default keeps the files
+- Every hour nairid removes what ended jobs left on the disk ([#304](https://github.com/nairiai/nairid/pull/304))
+  - The outbound attachment folders of ended jobs, and the files of a turn whose upload failed
+  - For Claude, the saved sessions of ended jobs, from worktrees and job folders. The agent's memory and the repository's own projects stay
+  - A folder that changed in the last 2 hours stays, and so does the attachment folder of a job another nairid instance of the same config folder holds
+  - The clean-up waits while a set-aside state file holds clean-ups back
+  - Codex, Cursor and OpenCode keep their sessions for now
+
+### Bugfixes
+
+- Daemon logs now expire after 7 days, like session logs. Before, nairid never removed them ([#304](https://github.com/nairiai/nairid/pull/304))
+
+### Compatibility
+
+- The state file is unchanged: 0.0.145 and this version load each other's state files
+- On the first start, daemon and session logs older than 7 days are removed, and the attachment folders and Claude sessions of jobs that ended and were idle for more than 2 hours
+
 ## [v0.0.145] - 2026-12-09
 
 ### Bugfixes
