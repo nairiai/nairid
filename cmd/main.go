@@ -848,12 +848,10 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, err
 	}
 
-	// Create log directory for agent service
 	configDir, err := env.GetConfigDir()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config directory: %w", err)
 	}
-	logDir := sessionLogDir(configDir)
 
 	// Initialize environment manager first
 	envManager, err := env.NewEnvManager()
@@ -906,6 +904,9 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	if err := fetchAndApplyEnvVars(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and apply env vars: %w", err)
 	}
+
+	// After the .env file and the backend's variables are in, so NAIRI_LOG_FILES set in either counts.
+	logDir := sessionLogDir(configDir)
 
 	// Get current working directory for Codex client
 	workDir, err := os.Getwd()

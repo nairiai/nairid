@@ -36,9 +36,10 @@ func LatestChange(path string) (time.Time, error) {
 	return latest, err
 }
 
-// The agent user owns what LatestChangeAsAgentUser reads and can stop or flood the command that reads it,
-// so nairid waits and keeps only this much. agentUserReadTimeout is a variable so tests can shorten it.
-var agentUserReadTimeout = time.Minute
+// The agent user owns the folders nairid checks and removes as that user, and can stop or flood those
+// commands, so nairid waits and keeps only this much. agentUserCommandTimeout is a variable so tests can
+// shorten it.
+var agentUserCommandTimeout = time.Minute
 
 const (
 	keptChangeTimesBytes = 1 << 20
@@ -48,8 +49,8 @@ const (
 // LatestChangeAsAgentUser is LatestChange read as the agent user for a path in its home, which nairid's
 // own user may not be able to read in managed mode.
 func LatestChangeAsAgentUser(path string) (time.Time, error) {
-	execUser := os.Getenv("AGENT_EXEC_USER")
-	if execUser == "" || !strings.HasPrefix(filepath.Clean(path), filepath.Join(agentHomesDir, execUser)+"/") {
+	execUser, inAgentHome := agentUserOwning(path)
+	if !inAgentHome {
 		return LatestChange(path)
 	}
 	changeTimes := &firstBytes{limit: keptChangeTimesBytes}
@@ -57,7 +58,7 @@ func LatestChangeAsAgentUser(path string) (time.Time, error) {
 	cmd := runAsUser(execUser, "find", path, "-exec", "stat", "-c", "%Y", "{}", "+")
 	cmd.Stdout = changeTimes
 	cmd.Stderr = stderr
-	if err := runWithTimeout(cmd, agentUserReadTimeout); err != nil {
+	if err := runWithTimeout(cmd, agentUserCommandTimeout); err != nil {
 		return time.Time{}, fmt.Errorf(
 			"failed to read change times as user %s: %w (stderr: %s)", execUser, err, stderr.kept.String(),
 		)
@@ -171,5 +172,24 @@ func RemoveEndedJobAttachments(activeJobIDs map[string]bool, modifiedBefore time
 
 // RemoveAllAsAgentUser removes path and everything below it, as the agent user when AGENT_EXEC_USER owns it.
 func RemoveAllAsAgentUser(path string) error {
-	return removeAllAsTargetUser(path)
+	execUser, inAgentHome := agentUserOwning(path)
+	if !inAgentHome {
+		return os.RemoveAll(path)
+	}
+	stderr := &firstBytes{limit: keptStderrBytes}
+	cmd := runAsUser(execUser, "rm", "-rf", path)
+	cmd.Stderr = stderr
+	if err := runWithTimeout(cmd, agentUserCommandTimeout); err != nil {
+		return fmt.Errorf("failed to remove %s as user %s: %w (stderr: %s)", path, execUser, err, stderr.kept.String())
+	}
+	return nil
+}
+
+// agentUserOwning reports the managed-mode agent user when path is inside its home.
+func agentUserOwning(path string) (execUser string, inAgentHome bool) {
+	execUser = os.Getenv("AGENT_EXEC_USER")
+	if execUser == "" {
+		return "", false
+	}
+	return execUser, strings.HasPrefix(filepath.Clean(path), filepath.Join(agentHomesDir, execUser)+"/")
 }
