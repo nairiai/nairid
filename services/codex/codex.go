@@ -167,7 +167,7 @@ func (c *CodexService) StartNewConversationWithOptions(
 		log.Error("Failed to parse Codex output: %v", err)
 
 		return nil, &core.ClaudeParseError{ // Reusing Claude parse error for consistency
-			Message:     fmt.Sprintf("couldn't parse codex response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("codex", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}
@@ -298,7 +298,7 @@ func (c *CodexService) ContinueConversationWithOptions(
 		log.Error("Failed to parse Codex output: %v", err)
 
 		return nil, &core.ClaudeParseError{
-			Message:     fmt.Sprintf("couldn't parse codex response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("codex", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}

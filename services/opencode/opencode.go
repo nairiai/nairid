@@ -178,7 +178,7 @@ func (o *OpenCodeService) StartNewConversationWithOptions(
 		log.Error("Failed to parse OpenCode output: %v", err)
 
 		return nil, &core.ClaudeParseError{ // Reusing Claude parse error for consistency
-			Message:     fmt.Sprintf("couldn't parse opencode response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("opencode", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}
@@ -309,7 +309,7 @@ func (o *OpenCodeService) ContinueConversationWithOptions(
 		log.Error("Failed to parse OpenCode output: %v", err)
 
 		return nil, &core.ClaudeParseError{
-			Message:     fmt.Sprintf("couldn't parse opencode response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("opencode", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}

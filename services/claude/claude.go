@@ -192,7 +192,7 @@ func (c *ClaudeService) StartNewConversationWithOptions(
 		log.Error("Failed to parse Claude output: %v", err)
 
 		return nil, &core.ClaudeParseError{
-			Message:     fmt.Sprintf("couldn't parse claude response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("claude", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}
@@ -330,7 +330,7 @@ func (c *ClaudeService) ContinueConversationWithOptions(
 		log.Error("Failed to parse Claude output: %v", err)
 
 		return nil, &core.ClaudeParseError{
-			Message:     fmt.Sprintf("couldn't parse claude response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("claude", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}

@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"nairid/core"
@@ -120,4 +121,13 @@ func SessionIDIfKnown(sessionID string) string {
 		return ""
 	}
 	return sessionID
+}
+
+// UnparsedResponseMessage says what happened to a CLI response nairid could not parse. With log files off
+// there is no session log to point to.
+func UnparsedResponseMessage(cli, sessionLogPath string) string {
+	if sessionLogPath == "" {
+		return fmt.Sprintf("couldn't parse %s response, and it was not stored because log files are off (NAIRI_LOG_FILES)", cli)
+	}
+	return fmt.Sprintf("couldn't parse %s response and instead stored the response in %s", cli, sessionLogPath)
 }
