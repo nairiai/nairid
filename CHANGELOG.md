@@ -1,3 +1,13 @@
+## [v0.0.147] - 2026-12-11
+
+### Bugfixes
+
+- The hourly clean-up of ended jobs now also removes the Claude sessions of an agent whose `~/.claude/projects` folder is open to the agent user only (mode 700). nairid lists that folder as the agent user when it may not open it itself, and logs no more "failed to list" warning ([#314](https://github.com/nairiai/nairid/pull/314)). A folder nairid can open is listed as before
+
+### Compatibility
+
+- The state file is unchanged: 0.0.146 and this version load each other's state files
+
 ## [v0.0.146] - 2026-12-11
 
 ### Features
