@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"nairid/models"
@@ -23,10 +24,12 @@ const (
 	agreedOneMergeRequestPerRepo = "Work on the branch you are on in each repository and keep one open MR per repository you change, unless the person or your own rules ask for an existing MR or another branch.\n"
 )
 
-// The rule for a job that may change code on GitLab, opening its merge request with git push options.
+// The rule for a job that may change code on GitLab, opening its merge request with git push options. The home
+// repo is gitlab.com/group/sub/project.
 func agreedPushOptionRule(oneMergeRequest, footerLine, after string) string {
 	return agreedGitLabFirstLine +
 		"When you changed files: commit, and open a merge request with the push itself: `git push -u origin HEAD -o merge_request.create -o merge_request.target=<default branch> -o merge_request.title=\"<title>\" -o merge_request.description=\"<text>\"`. Once the merge request is open, a later push on the same branch needs no options: `git push`. If your own rules or the person say something else about commits or merge requests, follow them.\n" +
+		"If the push says \"Everything up-to-date\" and no merge request is open for the branch, GitLab opened none, because the push options only work on a push that sends commits. Do not make an empty commit for it. Tell the person that the work is on the branch and that no merge request is open, and give them the link to open one: `https://gitlab.com/group/sub/project/-/merge_requests/new?merge_request%5Bsource_branch%5D=<branch>`.\n" +
 		oneMergeRequest +
 		"The MR: ready, not a draft. Target branch: the repo's default branch. Title: `type: short description`, at most 72 characters. The description is one line, because a push option cannot hold a line break. End it with \"" + footerLine + "\".\n" +
 		agreedGitLabNeverLine +
@@ -84,6 +87,7 @@ func TestTheGitLabRulesAreTheAgreedText(t *testing.T) {
 				agreedGlabRule(agreedOneMergeRequestPerRepo, plainFooterLine, agreedTwoReposLine)},
 		} {
 			c.in.Mode, c.in.HasRepository = mode, true
+			c.in.HomeRepo = homeRepoAt(t, "git@gitlab.com:group/sub/project.git")
 			if got := TurnRules(c.in); got != c.want {
 				t.Errorf("mode %q, %s: the rules are\n%s\nwant\n%s", mode, c.name, got, c.want)
 			}
@@ -96,6 +100,19 @@ func TestTheGitLabRulesAreTheAgreedText(t *testing.T) {
 		if got := TurnRules(TurnRulesInput{RepoRules: repoRules, Mode: models.AgentModeExecute, MessageLink: slackThread}); got != agreedNoRepoRule {
 			t.Errorf("a job with no repository got\n%s\nwant\n%s", got, agreedNoRepoRule)
 		}
+	}
+}
+
+func TestThePushOptionRulesLinkToANewMergeRequestOnTheHomeRepo(t *testing.T) {
+	got := TurnRules(TurnRulesInput{
+		RepoRules:     GitLabPushOptionRules,
+		Mode:          models.AgentModeExecute,
+		HasRepository: true,
+		HomeRepo:      homeRepoAt(t, "https://gitlab.example.com:8443/team/app.git"),
+	})
+	want := "give them the link to open one: `https://gitlab.example.com:8443/team/app/-/merge_requests/new?merge_request%5Bsource_branch%5D=<branch>`.\n"
+	if !strings.Contains(got, want) {
+		t.Errorf("the rules are\n%s\nwant them to hold\n%s", got, want)
 	}
 }
 
