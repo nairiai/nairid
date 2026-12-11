@@ -104,3 +104,44 @@ func TestRemoveEndedProjectFoldersReportsAFolderItCannotRead(t *testing.T) {
 		t.Error("the readable ended job's sessions were kept")
 	}
 }
+
+// The backend gives dashboard chats, scheduled jobs and API jobs IDs that start with job_, and Slack jobs IDs
+// that start with j_. Ended jobs of both kinds are cleaned, and a held job of either kind stays. The folder
+// names are the ones Claude made on a running agent.
+func TestRemoveEndedProjectFoldersKnowsBothKindsOfJobID(t *testing.T) {
+	projectsDir := t.TempDir()
+	jobBases := []string{"/home/agentrunner/.eksec_worktrees/hosted-claude", "/home/agentrunner/.eksec_jobs/hosted-claude"}
+	day := 24 * time.Hour
+	ended := []string{
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-job-01M8V8TG4VBT8G10NET68G2ANJ", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-jobs-hosted-claude-job-01M8W2CVEGYDWK5MN81V1WXVJ5", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-j-01M8V8CJ2SATW1CHJRGQGFMXJH", 3*day),
+	}
+	kept := []string{
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-job-01M9J7A842JJ4N0AQ6D6DRRPMF", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-j-01M9J7AGC77J30QD2VH2YS4SSE", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-job-01M9J7HBA3S3DZNFYGSYC1VKV4", time.Minute),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-jobs-01M8V8TG4VBT8G10NET68G2ANJ", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-job-01M8V8TG4VBT8G10NET68G2ANJ-notes", 3*day),
+		makeAgedProject(t, projectsDir, "-home-agentrunner--eksec-worktrees-hosted-claude-job-j-01M8V8TG4VBT8G10NET68G2ANJ", 3*day),
+	}
+	held := map[string]bool{"job_01M9J7A842JJ4N0AQ6D6DRRPMF": true, "j_01M9J7AGC77J30QD2VH2YS4SSE": true}
+
+	removed, err := localFiles.removeEnded(projectsDir, jobBases, held, time.Now().Add(-2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != len(ended) {
+		t.Errorf("removed %d folders, want %d", removed, len(ended))
+	}
+	for _, dir := range ended {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("the ended job's sessions in %s were kept", filepath.Base(dir))
+		}
+	}
+	for _, dir := range kept {
+		if _, err := os.Stat(dir); err != nil {
+			t.Errorf("%s was removed", filepath.Base(dir))
+		}
+	}
+}

@@ -14,8 +14,9 @@ import (
 )
 
 // jobFolderName matches the end of a Claude project folder made for a job's worktree: Claude names the folder
-// after the working directory with every character but a letter or digit made "-", so j_<ULID> ends as j-<ULID>.
-var jobFolderName = regexp.MustCompile(`^j-[0-9A-Z]{26}$`)
+// after the working directory with every character but a letter or digit made "-", so j_<ULID> ends as j-<ULID>
+// and job_<ULID> as job-<ULID>. The backend gives job IDs of both kinds.
+var jobFolderName = regexp.MustCompile(`^(j|job)-([0-9A-Z]{26})$`)
 
 // RemoveEndedSessions removes the Claude project folders (transcripts and subagent files) of ended jobs.
 // Only folders named for a job folder directly under one of jobBases are touched, so the agent's memory
@@ -97,8 +98,11 @@ func endedJobOf(entry os.DirEntry, jobBases []string) (string, bool) {
 	}
 	for _, base := range jobBases {
 		folderJob, underBase := strings.CutPrefix(entry.Name(), claudeProjectName(base)+"-")
-		if underBase && jobFolderName.MatchString(folderJob) {
-			return "j_" + strings.TrimPrefix(folderJob, "j-"), true
+		if !underBase {
+			continue
+		}
+		if idParts := jobFolderName.FindStringSubmatch(folderJob); idParts != nil {
+			return idParts[1] + "_" + idParts[2], true
 		}
 	}
 	return "", false
