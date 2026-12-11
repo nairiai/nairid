@@ -43,6 +43,7 @@ var agentUserCommandTimeout = time.Minute
 
 const (
 	keptChangeTimesBytes = 1 << 20
+	keptFolderNamesBytes = 1 << 20
 	keptStderrBytes      = 4 << 10
 )
 
@@ -172,6 +173,41 @@ func RemoveEndedJobAttachments(holdsJob func(jobID string) bool, modifiedBefore 
 		removed++
 	}
 	return removed, errors.Join(failures...)
+}
+
+// FolderNamesAsAgentUser is the names of the folders directly in dir. The agent user can close a folder in
+// its home to nairid's own user, so a dir nairid may not open there is listed as the agent user.
+func FolderNamesAsAgentUser(dir string) ([]string, error) {
+	entries, err := os.ReadDir(dir)
+	execUser, inAgentHome := agentUserOwning(dir)
+	closedToNairid := inAgentHome && errors.Is(err, fs.ErrPermission)
+	if !closedToNairid {
+		var names []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+		return names, err
+	}
+	folders := &firstBytes{limit: keptFolderNamesBytes}
+	stderr := &firstBytes{limit: keptStderrBytes}
+	cmd := runAsUser(execUser, "find", dir, "-mindepth", "1", "-maxdepth", "1", "-type", "d", "-print0")
+	cmd.Stdout = folders
+	cmd.Stderr = stderr
+	if err := runWithTimeout(cmd, agentUserCommandTimeout); err != nil {
+		return nil, fmt.Errorf("failed to list %s as user %s: %w (stderr: %s)", dir, execUser, err, stderr.kept.String())
+	}
+	if folders.dropped {
+		return nil, fmt.Errorf("%s holds more folders than nairid lists", dir)
+	}
+	var names []string
+	for _, folder := range strings.Split(folders.kept.String(), "\x00") {
+		if folder != "" {
+			names = append(names, filepath.Base(folder))
+		}
+	}
+	return names, nil
 }
 
 // RemoveAllAsAgentUser removes path and everything below it, as the agent user when AGENT_EXEC_USER owns it.

@@ -3,6 +3,7 @@ package claude
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +29,11 @@ func (c *ClaudeService) RemoveEndedSessions(
 	if err != nil {
 		return 0, err
 	}
-	agentFiles := projectFolders{latestChange: utils.LatestChangeAsAgentUser, removeAll: utils.RemoveAllAsAgentUser}
+	agentFiles := projectFolders{
+		folderNames:  utils.FolderNamesAsAgentUser,
+		latestChange: utils.LatestChangeAsAgentUser,
+		removeAll:    utils.RemoveAllAsAgentUser,
+	}
 	return agentFiles.removeEnded(projectsDir, jobBases, activeJobIDs, modifiedBefore)
 }
 
@@ -46,9 +51,11 @@ func claudeProjectsDir() (string, error) {
 	return filepath.Join(home, ".claude", "projects"), nil
 }
 
-// projectFolders reads and removes Claude project folders. In managed mode the agent user owns them and
-// nairid's own user can't read inside, so both are done as the agent user.
+// projectFolders lists, reads and removes Claude project folders. In managed mode the agent user owns them
+// and nairid's own user can't read inside, so they are read and removed as the agent user, and listed as
+// the agent user when nairid's own user may not open the folder that holds them.
 type projectFolders struct {
+	folderNames  func(dir string) ([]string, error)
 	latestChange func(path string) (time.Time, error)
 	removeAll    func(path string) error
 }
@@ -58,8 +65,8 @@ type projectFolders struct {
 func (p projectFolders) removeEnded(
 	projectsDir string, jobBases []string, activeJobIDs map[string]bool, modifiedBefore time.Time,
 ) (int, error) {
-	entries, err := os.ReadDir(projectsDir)
-	if os.IsNotExist(err) {
+	folders, err := p.folderNames(projectsDir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return 0, nil
 	}
 	if err != nil {
@@ -68,22 +75,22 @@ func (p projectFolders) removeEnded(
 
 	removed := 0
 	var failures []error
-	for _, entry := range entries {
-		jobID, isJobFolder := endedJobOf(entry, jobBases)
+	for _, folder := range folders {
+		jobID, isJobFolder := endedJobOf(folder, jobBases)
 		if !isJobFolder || activeJobIDs[jobID] {
 			continue
 		}
-		path := filepath.Join(projectsDir, entry.Name())
+		path := filepath.Join(projectsDir, folder)
 		changed, err := p.latestChange(path)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("failed to check Claude sessions of %s: %w", entry.Name(), err))
+			failures = append(failures, fmt.Errorf("failed to check Claude sessions of %s: %w", folder, err))
 			continue
 		}
 		if !changed.Before(modifiedBefore) {
 			continue
 		}
 		if err := p.removeAll(path); err != nil {
-			failures = append(failures, fmt.Errorf("failed to remove Claude sessions of %s: %w", entry.Name(), err))
+			failures = append(failures, fmt.Errorf("failed to remove Claude sessions of %s: %w", folder, err))
 			continue
 		}
 		removed++
@@ -92,12 +99,9 @@ func (p projectFolders) removeEnded(
 }
 
 // endedJobOf is the job ID of a project folder Claude made for a job folder directly under one of jobBases.
-func endedJobOf(entry os.DirEntry, jobBases []string) (string, bool) {
-	if !entry.IsDir() {
-		return "", false
-	}
+func endedJobOf(folder string, jobBases []string) (string, bool) {
 	for _, base := range jobBases {
-		folderJob, underBase := strings.CutPrefix(entry.Name(), claudeProjectName(base)+"-")
+		folderJob, underBase := strings.CutPrefix(folder, claudeProjectName(base)+"-")
 		if !underBase {
 			continue
 		}
