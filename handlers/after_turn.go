@@ -195,10 +195,17 @@ func (mh *MessageHandler) agentPushedTheJobBranchWithoutAnyPR(ctx context.Contex
 	ctx, cancel := context.WithTimeout(ctx, clients.PullRequestLookupTimeout)
 	defer cancel()
 	pushed, err := mh.gitUseCase.JobBranchPushedWithoutAnyPR(ctx, job.WorktreePath, address, job.BranchName, job.StartedAt)
-	if err != nil {
-		log.Warn("⚠️ Failed to check branch %s of job %s on GitHub, so its thread is not told the work is there: %v", job.BranchName, job.JobID, err)
+	if lookupFailed(err) {
+		log.Warn("⚠️ Failed to check branch %s of job %s on %s, so its thread is not told the work is there: %v", job.BranchName, job.JobID, hostNameOf(address), err)
 	}
 	return pushed
+}
+
+func hostNameOf(address clients.RepoAddress) string {
+	if address.Kind == clients.RepoKindGitLab {
+		return "GitLab"
+	}
+	return "GitHub"
 }
 
 func (mh *MessageHandler) sendGitActivity(result *usecases.AutoCommitResult, processedMessageID, jobID string) {

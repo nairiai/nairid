@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -349,5 +351,39 @@ func TestALookOnlyTurnOnGitLabAsksGlabForTheMergeRequest(t *testing.T) {
 	}
 	if calls := g.ghCalls(); calls != "" {
 		t.Errorf("gh was asked: %q", calls)
+	}
+}
+
+// A failed check of a branch the agent pushed warns with the name of the host that was asked. Without glab GitLab
+// is not asked, and the start already warned, so the check does not warn.
+func TestAFailedCheckOfAPushedBranchWarnsOnTheHostItAsked(t *testing.T) {
+	const warning = "Failed to check branch nairid/pushed of job j1 on %s, so its thread is not told the work is there: git ls-remote failed"
+	for _, c := range []struct {
+		name, glab string // glab "" is a home repo not on GitLab
+		want       string // "" is no warning
+	}{
+		{"not on GitLab", "", fmt.Sprintf(warning, "GitHub")},
+		{"on GitLab, glab logged in", glabLoggedIn, fmt.Sprintf(warning, "GitLab")},
+		{"on GitLab, glab missing", glabMissing, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRepoThatKnowsItsDefault(t, "1", &turnScriptAgent{})
+			if c.glab != "" {
+				onGitLab(t, r, c.glab, "nairid_test")
+			}
+			job := models.JobData{JobID: "j1", BranchName: "nairid/pushed", StartedAt: time.Now()}
+			r.git(r.repo, "checkout", "-q", "-b", job.BranchName)
+			commitAndPush(t, r, "fix.txt")(r.repo)
+			r.git(r.repo, "remote", "set-url", "origin", filepath.Join(r.ghDir, "gone"))
+			logs := testsupport.CaptureLog(t)
+
+			r.handler.agentPushedTheJobBranchWithoutAnyPR(context.Background(), job, r.handler.gitUseCase.HomeRepo())
+
+			text := logs.String()
+			warned := strings.Count(text, "Failed to check branch")
+			if c.want == "" && warned != 0 || c.want != "" && (warned != 1 || !strings.Contains(text, c.want)) {
+				t.Errorf("the log is\n%s\nwant %q", text, c.want)
+			}
+		})
 	}
 }
