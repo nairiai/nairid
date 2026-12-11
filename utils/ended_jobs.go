@@ -124,10 +124,10 @@ func latestOf(findTimes string) (time.Time, error) {
 	return latest, nil
 }
 
-// RemoveEndedJobAttachments removes the outbound attachment folder of each job that is not in activeJobIDs
-// and has not changed since modifiedBefore. A turn clears its own files after the upload, so this removes
+// RemoveEndedJobAttachments removes the outbound attachment folder of each job that holdsJob does not know
+// and that has not changed since modifiedBefore. A turn clears its own files after the upload, so this removes
 // the empty folders of ended jobs and the files of a turn whose upload failed.
-func RemoveEndedJobAttachments(activeJobIDs map[string]bool, modifiedBefore time.Time) (int, error) {
+func RemoveEndedJobAttachments(holdsJob func(jobID string) bool, modifiedBefore time.Time) (int, error) {
 	configDir, err := env.GetConfigDir()
 	if err != nil {
 		return 0, fmt.Errorf("failed to get config directory: %w", err)
@@ -150,7 +150,7 @@ func RemoveEndedJobAttachments(activeJobIDs map[string]bool, modifiedBefore time
 	var failures []error
 	for _, entry := range entries {
 		jobID := entry.Name()
-		if !entry.IsDir() || activeJobIDs[jobID] {
+		if !entry.IsDir() || holdsJob(jobID) {
 			continue
 		}
 		changed, err := LatestChange(filepath.Join(attachmentsDir, jobID))
@@ -159,6 +159,10 @@ func RemoveEndedJobAttachments(activeJobIDs map[string]bool, modifiedBefore time
 			continue
 		}
 		if !changed.Before(modifiedBefore) {
+			continue
+		}
+		jobCameBackDuringThePass := holdsJob(jobID)
+		if jobCameBackDuringThePass {
 			continue
 		}
 		if err := root.RemoveAll(jobID); err != nil {

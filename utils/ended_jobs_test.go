@@ -39,7 +39,8 @@ func TestRemoveEndedJobAttachmentsKeepsActiveAndRecentJobs(t *testing.T) {
 	makeAgedFolder(t, filepath.Join(attachments, "j_active"), 3*day, "chart.png")
 	makeAgedFolder(t, filepath.Join(attachments, "j_starting"), time.Minute)
 
-	removed, err := RemoveEndedJobAttachments(map[string]bool{"j_active": true}, time.Now().Add(-2*time.Hour))
+	held := func(jobID string) bool { return jobID == "j_active" }
+	removed, err := RemoveEndedJobAttachments(held, time.Now().Add(-2*time.Hour))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,5 +54,29 @@ func TestRemoveEndedJobAttachmentsKeepsActiveAndRecentJobs(t *testing.T) {
 		if got := err == nil; got != want {
 			t.Errorf("%s exists = %v, want %v", name, got, want)
 		}
+	}
+}
+
+// A pass over many folders takes time. A job that comes back in that time keeps its folder.
+func TestRemoveEndedJobAttachmentsKeepsAJobThatComesBackDuringThePass(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	cameBack := filepath.Join(configDir, "attachments", "j_came_back")
+	makeAgedFolder(t, cameBack, 3*24*time.Hour)
+	asked := 0
+	heldFromTheSecondLookOn := func(string) bool {
+		asked++
+		return asked > 1
+	}
+
+	removed, err := RemoveEndedJobAttachments(heldFromTheSecondLookOn, time.Now().Add(-2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 0 {
+		t.Errorf("removed %d folders, want 0", removed)
+	}
+	if _, err := os.Stat(cameBack); err != nil {
+		t.Errorf("the folder of a job that came back was removed: %v", err)
 	}
 }

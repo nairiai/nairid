@@ -34,7 +34,11 @@ func TestEndedJobCleanupWaitsWhileTheStateFileIsSetAside(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	statePath := filepath.Join(t.TempDir(), "state.json")
+	instanceDir := filepath.Join(configDir, "instances", "agent")
+	if err := os.MkdirAll(instanceDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(instanceDir, "state.json")
 	if err := os.WriteFile(statePath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

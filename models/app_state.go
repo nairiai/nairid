@@ -827,6 +827,63 @@ func (a *AppState) CleanupHold() string {
 	return ""
 }
 
+// JobsHeldByOtherInstances is the IDs of the jobs in the state files of the other nairid instances of this
+// config folder. An instance whose state can't be read or was set aside holds jobs nobody can name, so that
+// is an error.
+func (a *AppState) JobsHeldByOtherInstances() (map[string]bool, error) {
+	ownDir := filepath.Dir(a.statePath)
+	instancesDir := filepath.Dir(ownDir)
+	stateName := filepath.Base(a.statePath)
+	instances, err := os.ReadDir(instancesDir)
+	if err != nil {
+		return nil, fmt.Errorf("can't list the instances in %s: %w", instancesDir, err)
+	}
+	held := make(map[string]bool)
+	for _, instance := range instances {
+		if !instance.IsDir() || instance.Name() == filepath.Base(ownDir) {
+			continue
+		}
+		jobIDs, err := jobIDsInState(filepath.Join(instancesDir, instance.Name()), stateName)
+		if err != nil {
+			return nil, fmt.Errorf("can't read the jobs of instance %s: %w", instance.Name(), err)
+		}
+		for _, jobID := range jobIDs {
+			held[jobID] = true
+		}
+	}
+	return held, nil
+}
+
+func jobIDsInState(instanceDir, stateName string) ([]string, error) {
+	files, err := os.ReadDir(instanceDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, file := range files {
+		if strings.HasPrefix(file.Name(), stateName+unreadableStateMarker) {
+			return nil, fmt.Errorf("its state file was set aside as %s", file.Name())
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(instanceDir, stateName))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var state struct {
+		Jobs map[string]json.RawMessage `json:"jobs"`
+	}
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, err
+	}
+	jobIDs := make([]string, 0, len(state.Jobs))
+	for jobID := range state.Jobs {
+		jobIDs = append(jobIDs, jobID)
+	}
+	return jobIDs, nil
+}
+
 // LoadState loads persisted state from disk
 // Returns LoadedState containing the loaded data and a boolean indicating success, or an error
 func LoadState(statePath string) (*LoadedState, error) {

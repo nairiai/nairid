@@ -1925,16 +1925,32 @@ func (cr *CmdRunner) removeWhatEndedJobsLeft(reportUnsupported *bool) {
 	}
 	modifiedBefore := time.Now().Add(-endedJobGrace)
 
-	removed, err := utils.RemoveEndedJobAttachments(activeJobIDs, modifiedBefore)
+	cr.removeEndedAttachments(modifiedBefore)
+
+	if cr.appState.GetRepositoryContext().IsRepoMode {
+		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
+	}
+}
+
+// Every nairid instance of one config folder saves to the same attachments folder, so a job is ended only
+// when no instance holds it.
+func (cr *CmdRunner) removeEndedAttachments(modifiedBefore time.Time) {
+	heldByOtherInstances, err := cr.appState.JobsHeldByOtherInstances()
+	if err != nil {
+		log.Warn("⚠️ Keeping the attachment folders of ended jobs: %v", err)
+		return
+	}
+	heldByAnyInstance := func(jobID string) bool {
+		_, heldHere := cr.appState.GetJobData(jobID)
+		return heldHere || heldByOtherInstances[jobID]
+	}
+
+	removed, err := utils.RemoveEndedJobAttachments(heldByAnyInstance, modifiedBefore)
 	if removed > 0 {
 		log.Info("🧹 Removed the attachment folders of %d ended jobs", removed)
 	}
 	if err != nil {
 		log.Warn("⚠️ Failed to remove attachments of ended jobs: %v", err)
-	}
-
-	if cr.appState.GetRepositoryContext().IsRepoMode {
-		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
 	}
 }
 
