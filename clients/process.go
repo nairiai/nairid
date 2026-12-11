@@ -71,6 +71,7 @@ var BlockedEnvVars = map[string]bool{
 	"NAIRI_API_KEY":        true,
 	"NAIRI_WS_API_URL":     true,
 	"NAIRI_MAX_SESSION_MS": true, // nairid-only config (CLI session timeout)
+	"NAIRI_LOG_FILES":      true, // nairid-only config (log files on or off)
 	"EKSEC_API_KEY":        true, // Legacy env var
 	"EKSEC_WS_API_URL":     true, // Legacy env var
 	"EKSEC_MAX_SESSION_MS": true, // Legacy env var

@@ -91,5 +91,6 @@ The release process includes:
 ## Log Management
 
 - Logs stored in `~/.config/eksecd/logs/`
-- Automatic cleanup of logs older than 7 days
+- Daemon and session logs are kept for 7 days; `NAIRI_LOG_FILES=false` writes none (stdout only)
+- Every hour nairid removes what ended jobs left: outbound attachment folders and, for Claude, the job's sessions
 - Both stdout and file logging for debugging

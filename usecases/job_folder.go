@@ -103,6 +103,15 @@ func jobFoldersHome() (string, error) {
 	return os.UserHomeDir()
 }
 
+// JobFoldersRoot is the folder the job folders of this agent go in, <home>/.eksec_jobs/<namespace>.
+func (g *GitUseCase) JobFoldersRoot() (string, error) {
+	home, err := jobFoldersHome()
+	if err != nil {
+		return "", fmt.Errorf("failed to get the home folder for job folders: %w", err)
+	}
+	return filepath.Join(home, jobFoldersDirName, g.namespace), nil
+}
+
 // NewJobFolders sets up the job folders of an agent with these repos, home first. It writes nothing.
 func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 	names := make([]RepoName, 0, len(repos))
