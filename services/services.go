@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
 	"nairid/core"
@@ -35,6 +37,9 @@ type CLIAgentUsage struct {
 
 // ProgressEmitter is a callback for emitting progress messages during agent execution
 type ProgressEmitter func(progress models.AgentProgressPayload)
+
+// ErrSessionCleanupUnsupported is returned by a CLI agent that does not remove its ended sessions yet.
+var ErrSessionCleanupUnsupported = errors.New("this agent CLI does not remove the sessions of ended jobs yet")
 
 // CLIAgent defines the interface for CLI agent operations like Claude Code, Cursor, etc.
 type CLIAgent interface {
@@ -82,6 +87,12 @@ type CLIAgent interface {
 	// CleanupOldLogs removes old log files based on age
 	CleanupOldLogs(maxAgeDays int) error
 
+	// RemoveEndedSessions removes the CLI's own saved sessions of job folders directly under one of jobBases
+	// (the worktree folder and the job folder root) whose job is not in activeJobIDs and that have not
+	// changed since modifiedBefore. nairid never resumes the session of an ended job: a later message in its
+	// thread starts a new one. A CLI that cannot do this yet returns ErrSessionCleanupUnsupported.
+	RemoveEndedSessions(jobBases []string, activeJobIDs map[string]bool, modifiedBefore time.Time) (int, error)
+
 	// AgentName returns the identifier for the concrete agent implementation
 	// (e.g., "claude" or "cursor") so callers can adapt behavior per agent
 	AgentName() string
@@ -110,4 +121,13 @@ func SessionIDIfKnown(sessionID string) string {
 		return ""
 	}
 	return sessionID
+}
+
+// UnparsedResponseMessage says what happened to a CLI response nairid could not parse. With log files off
+// there is no session log to point to.
+func UnparsedResponseMessage(cli, sessionLogPath string) string {
+	if sessionLogPath == "" {
+		return fmt.Sprintf("couldn't parse %s response, and it was not stored because log files are off (NAIRI_LOG_FILES)", cli)
+	}
+	return fmt.Sprintf("couldn't parse %s response and instead stored the response in %s", cli, sessionLogPath)
 }
