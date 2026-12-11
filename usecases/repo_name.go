@@ -34,7 +34,7 @@ func (n RepoName) String() string { return n.owner + "/" + n.repo }
 
 // Address is where the repo lives, as kept from the start: every RepoName is on github.com.
 func (n RepoName) Address() clients.RepoAddress {
-	return clients.RepoAddress{Kind: clients.KindOfHost("github.com"), Host: "github.com", Path: n.String()}
+	return clients.RepoAddress{Kind: clients.RepoKindOther, Host: "github.com", Path: n.String()}
 }
 
 // JobRepoAddress is where a repo of a job laid out in a job folder lives: the Address of its name, as in acme/api.
