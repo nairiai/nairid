@@ -11,9 +11,10 @@ import (
 
 // RotatingWriter provides size-based log rotation with thread safety
 type RotatingWriter struct {
-	logDir      string
-	maxFileSize int64
-	filePrefix  string
+	logDir        string
+	maxFileSize   int64
+	filePrefix    string
+	retentionDays int
 
 	mu          sync.Mutex
 	currentFile *os.File
@@ -28,6 +29,9 @@ type RotatingWriterConfig struct {
 	MaxFileSize int64     // Maximum size per file in bytes (default: 10MB)
 	FilePrefix  string    // Prefix for log file names (default: "app")
 	Stdout      io.Writer // Writer for stdout output (default: os.Stdout)
+	// RetentionDays removes this writer's files older than that many days whenever a new file starts
+	// (0: keep every file).
+	RetentionDays int
 }
 
 // NewRotatingWriter creates a new rotating writer with the specified configuration
@@ -49,10 +53,11 @@ func NewRotatingWriter(config RotatingWriterConfig) (*RotatingWriter, error) {
 	}
 
 	rw := &RotatingWriter{
-		logDir:      config.LogDir,
-		maxFileSize: config.MaxFileSize,
-		filePrefix:  config.FilePrefix,
-		stdout:      config.Stdout,
+		logDir:        config.LogDir,
+		maxFileSize:   config.MaxFileSize,
+		filePrefix:    config.FilePrefix,
+		retentionDays: config.RetentionDays,
+		stdout:        config.Stdout,
 	}
 
 	// Create initial log file
@@ -115,6 +120,11 @@ func (rw *RotatingWriter) rotateFile() error {
 	rw.currentFile = newLogFile
 	rw.currentPath = newLogFilePath
 	rw.currentSize = 0
+
+	if rw.retentionDays > 0 {
+		RemoveExpiredFiles(rw.logDir, rw.filePrefix+"-", ".log", rw.currentPath,
+			RetentionCutoff(time.Now(), rw.retentionDays))
+	}
 
 	return nil
 }
