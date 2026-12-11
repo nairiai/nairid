@@ -406,6 +406,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		OpenPRURL:     openRequestURL(earlier, mh.gitUseCase.HomeRepo()),
 		Repos:         jobRepos,
 		RepoRules:     mh.repoRules(),
+		HomeRepo:      mh.gitUseCase.HomeRepo(),
 	})
 	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
@@ -914,6 +915,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		FreshBranch:   freshBranch,
 		Repos:         jobData.Repos,
 		RepoRules:     mh.repoRules(),
+		HomeRepo:      mh.gitUseCase.HomeRepo(),
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
