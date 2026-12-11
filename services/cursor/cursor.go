@@ -30,6 +30,9 @@ func NewCursorService(cursorClient clients.CursorClient, logDir, model string) *
 
 // writeCursorSessionLog writes Cursor output to a timestamped log file and returns the filepath
 func (c *CursorService) writeCursorSessionLog(rawOutput string) (string, error) {
+	if c.logDir == "" {
+		return "", nil
+	}
 	if err := os.MkdirAll(c.logDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create log directory: %w", err)
 	}
@@ -47,6 +50,9 @@ func (c *CursorService) writeCursorSessionLog(rawOutput string) (string, error) 
 
 // CleanupOldLogs removes log files older than the specified number of days
 func (c *CursorService) CleanupOldLogs(maxAgeDays int) error {
+	if c.logDir == "" {
+		return nil
+	}
 	log.Info("📋 Starting to cleanup old Cursor session logs older than %d days", maxAgeDays)
 
 	if maxAgeDays <= 0 {
@@ -147,7 +153,7 @@ func (c *CursorService) StartNewConversationWithOptions(
 		log.Error("Failed to parse Cursor output: %v", err)
 
 		return nil, &core.ClaudeParseError{ // Reusing Claude parse error for consistency
-			Message:     fmt.Sprintf("couldn't parse cursor response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("cursor", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}
@@ -251,7 +257,7 @@ func (c *CursorService) ContinueConversationWithOptions(
 		log.Error("Failed to parse Cursor output: %v", err)
 
 		return nil, &core.ClaudeParseError{
-			Message:     fmt.Sprintf("couldn't parse cursor response and instead stored the response in %s", logPath),
+			Message:     services.UnparsedResponseMessage("cursor", logPath),
 			LogFilePath: logPath,
 			OriginalErr: err,
 		}
@@ -359,4 +365,9 @@ func (c *CursorService) sessionIDFromOutput(output string) string {
 		return ""
 	}
 	return services.SessionIDIfKnown(ExtractCursorSessionID(messages))
+}
+
+// RemoveEndedSessions is not done for cursor yet: nairid keeps its saved sessions.
+func (c *CursorService) RemoveEndedSessions([]string, map[string]bool, time.Time) (int, error) {
+	return 0, services.ErrSessionCleanupUnsupported
 }
