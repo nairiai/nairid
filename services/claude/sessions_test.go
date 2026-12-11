@@ -2,6 +2,7 @@ package claude
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -29,7 +30,9 @@ func makeAgedProject(t *testing.T, projectsDir, name string, age time.Duration) 
 	return dir
 }
 
-var localFiles = projectFolders{latestChange: utils.LatestChange, removeAll: os.RemoveAll}
+var localFiles = projectFolders{
+	folderNames: utils.FolderNamesAsAgentUser, latestChange: utils.LatestChange, removeAll: os.RemoveAll,
+}
 
 // Claude's sessions of an ended job go, from a worktree or a job folder of an agent with two or more repos.
 // The agent's memory, a held job, a session still being written, a
@@ -143,5 +146,46 @@ func TestRemoveEndedProjectFoldersKnowsBothKindsOfJobID(t *testing.T) {
 		if _, err := os.Stat(dir); err != nil {
 			t.Errorf("%s was removed", filepath.Base(dir))
 		}
+	}
+}
+
+// In managed mode the agent user can close its Claude projects folder to nairid's own user. The clean-up
+// asks for the folder names instead of opening the folder itself.
+func TestRemoveEndedProjectFoldersCleansAProjectsFolderItCannotOpenItself(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens every folder")
+	}
+	projectsDir := t.TempDir()
+	jobBases := []string{"/home/agentrunner/.eksec_worktrees/api"}
+	const ended = "-home-agentrunner--eksec-worktrees-api-j-01M93GJ1ESQ2VC8J71ZHZ15Q14"
+	endedPath := makeAgedProject(t, projectsDir, ended, 3*24*time.Hour)
+	const searchAndWriteButNoListing = 0o300
+	if err := os.Chmod(projectsDir, searchAndWriteButNoListing); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(projectsDir, 0o755) })
+	listedForNairid := projectFolders{
+		folderNames:  func(string) ([]string, error) { return []string{ended, "memory"}, nil },
+		latestChange: utils.LatestChange,
+		removeAll:    func(path string) error { return exec.Command("rm", "-rf", path).Run() },
+	}
+
+	removed, err := listedForNairid.removeEnded(projectsDir, jobBases, nil, time.Now().Add(-2*time.Hour))
+
+	if err != nil || removed != 1 {
+		t.Errorf("removed %d folders, %v; want the one ended job's sessions removed", removed, err)
+	}
+	if _, err := os.Stat(endedPath); !os.IsNotExist(err) {
+		t.Errorf("the ended job's sessions stayed: %v", err)
+	}
+}
+
+func TestRemoveEndedProjectFoldersHasNothingToDoWithoutAProjectsFolder(t *testing.T) {
+	neverMade := filepath.Join(t.TempDir(), "projects")
+
+	removed, err := localFiles.removeEnded(neverMade, []string{"/home/nairi/.eksec_worktrees/api"}, nil, time.Now())
+
+	if removed != 0 || err != nil {
+		t.Errorf("removed %d folders, %v; want nothing removed and no error", removed, err)
 	}
 }
