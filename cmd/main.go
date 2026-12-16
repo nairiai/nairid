@@ -1221,6 +1221,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Initialize worktree pool if concurrency enabled and in repo mode
 	// Note: repoContext is already set above, we just refresh it here
 	var worktreePool *usecases.WorktreePool
+	reclaimedFull := false
 	repoContext = appState.GetRepositoryContext()
 	if gitUseCase.ShouldUseWorktrees() && repoContext.IsRepoMode {
 		// Get pool size from environment, default to MAX_CONCURRENCY
@@ -1267,7 +1268,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		}
 
 		// Start the pool replenisher
-		worktreePool.Start(cr.poolCtx)
+		reclaimedFull = worktreePool.Start(cr.poolCtx)
 		log.Info("🏊 Worktree pool initialized (target size: %d)", poolSize)
 	}
 
@@ -1278,7 +1279,11 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Wait for the pool's first worktree before recovering jobs. This prevents the pool's
 	// resetMainRepoToDefaultBranch() (git reset --hard) from racing job recovery's
 	// SwitchToJobBranch() for .git/index.lock; the rest of the fill only runs git worktree add.
-	if worktreePool != nil {
+	// Worktrees reclaimed from disk that fill the pool need no reset, only a refresh that jobs wait for.
+	if reclaimedFull {
+		log.Info("🏊 Worktree pool: worktrees from the last run fill it, starting without waiting for their refresh")
+	}
+	if worktreePool != nil && !reclaimedFull {
 		worktreePool.WaitForInitialFill()
 	}
 

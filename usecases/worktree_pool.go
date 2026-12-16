@@ -61,6 +61,7 @@ type WorktreePool struct {
 	lastStaleRefresh     time.Time     // guarded by mutex; see refreshDue
 	diskUsedPercent      func(path string) (int, error)
 	diskHeldBackFill     bool // guarded by mutex; the last disk check held the fill back
+	started              bool // guarded by mutex; from then on Acquire waits for the initial fill
 }
 
 // NewWorktreePool creates a new worktree pool.
@@ -86,9 +87,18 @@ func NewWorktreePool(gitClient *clients.GitClient, basePath string, targetSize i
 // Start begins the background replenisher goroutine that maintains the pool.
 // This should be called after the pool is created and before acquiring worktrees.
 // The context is used to signal graceful shutdown.
-func (p *WorktreePool) Start(ctx context.Context) {
+//
+// It reports whether the worktrees reclaimed from disk already fill the pool. Then the initial
+// fill only refreshes them and never resets the main repository, so the start need not
+// WaitForInitialFill: Acquire and PrepareWorktreeForJob wait for the refresh themselves.
+func (p *WorktreePool) Start(ctx context.Context) bool {
+	p.mutex.Lock()
+	p.started = true
+	reclaimedFull := len(p.ready) >= p.targetSize
+	p.mutex.Unlock()
 	p.wg.Add(1)
-	go p.replenisherLoop(ctx)
+	go p.replenisherLoop(ctx, reclaimedFull)
+	return reclaimedFull
 }
 
 // WaitForInitialFill blocks until the initial fill has a worktree ready (or gave up).
@@ -96,6 +106,29 @@ func (p *WorktreePool) Start(ctx context.Context) {
 // returns the rest of the fill (git worktree add) cannot race job recovery for index.lock.
 func (p *WorktreePool) WaitForInitialFill() {
 	<-p.initialFillDone
+}
+
+// waitForInitialFill is WaitForInitialFill for a pool that may not run: it returns at once before
+// Start, and ErrPoolStopping once the pool stops.
+func (p *WorktreePool) waitForInitialFill() error {
+	p.mutex.Lock()
+	started := p.started
+	p.mutex.Unlock()
+	if !started {
+		return nil
+	}
+	// Checked alone first: once the fill is done, a stopped pool still hands out what it has, as before.
+	select {
+	case <-p.initialFillDone:
+		return nil
+	default:
+	}
+	select {
+	case <-p.initialFillDone:
+		return nil
+	case <-p.stopChan:
+		return ErrPoolStopping
+	}
 }
 
 // markInitialFillDone unblocks WaitForInitialFill. Safe to call more than once.
@@ -160,6 +193,11 @@ func (p *WorktreePool) isStopping() bool {
 //   - worktreePath: the path to the ready-to-use worktree
 //   - error: if the pool is empty or operations fail
 func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
+	// A start that did not wait for the initial fill may ask before reclaimed worktrees are refreshed.
+	if err := p.waitForInitialFill(); err != nil {
+		return "", err
+	}
+
 	p.mutex.Lock()
 	if len(p.ready) == 0 {
 		diskHeldBackFill := p.diskHeldBackFill
@@ -249,7 +287,7 @@ func (p *WorktreePool) GetTargetSize() int {
 // replenisherLoop is the background goroutine that maintains the pool.
 // It fills the pool on startup, responds to acquire signals, and periodically
 // refreshes stale worktrees.
-func (p *WorktreePool) replenisherLoop(ctx context.Context) {
+func (p *WorktreePool) replenisherLoop(ctx context.Context, reclaimedFull bool) {
 	defer p.wg.Done()
 
 	// Refresh reclaimed worktrees before filling: fillToTarget can release
@@ -257,9 +295,16 @@ func (p *WorktreePool) replenisherLoop(ctx context.Context) {
 	// pool reaches target size, so anything already in p.ready must be fresh first.
 	log.Info("🔄 Worktree pool: starting initial fill (target size: %d)", p.targetSize)
 	p.refreshStaleWorktrees(false)
-	p.fillToTarget(ctx)
+	// A full reclaimed pool's start does not wait here, so its main repository reset must not
+	// run now; a refresh that dropped worktrees gets them back through the loop instead.
+	if !reclaimedFull {
+		p.fillToTarget(ctx)
+	}
 	p.markInitialFillDone()
 	log.Info("✅ Worktree pool: initial fill complete (pool size: %d)", p.GetPoolSize())
+	if reclaimedFull && p.GetPoolSize() < p.targetSize {
+		p.signalReplenish()
+	}
 
 	// A ticker, not time.After, so a steady stream of replenish signals can't starve the
 	// periodic refresh: time.After inside select would be re-armed on every loop

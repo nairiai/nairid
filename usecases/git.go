@@ -743,6 +743,13 @@ func (g *GitUseCase) PrepareWorktreeForJob(worktreePath, branchName string) erro
 		return fmt.Errorf("worktree not found at %s", worktreePath)
 	}
 
+	// A recovered job's pull must not race the pool's initial fetch, which the start may not wait for.
+	if g.worktreePool != nil {
+		if err := g.worktreePool.waitForInitialFill(); err != nil {
+			return err
+		}
+	}
+
 	if err := g.unlinkFromDefaultBranch(worktreePath, branchName); err != nil {
 		return err
 	}
