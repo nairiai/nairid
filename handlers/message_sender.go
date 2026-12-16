@@ -67,6 +67,7 @@ type MessageSender struct {
 	retryAt       map[string]time.Time
 	kick          chan struct{}
 	done          chan struct{}
+	idleReporter  *IdleReporter
 }
 
 // Compile-time interface assertions
@@ -126,6 +127,11 @@ func (ms *MessageSender) Run(socketClient *socket.Socket) {
 // SetOutbox enables durable delivery. Must be called before Run.
 func (ms *MessageSender) SetOutbox(store outboxStore) {
 	ms.outbox = store
+}
+
+// SetIdleReporter tells r when the outbox gains or loses a reply. Must be called before Run.
+func (ms *MessageSender) SetIdleReporter(r *IdleReporter) {
+	ms.idleReporter = r
 }
 
 // SetSocketClient updates the socket client reference (thread-safe).
@@ -269,6 +275,7 @@ func (ms *MessageSender) persistToOutbox(event string, data any) string {
 		ms.settleOutbox(entry.ID, false)
 		return ""
 	}
+	ms.idleReporter.Changed()
 	return entry.ID
 }
 
@@ -310,6 +317,7 @@ func (ms *MessageSender) settleOutbox(id string, delivered bool) {
 		if err := ms.outbox.RemoveOutboxMessage(id); err != nil {
 			log.Warn("⚠️ MessageSender: Failed to remove delivered message %s from outbox: %v", id, err)
 		}
+		ms.idleReporter.Changed()
 	}
 	ms.pendingMu.Lock()
 	delete(ms.pendingOutbox, id)
@@ -550,6 +558,7 @@ func (ms *MessageSender) QueueMessageWith(event string, data any, persist func(e
 		ms.settleOutbox(msg.outboxID, false)
 		return err
 	}
+	ms.idleReporter.Changed()
 	ms.messageQueue <- msg
 	log.Info("📤 MessageSender: Message for event '%s' has been consumed by sender", event)
 	return nil

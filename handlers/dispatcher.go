@@ -35,6 +35,7 @@ type JobDispatcher struct {
 	handler        *MessageHandler
 	workerPool     *workerpool.WorkerPool
 	appState       *models.AppState
+	idleReporter   *IdleReporter
 }
 
 // NewJobDispatcher creates a new JobDispatcher instance.
@@ -53,6 +54,22 @@ func NewJobDispatcher(
 		workerPool:       workerPool,
 		appState:         appState,
 	}
+}
+
+// SetIdleReporter tells r when a message is accepted or finished. Call it before the first message.
+func (d *JobDispatcher) SetIdleReporter(r *IdleReporter) {
+	d.idleReporter = r
+}
+
+// PendingMessages counts the messages accepted into a job's channel whose turn has not finished.
+func (d *JobDispatcher) PendingMessages() int {
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	pending := 0
+	for _, count := range d.acceptedMessages {
+		pending += count
+	}
+	return pending
 }
 
 // Dispatch routes a message to the appropriate per-job channel.
@@ -104,6 +121,7 @@ func (d *JobDispatcher) Dispatch(msg models.BaseMessage) {
 	select {
 	case ch <- msg:
 		d.acceptedMessages[jobID]++
+		d.idleReporter.Changed()
 		log.Info("📥 Queued message to job %s channel", jobID)
 	default:
 		// Not acked, so the poller offers it again once the job has room.
@@ -169,6 +187,7 @@ func (d *JobDispatcher) finishMessage(jobID string, msg models.BaseMessage) {
 	if d.acceptedMessages[jobID] <= 0 {
 		delete(d.acceptedMessages, jobID)
 	}
+	d.idleReporter.Changed()
 }
 
 // drain takes everything waiting in ch and finishes it.

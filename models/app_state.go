@@ -694,6 +694,13 @@ func (a *AppState) RemoveOutboxMessage(id string) error {
 	return nil
 }
 
+// OutboxCount counts the replies not yet delivered.
+func (a *AppState) OutboxCount() int {
+	a.mutex.RLock()
+	defer a.mutex.RUnlock()
+	return len(a.outbox)
+}
+
 // GetAllOutboxMessages returns the unsent replies, oldest first
 func (a *AppState) GetAllOutboxMessages() []OutboxMessage {
 	a.mutex.RLock()

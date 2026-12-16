@@ -59,6 +59,7 @@ type MessageHandler struct {
 	messagesSeen sync.Map
 	// Set while startup recovery runs, before the sender does: thread posts wait in the outbox.
 	beforeSender atomic.Bool
+	idleReporter *IdleReporter
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -83,6 +84,16 @@ func NewMessageHandler(
 		agentsApiClient: agentsApiClient,
 		turns:           newTurnRegistry(),
 	}
+}
+
+// SetIdleReporter tells r when a turn begins or ends. Call it before the first message.
+func (mh *MessageHandler) SetIdleReporter(r *IdleReporter) {
+	mh.idleReporter = r
+}
+
+// RunningTurns counts the turns running now.
+func (mh *MessageHandler) RunningTurns() int {
+	return mh.turns.Count()
 }
 
 // SetJobEvictor sets the job evictor for the message handler.
