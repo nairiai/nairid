@@ -31,6 +31,7 @@ import (
 	"nairid/core/env"
 	"nairid/core/log"
 	"nairid/core/socketio"
+	"nairid/core/wake"
 	"nairid/handlers"
 	"nairid/models"
 	"nairid/services"
@@ -75,6 +76,9 @@ type CmdRunner struct {
 
 	// Message poller for HTTP redundancy
 	messagePoller *handlers.MessagePoller
+
+	// woke tells the connection loop the machine woke from a pause; it holds at most one wake.
+	woke chan struct{}
 
 	// Worktree pool for fast worktree acquisition
 	poolCtx    context.Context
@@ -1055,6 +1059,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		wsURL:             wsURL,
 		nairiAPIKey:       nairiAPIKey,
 		instanceNamespace: instanceNamespace,
+		woke:              make(chan struct{}, 1),
 	}
 
 	// Initialize dual worker pools that persist for the app lifetime
@@ -1488,12 +1493,10 @@ func main() {
 		handlers.MarkShuttingDown()
 	}()
 
+	go wake.NewDetector(wake.SystemClock, wakeCheckInterval, wakeThreshold).Watch(shutdownCtx, cmdRunner.onWake)
+
 	// Start Socket.IO client with backoff retry
-	err = cmdRunner.startSocketIOClientWithRetry(shutdownCtx, cmdRunner.wsURL, cmdRunner.nairiAPIKey)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error starting WebSocket client after retries: %v\n", err)
-		os.Exit(1)
-	}
+	cmdRunner.startSocketIOClientWithRetry(shutdownCtx, cmdRunner.wsURL, cmdRunner.nairiAPIKey)
 }
 
 // shutdownSignals end nairid gracefully: SIGTERM is what docker stop and systemd send. The
@@ -1523,45 +1526,76 @@ func (cr *CmdRunner) refreshConfig() {
 	log.Info("✅ Refreshed the agent config, new turns use it")
 }
 
-// startSocketIOClientWithRetry wraps startSocketIOClient with exponential backoff retry logic.
-// It returns nil once ctx is cancelled.
-func (cr *CmdRunner) startSocketIOClientWithRetry(ctx context.Context, serverURLStr, apiKey string) error {
+const (
+	wakeCheckInterval = time.Second
+	// wakeThreshold is how far one clock check must overrun wakeCheckInterval to count as a wake.
+	wakeThreshold = 5 * time.Second
+)
+
+// errWoke ends a connection made before a pause, so the loop reconnects without a backoff.
+var errWoke = errors.New("woke from a pause")
+
+// onWake runs when the machine wakes from a pause, or after nairid was stopped for a while. The socket
+// still looks connected though the backend has likely dropped it, and the periodic refreshes are behind.
+func (cr *CmdRunner) onWake(elapsed time.Duration) {
+	log.Info(
+		"⏰ Woke from a pause: a %s clock check took %s, reconnecting and refreshing now",
+		wakeCheckInterval, elapsed.Round(time.Millisecond),
+	)
+	select {
+	case cr.woke <- struct{}{}:
+	default:
+	}
+	if err := cr.envManager.Reload(); err != nil {
+		log.Error("❌ Failed to reload environment variables after the pause: %v", err)
+	}
+	if pool := cr.gitUseCase.GetWorktreePool(); pool != nil {
+		pool.RefreshSoon()
+	}
+}
+
+// reconnectBackoffInitial and reconnectBackoffMax bound the wait between connection attempts; swapped
+// out in tests.
+var (
+	reconnectBackoffInitial = 2 * time.Second
+	reconnectBackoffMax     = 10 * time.Second
+)
+
+// startSocketIOClientWithRetry wraps startSocketIOClient with exponential backoff retry logic. A wake
+// from a pause skips the backoff. It returns once ctx is cancelled.
+func (cr *CmdRunner) startSocketIOClientWithRetry(ctx context.Context, serverURLStr, apiKey string) {
 	// Configure exponential backoff with unlimited retries
 	expBackoff := backoff.NewExponentialBackOff()
-	expBackoff.InitialInterval = 2 * time.Second
-	expBackoff.MaxInterval = 10 * time.Second
+	expBackoff.InitialInterval = reconnectBackoffInitial
+	expBackoff.MaxInterval = reconnectBackoffMax
 	expBackoff.MaxElapsedTime = 0 // No time limit
+	expBackoff.Reset()            // the constructor already took the default initial interval
 
-	attempt := 0
-	operation := func() error {
-		attempt++
+	for attempt := 1; ; attempt++ {
 		log.Info("🔄 Connection attempt %d", attempt)
-
 		err := cr.startSocketIOClient(ctx, serverURLStr, apiKey)
 		if ctx.Err() != nil {
-			return backoff.Permanent(ctx.Err())
+			log.Info("🔌 Shutdown signal received, stopped connecting")
+			return
 		}
-		if err != nil {
-			log.Error("❌ Connection attempt %d failed: %v", attempt, err)
-			return err
+		if errors.Is(err, errWoke) {
+			expBackoff.Reset()
+			continue
 		}
-		return nil
-	}
+		log.Error("❌ Connection attempt %d failed: %v", attempt, err)
 
-	notify := func(err error, next time.Duration) {
+		next := expBackoff.NextBackOff()
 		log.Info("⏳ Retrying in %v...", next)
+		select {
+		case <-ctx.Done():
+			log.Info("🔌 Shutdown signal received, stopped connecting")
+			return
+		case <-time.After(next):
+		case <-cr.woke:
+			log.Info("⏰ Woke during the reconnect backoff, connecting now")
+			expBackoff.Reset()
+		}
 	}
-
-	err := backoff.RetryNotify(operation, backoff.WithContext(expBackoff, ctx), notify)
-	if ctx.Err() != nil {
-		log.Info("🔌 Shutdown signal received, stopped connecting")
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("failed to connect after %d attempts: %w", attempt, err)
-	}
-
-	return nil
 }
 
 // socketHandshakeHeaders authenticates the connection. The version tells the backend this nairid
@@ -1576,8 +1610,8 @@ func socketHandshakeHeaders(apiKey, ccagentID, repoIdentifier, agentID string) m
 	}
 }
 
-// startSocketIOClient connects and serves until a runtime error, or until ctx is cancelled by a
-// shutdown signal.
+// startSocketIOClient connects and serves until a runtime error or a wake from a pause (errWoke), or
+// until ctx is cancelled by a shutdown signal.
 func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiKey string) error {
 	log.Info("📋 Starting to connect to Socket.IO server at %s", serverURLStr)
 
@@ -1730,6 +1764,10 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 	case <-ctx.Done():
 		socketClient.Disconnect()
 		return nil
+	case <-cr.woke:
+		log.Info("🔌 Dropping the connection attempt from before the pause")
+		socketClient.Disconnect()
+		return errWoke
 	case <-time.After(10 * time.Second):
 		socketClient.Disconnect()
 		return fmt.Errorf("connection timeout - server may have rejected authentication")
@@ -1755,6 +1793,10 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		log.Error("❌ Runtime error occurred: %v", err)
 		socketClient.Disconnect()
 		return err
+	case <-cr.woke:
+		log.Info("🔌 Dropping the connection from before the pause")
+		socketClient.Disconnect()
+		return errWoke
 	}
 }
 

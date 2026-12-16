@@ -655,6 +655,42 @@ func TestReplenisherLoop_PeriodicRefreshSurvivesContinuousReplenishSignals(t *te
 	}
 }
 
+// After a pause the pool lags origin by the whole pause; RefreshSoon must not wait for the next tick.
+func TestRefreshSoon_RefreshesBeforeTheNextTick(t *testing.T) {
+	mainRepo, worktreeBase, cleanup := setupTestGitRepoWithRemote(t)
+	defer cleanup()
+
+	gitClient := clients.NewGitClient()
+	gitClient.SetRepoPathProvider(func() string { return mainRepo })
+
+	pool := NewWorktreePool(gitClient, worktreeBase, 1)
+	pool.staleRefreshInterval = time.Hour
+	pool.diskUsedPercent = func(string) (int, error) { return 50, nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool.Start(ctx)
+	defer pool.Stop()
+	waitForPoolSize(t, pool, 1)
+
+	newCommit := pushNewCommit(t, mainRepo)
+	pool.RefreshSoon()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		pool.mutex.Lock()
+		fresh := len(pool.ready) == 1 && pool.ready[0].BaseCommit == newCommit
+		pool.mutex.Unlock()
+		if fresh {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("RefreshSoon never refreshed the stale worktree")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // Regression for reviewer1's startup finding: a fully reclaimed pool skips fillToTarget's
 // fetch entirely. Reclaimed entries must refresh before WaitForInitialFill releases jobs.
 func TestReplenisherLoop_RefreshesReclaimedWorktreesBeforeInitialFillReleases(t *testing.T) {

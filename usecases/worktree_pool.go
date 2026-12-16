@@ -52,6 +52,7 @@ type WorktreePool struct {
 	basePath             string        // ~/.eksec_worktrees/
 	targetSize           int           // from WORKTREE_POOL_SIZE env
 	replenishChan        chan struct{} // signals replenisher
+	refreshChan          chan struct{} // asks the replenisher for a staleness check now; see RefreshSoon
 	stopChan             chan struct{} // for shutdown
 	wg                   sync.WaitGroup
 	initialFillDone      chan struct{} // closed once the first worktree is ready or the initial fill ends
@@ -73,6 +74,7 @@ func NewWorktreePool(gitClient *clients.GitClient, basePath string, targetSize i
 		basePath:             basePath,
 		targetSize:           targetSize,
 		replenishChan:        make(chan struct{}, 1), // buffered to allow non-blocking sends
+		refreshChan:          make(chan struct{}, 1),
 		stopChan:             make(chan struct{}),
 		initialFillDone:      make(chan struct{}),
 		staleRefreshInterval: defaultStaleRefreshInterval,
@@ -223,6 +225,15 @@ func (p *WorktreePool) signalReplenish() {
 	}
 }
 
+// RefreshSoon has the replenisher check for stale worktrees now instead of at its next tick. After a
+// pause the pool lags origin by the whole pause, not by staleRefreshInterval.
+func (p *WorktreePool) RefreshSoon() {
+	select {
+	case p.refreshChan <- struct{}{}:
+	default:
+	}
+}
+
 // GetPoolSize returns the current number of ready worktrees (thread-safe).
 func (p *WorktreePool) GetPoolSize() int {
 	p.mutex.Lock()
@@ -270,6 +281,9 @@ func (p *WorktreePool) replenisherLoop(ctx context.Context) {
 		case <-staleTicker.C:
 			// Periodic staleness check; see staleRefreshInterval.
 			log.Debug("🔄 Worktree pool: periodic staleness check")
+			p.refreshStaleWorktrees(false)
+		case <-p.refreshChan:
+			log.Info("🔄 Worktree pool: checking for stale worktrees now")
 			p.refreshStaleWorktrees(false)
 		}
 	}
