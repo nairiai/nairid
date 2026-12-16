@@ -82,6 +82,8 @@ type CmdRunner struct {
 
 	idleReporter *handlers.IdleReporter
 
+	startup startupReport
+
 	// Worktree pool for fast worktree acquisition
 	poolCtx    context.Context
 	poolCancel context.CancelFunc
@@ -193,6 +195,10 @@ type agentMCPStart struct {
 	env        string // agentMCPEnv when it started
 	setup      agentMCPSetup
 	step       *startupStep
+	// How long the last run took, for the start's report.
+	mcpTook         time.Duration
+	artifactsTook   time.Duration
+	artifactsCached bool
 }
 
 func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) *agentMCPStart {
@@ -202,8 +208,13 @@ func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBase
 }
 
 func (s *agentMCPStart) run() error {
+	started := time.Now()
 	s.setup = setupAgentMCP(s.client, s.apiBaseURL, s.agentID)
-	_, err := fetchAndStoreArtifacts(s.client, s.setup)
+	s.mcpTook = time.Since(started)
+	started = time.Now()
+	var err error
+	s.artifactsCached, err = fetchAndStoreArtifacts(s.client, s.setup)
+	s.artifactsTook = time.Since(started)
 	return err
 }
 
@@ -947,6 +958,7 @@ func inSecureMode(agentType, permissionMode string) bool {
 
 func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
+	initStarted := time.Now()
 	repoPath := homeRepoFlag(repoFlags)
 
 	// Validate model compatibility with agent
@@ -1007,6 +1019,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// A start that fails leaves no download writing.
 	defer func() { _ = mcpStart.step.wait() }()
 
+	envStarted := time.Now()
 	// Fetch and set Anthropic token BEFORE initializing anything else
 	if err := fetchAndSetToken(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and set token: %w", err)
@@ -1016,6 +1029,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	if err := fetchAndApplyEnvVars(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and apply env vars: %w", err)
 	}
+	envTook := time.Since(envStarted)
 
 	// After the .env file and the backend's variables are in, so NAIRI_LOG_FILES set in either counts.
 	logDir := sessionLogDir(configDir)
@@ -1060,8 +1074,11 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
 	}
 	var agentRepos []usecases.RepoName
+	var reposTook time.Duration
 	backendRepos := startStartupStep(func() error {
+		started := time.Now()
 		agentRepos = resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+		reposTook = time.Since(started)
 		return nil
 	})
 	defer func() { _ = backendRepos.wait() }()
@@ -1174,6 +1191,10 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		instanceNamespace: instanceNamespace,
 		woke:              make(chan struct{}, 1),
 	}
+	cr.startup.env = envTook
+	cr.startup.mcp, cr.startup.artifacts = mcpStart.mcpTook, mcpStart.artifactsTook
+	cr.startup.artifactsCached = mcpStart.artifactsCached
+	cr.startup.repos = reposTook
 
 	// Initialize dual worker pools that persist for the app lifetime
 	// MAX_CONCURRENCY controls how many concurrent jobs can be processed
@@ -1284,7 +1305,9 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		log.Info("🏊 Worktree pool: worktrees from the last run fill it, starting without waiting for their refresh")
 	}
 	if worktreePool != nil && !reclaimedFull {
+		poolStarted := time.Now()
 		worktreePool.WaitForInitialFill()
+		cr.startup.pool = time.Since(poolStarted)
 	}
 
 	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
@@ -1298,6 +1321,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Started last: it downloads the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 
+	cr.startup.init = time.Since(initStarted)
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)
 	return cr, nil
 }
@@ -1508,6 +1532,7 @@ func main() {
 		}
 	}
 
+	checksStarted := time.Now()
 	// Validate Git environment and cleanup stale branches/worktrees (only if in repo mode)
 	if repoCtx.IsRepoMode {
 		// Apply the latest GitHub token to the git remote URL before validation.
@@ -1553,6 +1578,8 @@ func main() {
 			}
 		}
 	}
+
+	cmdRunner.startup.gitChecks = time.Since(checksStarted)
 
 	log.Info("🌐 WebSocket URL: %s", cmdRunner.wsURL)
 	log.Info("🔑 Agent ID: %s", cmdRunner.agentID)
@@ -1699,6 +1726,7 @@ func (cr *CmdRunner) startSocketIOClientWithRetry(ctx context.Context, serverURL
 	expBackoff.MaxElapsedTime = 0 // No time limit
 	expBackoff.Reset()            // the constructor already took the default initial interval
 
+	cr.startup.socketConnecting()
 	for attempt := 1; ; attempt++ {
 		log.Info("🔄 Connection attempt %d", attempt)
 		err := cr.startSocketIOClient(ctx, serverURLStr, apiKey)
@@ -1798,6 +1826,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		log.Info("✅ Connected to Socket.IO server, socket ID: %s", socketClient.Id())
 		cr.connectionState.SetConnected(true)
 		cr.idleReporter.Connected(socketClient)
+		cr.startup.socketConnected()
 		connected <- true
 	})
 	utils.AssertInvariant(err == nil, fmt.Sprintf("Failed to set up connect handler: %v", err))
