@@ -288,53 +288,31 @@ func (p *ClaudeCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
 
 	log.Info("📋 Found %d rule file(s) to process", len(ruleFiles))
 
-	// Determine home directory for Claude Code rules
-	homeDir := targetHomeDir
-	if homeDir == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
+	homeDir, err := resolveHomeDir(targetHomeDir)
+	if err != nil {
+		return err
 	}
-
-	log.Info("📋 Deploying rules to home directory: %s", homeDir)
-
-	// Create .claude/rules directory in home directory
 	claudeRulesDir := filepath.Join(homeDir, ".claude", "rules")
 
-	// Clean up existing rules directory to avoid stale rules
-	log.Info("📋 Cleaning Claude Code rules directory: %s", claudeRulesDir)
-	if err := removeAllAsTargetUser(claudeRulesDir); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove existing rules directory: %w", err)
-	}
-
-	// Create fresh rules directory
-	if err := mkdirAllAsTargetUser(claudeRulesDir); err != nil {
-		return fmt.Errorf("failed to create Claude rules directory: %w", err)
-	}
-
-	// Copy each rule file
-	for _, ruleFile := range ruleFiles {
-		fileName := filepath.Base(ruleFile)
-		destPath := filepath.Join(claudeRulesDir, fileName)
-
-		log.Info("📋 Copying rule: %s -> %s", fileName, destPath)
-
-		// Read source file
-		content, err := os.ReadFile(ruleFile)
-		if err != nil {
-			return fmt.Errorf("failed to read rule file %s: %w", ruleFile, err)
+	// Replacing the whole directory drops stale rules.
+	err = replaceDirAsTargetUser(claudeRulesDir, nil, fmt.Sprintf("%d rule(s)", len(ruleFiles)), nil, func(w *dirWriter) error {
+		for _, ruleFile := range ruleFiles {
+			content, err := os.ReadFile(ruleFile)
+			if err != nil {
+				return fmt.Errorf("failed to read rule file %s: %w", ruleFile, err)
+			}
+			destPath := filepath.Join(claudeRulesDir, filepath.Base(ruleFile))
+			if err := w.writeFile(destPath, content, 0644); err != nil {
+				return fmt.Errorf("failed to write rule file %s: %w", destPath, err)
+			}
 		}
-
-		// Write to destination
-		if err := writeFileAsTargetUser(destPath, content, 0644); err != nil {
-			return fmt.Errorf("failed to write rule file %s: %w", destPath, err)
+		if err := w.writeFile(filepath.Join(claudeRulesDir, claudeRulesMarker), nil, 0644); err != nil {
+			return fmt.Errorf("failed to mark the rules directory: %w", err)
 		}
-	}
-
-	if err := writeFileAsTargetUser(filepath.Join(claudeRulesDir, claudeRulesMarker), nil, 0644); err != nil {
-		return fmt.Errorf("failed to mark the rules directory: %w", err)
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to deploy Claude Code rules: %w", err)
 	}
 
 	log.Info("✅ Successfully processed %d rule(s) for Claude Code", len(ruleFiles))
