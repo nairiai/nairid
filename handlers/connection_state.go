@@ -12,6 +12,7 @@ type ConnectionState struct {
 	mutex     sync.Mutex
 	cond      *sync.Cond
 	connected bool
+	closed    bool
 }
 
 // NewConnectionState creates a new ConnectionState instance.
@@ -41,16 +42,29 @@ func (cs *ConnectionState) SetConnected(connected bool) {
 	}
 }
 
-// WaitForConnection blocks the caller until the connection state is connected.
-// If already connected, returns immediately.
-func (cs *ConnectionState) WaitForConnection() {
+// WaitForConnection blocks the caller until the connection state is connected and returns true.
+// If already connected, returns immediately. Returns false once Close is called while disconnected.
+func (cs *ConnectionState) WaitForConnection() bool {
 	cs.mutex.Lock()
 	defer cs.mutex.Unlock()
 
 	for !cs.connected {
+		if cs.closed {
+			return false
+		}
 		log.Info("⏸️  ConnectionState: Waiting for connection...")
 		cs.cond.Wait() // Releases mutex and blocks until Broadcast/Signal
 	}
+	return true
+}
+
+// Close ends every wait for a connection: on shutdown the socket never comes back, and a wait for it
+// held the sender, and every turn queueing behind it, forever.
+func (cs *ConnectionState) Close() {
+	cs.mutex.Lock()
+	defer cs.mutex.Unlock()
+	cs.closed = true
+	cs.cond.Broadcast()
 }
 
 // IsConnected returns the current connection state (thread-safe read).

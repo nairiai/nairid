@@ -909,9 +909,11 @@ func TestAFirstTurnKilledByShutdownRunsAgainAfterTheRestart(t *testing.T) {
 	t.Setenv("NAIRI_CONFIG_DIR", t.TempDir())
 	backend := newPollBackend(t, firstMessageOffer(t))
 	live := bootAgentProcess(t, filepath.Join(t.TempDir(), "state.json"), backend.URL)
-	MarkShuttingDown()
 	t.Cleanup(func() { shuttingDown.Store(false) })
-	live.agent.failNext = errors.New("Claude command failed: signal: terminated")
+	live.agent.onRun = func(context.Context, string) error {
+		MarkShuttingDown()
+		return errors.New("Claude command failed: signal: terminated")
+	}
 	if err := live.handler.PersistQueuedMessage(firstMessage()); err != nil {
 		t.Fatal(err)
 	}

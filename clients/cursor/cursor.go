@@ -52,7 +52,7 @@ func (c *CursorClient) StartNewSession(ctx context.Context, prompt string, optio
 	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, folder(options), "cursor-agent", args...)
 
 	log.Info("Running Cursor command (timeout: %s)", timeout)
-	output, err := cmd.CombinedOutput()
+	output, err := clients.RunCommandCombined(cmd)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			log.Error("⏰ Cursor session timed out after %s", timeout)
@@ -99,7 +99,7 @@ func (c *CursorClient) ContinueSession(ctx context.Context, sessionID, prompt st
 	cmd := clients.BuildAgentCommandWithContextAndWorkDir(ctx, folder(options), "cursor-agent", args...)
 
 	log.Info("Running Cursor command (timeout: %s)", timeout)
-	output, err := cmd.CombinedOutput()
+	output, err := clients.RunCommandCombined(cmd)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
 			log.Error("⏰ Cursor session timed out after %s", timeout)

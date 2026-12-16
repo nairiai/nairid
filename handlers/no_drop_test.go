@@ -150,10 +150,12 @@ func TestHandleMessage_SuccessKeepsFollowUpsQueued(t *testing.T) {
 func TestRunTurn_ErrorDuringShutdownIsLeftForRecovery(t *testing.T) {
 	f := newStopFixture(t)
 	f.mustHandle(t, startMessage("0"))
-	MarkShuttingDown()
 	t.Cleanup(func() { shuttingDown.Store(false) })
 
-	f.handler.runTurn("j1", "cmsg_1", func(ctx context.Context) error { return errors.New("signal: terminated") })
+	f.handler.runTurn("j1", "cmsg_1", func(ctx context.Context) error {
+		MarkShuttingDown()
+		return errors.New("signal: terminated")
+	})
 
 	if f.handler.appState.IsMessageDone("cmsg_1") {
 		t.Error("a turn cut by shutdown must not be marked done")

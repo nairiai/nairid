@@ -226,6 +226,13 @@ var errLeftForPoller = errors.New("reply left for the poller")
 // The turn is registered before its handler prepares the worktree, so a stop that lands
 // during the preparation still ends it.
 func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(ctx context.Context) error) {
+	if !mh.turns.enter() {
+		// Unacked and still queued, so the backend offers it again and recovery runs it after the restart.
+		log.Info("🔌 Shutting down, not starting the turn of message %s (job %s), left unacked for redelivery",
+			processedMessageID, jobID)
+		return
+	}
+	defer mh.turns.leave()
 	turn := mh.turns.Begin(jobID)
 	mh.idleReporter.Changed()
 	err := handle(turn.ctx)
@@ -288,9 +295,20 @@ func (mh *MessageHandler) finishMessage(processedMessageID string) {
 	}
 }
 
+// WaitForTurns waits until every running turn has ended, its ack included, or ctx ends. It reports whether
+// they all did.
+func (mh *MessageHandler) WaitForTurns(ctx context.Context) bool {
+	return mh.turns.waitIdle(ctx)
+}
+
+// RunningTurns is how many turns have not ended yet.
+func (mh *MessageHandler) RunningTurns() int {
+	return mh.turns.activeTurns()
+}
+
 var shuttingDown atomic.Bool
 
-// MarkShuttingDown is called on SIGTERM or SIGINT, before anything is torn down.
+// MarkShuttingDown is called on SIGTERM or SIGINT, before anything is torn down. No turn starts after it.
 func MarkShuttingDown() { shuttingDown.Store(true) }
 
 func IsShuttingDown() bool { return shuttingDown.Load() }

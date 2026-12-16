@@ -3,6 +3,7 @@ package claude
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -514,6 +515,10 @@ func (c *ClaudeService) extractClaudeResult(messages []services.ClaudeMessage) (
 func (c *ClaudeService) handleClaudeClientError(err error, operation string) error {
 	if err == nil {
 		return nil
+	}
+	// Recovering its last text as a reply would ack a turn the shutdown cut.
+	if errors.Is(err, clients.ErrStoppedForShutdown) {
+		return fmt.Errorf("%s: %w", operation, err)
 	}
 
 	// Check if this is a Claude command error

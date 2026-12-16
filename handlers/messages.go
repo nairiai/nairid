@@ -960,6 +960,11 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		// runTurn posts the returned error to the thread; posting it here too showed it twice.
 		log.Info("❌ Error continuing %s session: %v", mh.claudeService.AgentName(), err)
 
+		// The CLI was stopped for the shutdown. Stay in progress so the restart runs this message again.
+		if IsShuttingDown() {
+			return fmt.Errorf("error continuing %s session: %w", mh.claudeService.AgentName(), err)
+		}
+
 		// Mark job as failed so the processor goroutine can exit and free up a worker slot
 		failedJob := models.JobData{
 			JobID:              payload.JobID,

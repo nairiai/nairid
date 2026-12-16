@@ -3,6 +3,7 @@
 package clients
 
 import (
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -47,6 +48,22 @@ func stopProcessGroup(pid int) error {
 
 func groupAlive(pid int) bool {
 	return syscall.Kill(-pid, 0) == nil
+}
+
+func terminateProcessTree(process *os.Process) error {
+	return signalProcessTree(process, syscall.SIGTERM)
+}
+
+func killProcessTree(process *os.Process) error {
+	return signalProcessTree(process, syscall.SIGKILL)
+}
+
+// Agent CLIs lead their own process group; a command started without one gets the signal alone.
+func signalProcessTree(process *os.Process, sig syscall.Signal) error {
+	if err := syscall.Kill(-process.Pid, sig); err == nil {
+		return nil
+	}
+	return process.Signal(sig)
 }
 
 // A hung fetch has no state to save, so cancel kills its whole group immediately. WaitDelay

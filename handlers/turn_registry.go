@@ -22,6 +22,9 @@ type turnRegistry struct {
 	seenStopRequests map[string]string    // job id → requested_at already handled
 	released         map[string]bool      // jobs to forget once their running turn ends
 	releasedAt       map[string]time.Time // job id → when its released stop landed, kept releasedJobMemory
+	// Turns between enter and leave, and a channel closed when that count drops to zero.
+	active int
+	idle   chan struct{}
 }
 
 func newTurnRegistry() *turnRegistry {
@@ -76,6 +79,54 @@ func (r *turnRegistry) takeReleased(jobID string) bool {
 	released := r.released[jobID]
 	delete(r.released, jobID)
 	return released
+}
+
+// enter counts a turn from before its handler runs until runTurn returns, so a shutdown waits for the whole
+// turn, its ack included. It refuses once nairid is shutting down; the flag is read under mu, so a drain that
+// sets it and then reads the count never misses a turn.
+func (r *turnRegistry) enter() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if IsShuttingDown() {
+		return false
+	}
+	if r.active == 0 {
+		r.idle = make(chan struct{})
+	}
+	r.active++
+	return true
+}
+
+func (r *turnRegistry) leave() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.active--
+	if r.active == 0 {
+		close(r.idle)
+	}
+}
+
+func (r *turnRegistry) activeTurns() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.active
+}
+
+// waitIdle reports whether every entered turn returned before ctx ended.
+func (r *turnRegistry) waitIdle(ctx context.Context) bool {
+	r.mu.Lock()
+	if r.active == 0 {
+		r.mu.Unlock()
+		return true
+	}
+	idle := r.idle
+	r.mu.Unlock()
+	select {
+	case <-idle:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (r *turnRegistry) Begin(jobID string) *runningTurn {

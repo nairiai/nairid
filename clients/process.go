@@ -68,17 +68,18 @@ const (
 // BlockedEnvVars lists environment variables that should never be passed to agent processes.
 // These contain sensitive credentials or nairid-internal config that agents should not see.
 var BlockedEnvVars = map[string]bool{
-	"NAIRI_API_KEY":        true,
-	"NAIRI_WS_API_URL":     true,
-	"NAIRI_MAX_SESSION_MS": true, // nairid-only config (CLI session timeout)
-	"NAIRI_LOG_FILES":      true, // nairid-only config (log files on or off)
-	"EKSEC_API_KEY":        true, // Legacy env var
-	"EKSEC_WS_API_URL":     true, // Legacy env var
-	"EKSEC_MAX_SESSION_MS": true, // Legacy env var
-	"CCAGENT_API_KEY":      true, // Legacy env var
-	"CCAGENT_WS_API_URL":   true, // Legacy env var
-	"AGENT_EXEC_USER":      true,
-	"AGENT_HTTP_PROXY":     true, // This is for nairid to read, not for agents
+	"NAIRI_API_KEY":           true,
+	"NAIRI_WS_API_URL":        true,
+	"NAIRI_MAX_SESSION_MS":    true, // nairid-only config (CLI session timeout)
+	"NAIRI_LOG_FILES":         true, // nairid-only config (log files on or off)
+	"NAIRI_SHUTDOWN_DRAIN_MS": true, // nairid-only config (wait for running turns on shutdown)
+	"EKSEC_API_KEY":           true, // Legacy env var
+	"EKSEC_WS_API_URL":        true, // Legacy env var
+	"EKSEC_MAX_SESSION_MS":    true, // Legacy env var
+	"CCAGENT_API_KEY":         true, // Legacy env var
+	"CCAGENT_WS_API_URL":      true, // Legacy env var
+	"AGENT_EXEC_USER":         true,
+	"AGENT_HTTP_PROXY":        true, // This is for nairid to read, not for agents
 }
 
 // SessionTimeout returns the per-CLI-session timeout used to bound a single
