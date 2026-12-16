@@ -1,14 +1,18 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"nairid/clients"
+	"nairid/core/log"
 	"nairid/models"
 )
 
@@ -115,9 +119,21 @@ func TestAFollowUpStoppedByShutdownRunsAgainAfterTheRestart(t *testing.T) {
 	if err := live.handler.PersistQueuedMessage(followUp); err != nil {
 		t.Fatal(err)
 	}
+	var logged bytes.Buffer
+	log.SetWriterWithLevel(&logged, slog.LevelInfo)
 	live.handler.HandleMessage(followUp)
+	log.SetWriterWithLevel(os.Stdout, slog.Level(1000))
 	live.sender.Close()
 	shuttingDown.Store(false)
+
+	// A planned stop: one line at Info, nothing that reads as a failure.
+	stopLine := `level=INFO msg="🛑 Turn for job j1 stopped for shutdown; it resumes after restart"`
+	if got := strings.Count(logged.String(), stopLine); got != 1 {
+		t.Errorf("logged the stop %d times, want once:\n%s", got, logged.String())
+	}
+	if strings.Contains(logged.String(), "level=ERROR") || strings.Contains(logged.String(), "❌") {
+		t.Errorf("the stop was logged as a failure:\n%s", logged.String())
+	}
 
 	job, _ := live.state.GetJobData("j1")
 	stopped := job.Status == models.JobStatusInProgress && job.ClaudeSessionID == "session-1"

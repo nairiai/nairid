@@ -140,12 +140,16 @@ func TestSIGTERMStopsALongTurnAndLeavesItForRecovery(t *testing.T) {
 		"⏳ Shutdown: waiting up to 500ms for 1 running turn(s)",
 		"⏰ Shutdown: 1 turn(s) still running after 500ms, stopping their agent CLIs",
 		"🛑 Shutdown: sent SIGTERM to 1 agent CLI process group(s), SIGKILL to 1 still running after 2s",
-		"🔌 Turn of job job_e2e ended during shutdown",
+		"🛑 Turn for job job_e2e stopped for shutdown; it resumes after restart",
 		"👋 Shutdown complete in",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
 		}
+	}
+	_, shuttingDown, _ := strings.Cut(out, "⏳ Shutdown:")
+	if strings.Contains(shuttingDown, "level=ERROR") || strings.Contains(shuttingDown, "❌") {
+		t.Errorf("the planned stop was logged as a failure:\n%s", shuttingDown)
 	}
 	for _, pid := range pids {
 		if syscall.Kill(pid, 0) == nil {

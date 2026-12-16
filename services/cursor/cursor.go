@@ -137,6 +137,9 @@ func (c *CursorService) StartNewConversationWithOptions(
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
 	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to start new Cursor session: %w", err)
+	}
 	if err != nil {
 		log.Error("Failed to start new Cursor session: %v", err)
 		return nil, c.handleCursorClientError(err, "failed to start new Cursor session")
@@ -240,6 +243,9 @@ func (c *CursorService) ContinueConversationWithOptions(
 	rawOutput, err := c.cursorClient.ContinueSession(ctx, sessionID, prompt, finalOptions)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
+	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to continue Cursor session: %w", err)
 	}
 	if err != nil {
 		log.Error("Failed to continue Cursor session: %v", err)
