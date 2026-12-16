@@ -26,6 +26,8 @@ type MessagePoller struct {
 	stopChan            chan struct{}
 	consecutiveFailures int
 	once                sync.Once
+	// Holds one request, so connects during a running poll add a single poll after it.
+	connectPolls chan struct{}
 }
 
 // NewMessagePoller creates a new MessagePoller instance.
@@ -43,6 +45,7 @@ func NewMessagePoller(
 		appState:       appState,
 		pollInterval:   pollInterval,
 		stopChan:       make(chan struct{}),
+		connectPolls:   make(chan struct{}, 1),
 	}
 }
 
@@ -54,6 +57,16 @@ func (mp *MessagePoller) Start() {
 	})
 }
 
+// PollAfterConnect polls right away instead of at the next tick. The backend pushes queued
+// messages on connect, and one that push misses would otherwise wait a full interval.
+func (mp *MessagePoller) PollAfterConnect() {
+	select {
+	case mp.connectPolls <- struct{}{}:
+	default:
+		// A poll is already waiting to run and will see the same messages.
+	}
+}
+
 func (mp *MessagePoller) run() {
 	log.Info("📡 MessagePoller: Started polling every %s", mp.pollInterval)
 
@@ -63,6 +76,10 @@ func (mp *MessagePoller) run() {
 
 		select {
 		case <-timer.C:
+			mp.pollAndDispatch()
+		case <-mp.connectPolls:
+			timer.Stop()
+			log.Info("📡 MessagePoller: Socket.IO connected, polling for unacked messages now")
 			mp.pollAndDispatch()
 		case <-mp.stopChan:
 			timer.Stop()
