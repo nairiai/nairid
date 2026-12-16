@@ -179,6 +179,71 @@ func fetchAndApplyEnvVars(agentsApiClient *clients.AgentsApiClient, envManager *
 	return nil
 }
 
+// agentMCPEnv is what the MCP setup and the artifact download read from the environment, which the
+// backend's env vars can change.
+func agentMCPEnv() string {
+	return strings.Join([]string{clients.AgentHTTPProxy(), os.Getenv("HOME"), os.Getenv("USERPROFILE")}, "\x00")
+}
+
+// agentMCPStart is the MCP setup and the artifact download of a start, run beside the env var fetch.
+type agentMCPStart struct {
+	client     *clients.AgentsApiClient
+	apiBaseURL string
+	agentID    string
+	env        string // agentMCPEnv when it started
+	setup      agentMCPSetup
+	step       *startupStep
+}
+
+func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) *agentMCPStart {
+	start := &agentMCPStart{client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentID, env: agentMCPEnv()}
+	start.step = startStartupStep(start.run)
+	return start
+}
+
+func (s *agentMCPStart) run() error {
+	s.setup = setupAgentMCP(s.client, s.apiBaseURL, s.agentID)
+	_, err := fetchAndStoreArtifacts(s.client, s.setup)
+	return err
+}
+
+// wait returns the MCP setup once its artifacts are in. Call it after the env vars are applied: if they
+// changed what the setup read, it sets up again, as a start that fetched the env vars first would.
+func (s *agentMCPStart) wait() (agentMCPSetup, error) {
+	err := s.step.wait()
+	if env := agentMCPEnv(); env != s.env {
+		log.Info("🔌 The backend's env vars changed the MCP setup's environment, setting it up again")
+		s.env = env
+		s.client.UseAgentMCPGateway("")
+		err = s.run()
+	}
+	if err != nil {
+		return agentMCPSetup{}, fmt.Errorf("failed to fetch and store artifacts: %w", err)
+	}
+	return s.setup, nil
+}
+
+// startupStep runs one step of the start beside the others.
+type startupStep struct {
+	done chan struct{}
+	err  error
+}
+
+func startStartupStep(run func() error) *startupStep {
+	step := &startupStep{done: make(chan struct{})}
+	go func() {
+		defer close(step.done)
+		step.err = run()
+	}()
+	return step
+}
+
+// wait returns the step's error once it is done, as often as it is called.
+func (s *startupStep) wait() error {
+	<-s.done
+	return s.err
+}
+
 // fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
 // whether the backend said nothing changed since the last full download, whose files it keeps.
 func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) (bool, error) {
@@ -936,6 +1001,12 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, err
 	}
 
+	// The MCP setup and the artifact download ask the backend for other things than the env vars, so
+	// they run beside them.
+	mcpStart := startAgentMCPAndArtifacts(agentsApiClient, apiBaseURL, agentIDForAPI)
+	// A start that fails leaves no download writing.
+	defer func() { _ = mcpStart.step.wait() }()
+
 	// Fetch and set Anthropic token BEFORE initializing anything else
 	if err := fetchAndSetToken(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and set token: %w", err)
@@ -965,17 +1036,45 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		log.Info("🏠 Agent exec user configured: %s, deploying artifacts to %s", execUser, targetHomeDir)
 	}
 
-	// Before the artifact download: how the agent reaches MCP servers decides which MCP configs
-	// nairid gets.
-	mcpConfig := &agentMCPConfig{
-		setup:  setupAgentMCP(agentsApiClient, apiBaseURL, agentIDForAPI),
-		client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentIDForAPI,
-		agentType: agentType, workDir: workDir, targetHomeDir: targetHomeDir,
+	gitClient := clients.NewGitClient()
+
+	// Handle repository path and create repository context.
+	// This must happen before namespace resolution so we can derive the repo identifier.
+	repoContext, err := resolveRepositoryContext(repoPath, gitClient)
+	if err != nil {
+		return nil, err
 	}
 
-	// Fetch and store agent artifacts (rules, guidelines, instructions)
-	if err := mcpConfig.fetchArtifacts(); err != nil {
+	// If in repo mode, configure gitClient so we can fetch the repo identifier for namespacing
+	if repoContext.IsRepoMode {
+		gitClient.SetRepoPathProvider(func() string {
+			return repoContext.RepoPath
+		})
+	}
+
+	// Resolve per-instance namespace for path isolation.
+	// Prevents multiple nairid instances from corrupting each other's worktrees and state.
+	// See: https://github.com/nairiai/nairid/issues/201
+	var repoIdentifier string
+	if repoContext.IsRepoMode {
+		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
+	}
+	var agentRepos []usecases.RepoName
+	backendRepos := startStartupStep(func() error {
+		agentRepos = resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+		return nil
+	})
+	defer func() { _ = backendRepos.wait() }()
+
+	mcpSetup, err := mcpStart.wait()
+	if err != nil {
 		return nil, err
+	}
+
+	mcpConfig := &agentMCPConfig{
+		setup:  mcpSetup,
+		client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentIDForAPI,
+		agentType: agentType, workDir: workDir, targetHomeDir: targetHomeDir,
 	}
 
 	// Process rules based on agent type
@@ -1012,30 +1111,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		// Don't exit - this is not critical for agent operation
 	}
 
-	gitClient := clients.NewGitClient()
-
-	// Handle repository path and create repository context.
-	// This must happen before namespace resolution so we can derive the repo identifier.
-	repoContext, err := resolveRepositoryContext(repoPath, gitClient)
-	if err != nil {
-		return nil, err
-	}
-
-	// If in repo mode, configure gitClient so we can fetch the repo identifier for namespacing
-	if repoContext.IsRepoMode {
-		gitClient.SetRepoPathProvider(func() string {
-			return repoContext.RepoPath
-		})
-	}
-
-	// Resolve per-instance namespace for path isolation.
-	// Prevents multiple nairid instances from corrupting each other's worktrees and state.
-	// See: https://github.com/nairiai/nairid/issues/201
-	var repoIdentifier string
-	if repoContext.IsRepoMode {
-		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
-	}
-	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+	_ = backendRepos.wait()
 	if repoFolders != nil {
 		agentRepos = repoFolderNames(repoFolders)
 	}
