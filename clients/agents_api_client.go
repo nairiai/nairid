@@ -3,6 +3,8 @@ package clients
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +88,17 @@ func (c *AgentsApiClient) HasHostedKey() bool {
 // gateway serves.
 func (c *AgentsApiClient) UseAgentMCPGateway(nairidVersion string) {
 	c.agentMCPGateway = nairidVersion
+}
+
+// UsesAgentMCPGateway reports whether MCP config downloads leave out the servers the gateway serves.
+func (c *AgentsApiClient) UsesAgentMCPGateway() bool {
+	return c.agentMCPGateway != ""
+}
+
+// Identity names the backend, agent and API key the client asks as, without the key itself.
+func (c *AgentsApiClient) Identity() string {
+	keyHash := sha256.Sum256([]byte(c.apiKey))
+	return fmt.Sprintf("backend=%s agent=%s key=%s", c.baseURL, c.agentID, hex.EncodeToString(keyHash[:8]))
 }
 
 // MCPKeyResponse is the API response for an agent's key to the agent MCP gateway
@@ -456,8 +469,17 @@ func (c *AgentsApiClient) FetchAgentRepos(ctx context.Context) ([]string, error)
 	return repos, nil
 }
 
-// FetchArtifacts retrieves the list of agent artifacts from the API
-func (c *AgentsApiClient) FetchArtifacts() ([]Artifact, error) {
+// ArtifactsResponse is the artifacts list, or NotModified when the backend confirmed the
+// If-None-Match ETag. ETag is "" from a backend that sends none.
+type ArtifactsResponse struct {
+	Artifacts   []Artifact
+	ETag        string
+	NotModified bool
+}
+
+// FetchArtifacts retrieves the list of agent artifacts from the API. Given ifNoneMatch, a backend
+// whose list still has that ETag answers 304 with no body.
+func (c *AgentsApiClient) FetchArtifacts(ifNoneMatch string) (*ArtifactsResponse, error) {
 	url := fmt.Sprintf("%s/api/agents/artifacts", c.baseURL)
 
 	req, err := http.NewRequest("GET", url, nil)
@@ -472,12 +494,23 @@ func (c *AgentsApiClient) FetchArtifacts() ([]Artifact, error) {
 	if c.agentID != "" {
 		req.Header.Set("X-AGENT-ID", c.agentID)
 	}
+	// Sent as on the attachment downloads: the ETag covers how the backend renders their MCP configs.
+	if c.agentMCPGateway != "" {
+		req.Header.Set(NairidVersionHeader, c.agentMCPGateway)
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
+	}
 
 	resp, err := c.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute request: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode == http.StatusNotModified && ifNoneMatch != "" {
+		return &ArtifactsResponse{ETag: ifNoneMatch, NotModified: true}, nil
+	}
 
 	// Check for successful response
 	if resp.StatusCode != http.StatusOK {
@@ -491,7 +524,7 @@ func (c *AgentsApiClient) FetchArtifacts() ([]Artifact, error) {
 		return nil, fmt.Errorf("failed to decode response: %w", err)
 	}
 
-	return artifacts, nil
+	return &ArtifactsResponse{Artifacts: artifacts, ETag: resp.Header.Get("ETag")}, nil
 }
 
 // AgentJobsResponse represents the response from GET /api/agents/jobs

@@ -94,6 +94,10 @@ type fakeBackend struct {
 	rule           string // a rule artifact's content, none when empty
 	noMCP          bool   // the agent has no MCP servers configured
 	envVars        string // the /api/agents/env list, [] when empty
+	etag           string // the artifacts list's ETag, none when empty
+	ifNoneMatch    string // the If-None-Match of the last artifacts list request
+	ruleDownloads  int
+	ruleFails      bool // the rule's download fails
 }
 
 func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +113,14 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		reply.write(w)
 	case "/api/agents/artifacts":
+		b.ifNoneMatch = r.Header.Get("If-None-Match")
+		if b.etag != "" {
+			w.Header().Set("ETag", b.etag)
+		}
+		if b.etag != "" && b.ifNoneMatch == b.etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		var artifacts []string
 		if !b.noMCP {
 			artifacts = append(artifacts, `{"title":"MCP servers","type":"mcp_config",`+
@@ -120,6 +132,11 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(artifacts, ",") + "]"))
 	case "/api/agents/attachments/att_rule":
+		b.ruleDownloads++
+		if b.ruleFails {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		data := base64.StdEncoding.EncodeToString([]byte(b.rule))
 		_, _ = w.Write([]byte(`{"id":"att_rule","data":"` + data + `"}`))
 	case "/api/agents/env":

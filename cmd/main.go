@@ -179,38 +179,53 @@ func fetchAndApplyEnvVars(agentsApiClient *clients.AgentsApiClient, envManager *
 	return nil
 }
 
-// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally
-func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) error {
+// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
+// whether the backend said nothing changed since the last full download, whose files it keeps.
+func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) (bool, error) {
 	log.Info("📦 Fetching agent artifacts from API...")
+
+	cacheKey := artifactsCacheKey(agentsApiClient, mcpSetup)
+	response, err := agentsApiClient.FetchArtifacts(utils.ArtifactsETag(cacheKey))
+	if err != nil {
+		return false, fmt.Errorf("failed to fetch artifacts: %w", err)
+	}
+	if response.NotModified {
+		log.Info("📦 Agent artifacts unchanged since the last download (ETag %s), keeping their files", response.ETag)
+		return true, nil
+	}
+
+	// Before the folders change, so a download that stops halfway never lets a later start skip one.
+	if err := utils.ForgetArtifactsETag(); err != nil {
+		return false, err
+	}
 
 	// Clean up existing rules, MCP configs, and skills before downloading new ones
 	// This ensures stale items deleted on the server are removed locally
 	if err := utils.CleanEksecdRulesDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd rules directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd rules directory: %w", err)
 	}
 
 	if err := utils.CleanEksecdMCPDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
 	}
 
 	if err := utils.CleanEksecdSkillsDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd skills directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd skills directory: %w", err)
 	}
 
-	artifacts, err := agentsApiClient.FetchArtifacts()
-	if err != nil {
-		return fmt.Errorf("failed to fetch artifacts: %w", err)
-	}
+	artifacts := response.Artifacts
 
 	// Handle empty artifacts list
 	if len(artifacts) == 0 {
 		log.Info("📦 No artifacts configured for this agent")
-		return nil
+		rememberArtifactsETag(cacheKey, response.ETag, nil)
+		return false, nil
 	}
 
 	log.Info("📦 Found %d artifact(s) to download", len(artifacts))
 
 	// Download and store each artifact file
+	var locations []string
 	for _, artifact := range artifacts {
 		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
 
@@ -218,15 +233,35 @@ func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup a
 			log.Info("📥 Downloading artifact file to: %s", file.Location)
 
 			if err := utils.FetchAndStoreArtifact(agentsApiClient, file.AttachmentID, file.Location, mcpSetup.stdioOnly); err != nil {
-				return fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
+				return false, fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
 			}
+			locations = append(locations, file.Location)
 
 			log.Info("✅ Successfully saved artifact file: %s", file.Location)
 		}
 	}
 
 	log.Info("✅ Successfully downloaded all artifacts")
-	return nil
+	rememberArtifactsETag(cacheKey, response.ETag, locations)
+	return false, nil
+}
+
+// artifactsCacheKey is what shapes the downloaded files besides the backend's list: who asks, how
+// MCP configs are asked for and filtered, and the nairid version doing it.
+func artifactsCacheKey(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) string {
+	return fmt.Sprintf("nairid=%s %s gateway=%t stdio_only=%t",
+		core.GetVersion(), agentsApiClient.Identity(), agentsApiClient.UsesAgentMCPGateway(), mcpSetup.stdioOnly)
+}
+
+// rememberArtifactsETag records a full download so a later start can skip it, unless the backend
+// sent no ETag. Failing to record costs only that skip.
+func rememberArtifactsETag(cacheKey, etag string, locations []string) {
+	if etag == "" {
+		return
+	}
+	if err := utils.RememberArtifactsETag(cacheKey, etag, locations); err != nil {
+		log.Warn("📦 Failed to record the artifacts' ETag, the next start downloads them again: %v", err)
+	}
 }
 
 // agentMCPRetryDelays are the waits between attempts at the MCP key fetch or gateway probe.
@@ -401,7 +436,7 @@ func (c *agentMCPConfig) current() agentMCPSetup {
 func (c *agentMCPConfig) fetchArtifacts() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
+	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
 	return nil
@@ -464,7 +499,7 @@ func (c *agentMCPConfig) moveToGateway() {
 	defer c.mu.Unlock()
 	// Failing closed already made the API client ask for MCP configs without remote servers.
 	gateway := agentMCPSetup{nairi: nairiMCPEntry(c.apiBaseURL, c.agentID, key), stdioOnly: true}
-	err = fetchAndStoreArtifacts(c.client, gateway)
+	_, err = fetchAndStoreArtifacts(c.client, gateway)
 	if err == nil {
 		err = processMCPConfigs(c.agentType, c.workDir, c.targetHomeDir, gateway)
 	}
@@ -514,7 +549,7 @@ func (c *agentMCPConfig) refresh() error {
 	if c.setup == (agentMCPSetup{}) {
 		c.setup = fresh
 	}
-	if err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
+	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
 	if err := processAgentRules(c.agentType, c.workDir, c.targetHomeDir); err != nil {
