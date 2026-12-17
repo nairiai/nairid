@@ -90,7 +90,15 @@ func TestShutdown_WaitForTurnsEndsAsSoonAsTheRunningTurnEnds(t *testing.T) {
 func TestShutdown_WaitForTurnsGivesUpAtItsDeadline(t *testing.T) {
 	f := newStopFixture(t)
 	release := runBlockedTurn(t, f.handler)
-	t.Cleanup(func() { close(release) })
+	// The turn logs as it ends, so it must end before the next test swaps the logger.
+	t.Cleanup(func() {
+		close(release)
+		ended, stop := context.WithTimeout(context.Background(), 30*time.Second)
+		defer stop()
+		if !f.handler.WaitForTurns(ended) {
+			t.Error("the released turn did not end")
+		}
+	})
 
 	waiting, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer stop()
