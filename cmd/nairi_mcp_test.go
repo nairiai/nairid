@@ -95,6 +95,7 @@ type fakeBackend struct {
 	mcpDownloads   int
 	stripAsked     bool
 	rule           string // a rule artifact's content, none when empty
+	ruleLocation   string // where the rule goes, defaults to the rules folder
 	noMCP          bool   // the agent has no MCP servers configured
 	envVars        string // the /api/agents/env list, [] when empty
 	etag           string // the artifacts list's ETag, none when empty
@@ -159,8 +160,9 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 				`"files":[{"location":"~/.config/eksecd/mcp/servers.json","attachmentId":"att_mcp"}]}`)
 		}
 		if b.rule != "" {
+			location := cmp.Or(b.ruleLocation, "~/.config/eksecd/rules/style.md")
 			artifacts = append(artifacts, `{"title":"Style","type":"rule",`+
-				`"files":[{"location":"~/.config/eksecd/rules/style.md","attachmentId":"att_rule"}]}`)
+				`"files":[{"location":"`+location+`","attachmentId":"att_rule"}]}`)
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(artifacts, ",") + "]"))
 	case "/api/agents/attachments/att_rule":

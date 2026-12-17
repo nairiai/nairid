@@ -548,6 +548,9 @@ func StoreArtifact(location string, content []byte) error {
 	return nil
 }
 
+// Swapped out in tests: a privileged run can rename what mode bits forbid.
+var renameStagedArtifact = os.Rename
+
 // MoveStagedArtifact moves a downloaded artifact from staged to location, expanding ~ to the user's home.
 func MoveStagedArtifact(staged, location string) error {
 	expandedPath, err := ExpandHomeDir(location)
@@ -558,7 +561,7 @@ func MoveStagedArtifact(staged, location string) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
-	if err := os.Rename(staged, expandedPath); err == nil {
+	if err := renameStagedArtifact(staged, expandedPath); err == nil {
 		return nil
 	}
 	// A location on another filesystem than the staging folder gets a copy.

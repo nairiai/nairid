@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -550,39 +551,54 @@ func fetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID, locati
 	return StoreArtifact(location, content)
 }
 
-// A staged artifact moves to its location, through a copy when a rename can't move it.
-func TestMoveStagedArtifact(t *testing.T) {
-	tests := []struct {
-		name           string
-		lockStagingDir bool // a rename needs to change the staging folder, a copy only reads it
-	}{
-		{name: "by a rename"},
-		{name: "by a copy", lockStagingDir: true},
+func TestMoveStagedArtifact_Renames(t *testing.T) {
+	staged := stageArtifact(t)
+
+	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			staging := t.TempDir()
-			staged := filepath.Join(staging, "0")
-			if err := os.WriteFile(staged, []byte("Use tabs.\n"), 0644); err != nil {
-				t.Fatal(err)
-			}
-			if tt.lockStagingDir {
-				if err := os.Chmod(staging, 0500); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = os.Chmod(staging, 0700) })
-			}
 
-			if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
-				t.Fatal(err)
-			}
+	assertMovedArtifact(t)
+	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the staged file is still there after a rename: %v", err)
+	}
+}
 
-			content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
-			if err != nil || string(content) != "Use tabs.\n" {
-				t.Errorf("moved artifact = %q, %v; want the staged file", content, err)
-			}
-		})
+// A location on another filesystem than the staging folder can't be renamed to, so it gets a copy.
+func TestMoveStagedArtifact_CopiesWhenARenameFails(t *testing.T) {
+	staged := stageArtifact(t)
+	failRenames(t)
+
+	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMovedArtifact(t)
+}
+
+func stageArtifact(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	staged := filepath.Join(t.TempDir(), "0")
+	if err := os.WriteFile(staged, []byte("Use tabs.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return staged
+}
+
+func failRenames(t *testing.T) {
+	t.Helper()
+	renameStagedArtifact = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errors.New("invalid cross-device link")}
+	}
+	t.Cleanup(func() { renameStagedArtifact = os.Rename })
+}
+
+func assertMovedArtifact(t *testing.T) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	if err != nil || string(content) != "Use tabs.\n" {
+		t.Errorf("moved artifact = %q, %v; want the staged file", content, err)
 	}
 }
 

@@ -290,6 +290,34 @@ func TestDownload_StagesEachFileUntilAllAreIn(t *testing.T) {
 	}
 }
 
+// A store that fails partway puts back the folders and record it replaced, so a turn launched after it
+// gets the servers the agent CLI's config still has, and a restart can still skip the download.
+func TestRefresh_AFileThatFailsToMovePutsBackTheLastDownload(t *testing.T) {
+	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
+	cfg := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+	before := cfg.claudeAllowRules()
+	backend.etag = `"etag_2"`
+	backend.strippedConfig = `{"mcpServers":{` + stdioServer + `,"linear":{"type":"http","url":"https://mcp.linear.app/mcp"}}}`
+	// The MCP config moves first, then the rule can't: its folder would be the config just moved.
+	backend.ruleLocation = "~/.config/eksecd/mcp/servers.json/style.md"
+
+	if err := cfg.refresh(); err == nil {
+		t.Fatal("expected the refresh to fail on the rule")
+	}
+
+	if got := cfg.claudeAllowRules(); !reflect.DeepEqual(got, before) {
+		t.Errorf("allowed after the failed store %v, want the last download's %v", got, before)
+	}
+	assertRuleContent(t, "Use tabs.\n")
+	if left := artifactsStaged(t, "*"); len(left) != 0 {
+		t.Errorf("staging folders left behind: %v", left)
+	}
+	backend.etag = `"etag_1"`
+	if _, kept := restartAgent(t, cfg); !kept {
+		t.Error("expected a restart to keep the put-back download, its record restored")
+	}
+}
+
 // artifactsStaged globs under the artifacts' staging folders.
 func artifactsStaged(t *testing.T, pattern ...string) []string {
 	t.Helper()
@@ -303,9 +331,10 @@ func artifactsStaged(t *testing.T, pattern ...string) []string {
 
 // A refresh that moves a self-hosted agent onto the gateway allows its servers only once the agent CLI's
 // config has them, so a turn launched while the download retries, or after it failed, gets what is installed.
+// A failed move leaves no gateway use behind either: the next refresh off the gateway keeps the remote servers.
 func TestRefresh_ALaunchDuringItsRetriesGetsTheInstalledServers(t *testing.T) {
 	backend := &fakeBackend{}
-	keyReplies := []reply{unknownAgent, selfHostedKeyReply}
+	keyReplies := []reply{unknownAgent, selfHostedKeyReply, unknownAgent, selfHostedKeyReply}
 	cfg := agentRun{agentType: "claude", keyReplies: keyReplies, backend: backend}.start(t)
 	recordArtifactRetrySleeps(t)
 	before := cfg.claudeAllowRules()
@@ -326,6 +355,13 @@ func TestRefresh_ALaunchDuringItsRetriesGetsTheInstalledServers(t *testing.T) {
 	}
 	if got := cfg.claudeAllowRules(); !reflect.DeepEqual(got, before) {
 		t.Errorf("allowed after the failed refresh %v, want %v", got, before)
+	}
+	if err := cfg.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.claudeAllowRules(); backend.stripAsked || !reflect.DeepEqual(got, before) {
+		t.Errorf("after a refresh whose key lookup failed: remote servers left out %v, allowed %v; want false, %v",
+			backend.stripAsked, got, before)
 	}
 	if err := cfg.refresh(); err != nil {
 		t.Fatal(err)

@@ -33,7 +33,8 @@ type downloadedFile struct {
 	SHA256 string `json:"sha256"`
 }
 
-func artifactsETagPath() (string, error) {
+// ArtifactsETagPath is where the record of the last full download lives.
+func ArtifactsETagPath() (string, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("failed to get home directory: %w", err)
@@ -87,7 +88,7 @@ func KeptArtifacts(setup string) error {
 }
 
 func readArtifactsRecord() (*artifactsETagRecord, error) {
-	path, err := artifactsETagPath()
+	path, err := ArtifactsETagPath()
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +145,7 @@ func checkDownloadedFiles(files []downloadedFile) error {
 // ForgetArtifactsETag drops the record before the artifact folders change, so a download that
 // stops halfway never lets a later start skip one.
 func ForgetArtifactsETag() error {
-	path, err := artifactsETagPath()
+	path, err := ArtifactsETagPath()
 	if err != nil {
 		return err
 	}
@@ -176,7 +177,7 @@ func RememberArtifactsETag(version, setup, etag string, locations []string) erro
 	if err != nil {
 		return err
 	}
-	path, err := artifactsETagPath()
+	path, err := ArtifactsETagPath()
 	if err != nil {
 		return err
 	}

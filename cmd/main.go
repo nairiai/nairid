@@ -543,15 +543,17 @@ func (c *agentMCPConfig) refresh() error {
 	c.refreshMu.Lock()
 	defer c.refreshMu.Unlock()
 	// A self-hosted agent's first boot can beat its registration, get a 400 from the mcp-key route
-	// and stay off the gateway. Try it again before the download, which depends on the answer.
+	// and stay off the gateway. Try it again before the download, which depends on the answer. On a
+	// copy of the client, so a setup that never gets installed leaves the client's gateway use alone.
+	client := c.client.Copy()
 	setup := c.current()
 	if setup == (agentMCPSetup{}) {
-		setup = setupAgentMCP(c.client, c.apiBaseURL, c.agentID)
+		setup = setupAgentMCP(client, c.apiBaseURL, c.agentID)
 	}
 
 	// Outside mu, so the download's retries never hold up a turn's launch. refreshMu keeps the setup
 	// as it is until the download is stored; a failed one leaves the artifact folders as they were.
-	download, err := downloadArtifacts(c.client, setup)
+	download, err := downloadArtifacts(client, setup)
 	if err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
@@ -568,6 +570,7 @@ func (c *agentMCPConfig) refresh() error {
 	}
 	// Only now, so a launch never allows a server the agent CLI's config doesn't have yet.
 	c.setup = setup
+	c.client.UseAgentMCPGatewayOf(client)
 	if err := processSkills(c.agentType, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process skills: %w", err)
 	}

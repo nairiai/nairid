@@ -124,15 +124,16 @@ func downloadArtifacts(
 		log.Info("📦 Agent artifacts unchanged since the last download (ETag %s), keeping their files", response.ETag)
 		return download, nil
 	}
+	// Even with no artifacts: store sets the folders it replaces aside in it.
+	if download.dir, err = newArtifactsStagingDir(); err != nil {
+		return nil, err
+	}
 	if len(response.Artifacts) == 0 {
 		log.Info("📦 No artifacts configured for this agent")
 		return download, nil
 	}
 
 	log.Info("📦 Found %d artifact(s) to download", len(response.Artifacts))
-	if download.dir, err = newArtifactsStagingDir(); err != nil {
-		return nil, err
-	}
 	for _, artifact := range response.Artifacts {
 		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
 		if err := download.downloadArtifactFiles(agentsApiClient, artifact.Files, mcpSetup.stdioOnly); err != nil {
@@ -216,35 +217,21 @@ func (d *artifactsDownload) discard() {
 	}
 }
 
-// store moves the download into the artifact folders, in place of what they held, and records it.
+// store moves the download into the artifact folders, in place of what they held, and records it. If a
+// file fails to move, the folders and record it replaced come back.
 func (d *artifactsDownload) store() error {
 	if d.unchanged {
 		return nil
 	}
 	defer d.discard()
-	// Before the folders change, so a write that stops halfway never lets a later start skip or keep one.
-	if err := utils.ForgetArtifactsETag(); err != nil {
+	replaced, err := d.setAside()
+	if err != nil {
 		return err
 	}
-
-	// Stale items deleted on the server are removed locally.
-	if err := utils.CleanEksecdRulesDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd rules directory: %w", err)
-	}
-	if err := utils.CleanEksecdMCPDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
-	}
-	if err := utils.CleanEksecdSkillsDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd skills directory: %w", err)
-	}
-
-	locations := make([]string, 0, len(d.files))
-	for _, file := range d.files {
-		if err := utils.MoveStagedArtifact(file.path, file.location); err != nil {
-			return fmt.Errorf("failed to store artifact file %s: %w", file.location, err)
-		}
-		locations = append(locations, file.location)
-		log.Info("✅ Successfully saved artifact file: %s", file.location)
+	locations, err := d.install()
+	if err != nil {
+		restoreArtifacts(replaced)
+		return err
 	}
 	log.Info("✅ Successfully downloaded all artifacts")
 
@@ -253,6 +240,67 @@ func (d *artifactsDownload) store() error {
 		log.Warn("📦 Failed to record the artifacts' download, the next start downloads them again: %v", err)
 	}
 	return nil
+}
+
+// replacedArtifact is a path a download replaces whole, and where it waits meanwhile, if it existed.
+type replacedArtifact struct {
+	path  string
+	aside string
+}
+
+// setAside moves the record and the artifact folders into the staging folder. The record goes first,
+// so a store that stops halfway never lets a later start skip or keep a download.
+func (d *artifactsDownload) setAside() ([]replacedArtifact, error) {
+	var replaced []replacedArtifact
+	for i, pathOf := range []func() (string, error){
+		utils.ArtifactsETagPath, utils.GetEksecdRulesDir, utils.GetEksecdMCPDir, utils.GetEksecdSkillsDir,
+	} {
+		path, err := pathOf()
+		if err != nil {
+			restoreArtifacts(replaced)
+			return nil, err
+		}
+		item := replacedArtifact{path: path, aside: filepath.Join(d.dir, "replaced-"+strconv.Itoa(i))}
+		err = os.Rename(path, item.aside)
+		if errors.Is(err, os.ErrNotExist) {
+			item.aside = ""
+			err = nil
+		}
+		if err != nil {
+			restoreArtifacts(replaced)
+			return nil, fmt.Errorf("failed to set aside %s: %w", path, err)
+		}
+		replaced = append(replaced, item)
+	}
+	return replaced, nil
+}
+
+func (d *artifactsDownload) install() ([]string, error) {
+	locations := make([]string, 0, len(d.files))
+	for _, file := range d.files {
+		if err := utils.MoveStagedArtifact(file.path, file.location); err != nil {
+			return nil, fmt.Errorf("failed to store artifact file %s: %w", file.location, err)
+		}
+		locations = append(locations, file.location)
+		log.Info("✅ Successfully saved artifact file: %s", file.location)
+	}
+	return locations, nil
+}
+
+// restoreArtifacts drops what a failed store wrote and puts back what it set aside.
+func restoreArtifacts(replaced []replacedArtifact) {
+	for _, item := range replaced {
+		if err := os.RemoveAll(item.path); err != nil {
+			log.Error("❌ Failed to remove %s after a failed artifacts store: %v", item.path, err)
+			continue
+		}
+		if item.aside == "" {
+			continue
+		}
+		if err := os.Rename(item.aside, item.path); err != nil {
+			log.Error("❌ Failed to put back %s after a failed artifacts store: %v", item.path, err)
+		}
+	}
 }
 
 // fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
