@@ -290,6 +290,8 @@ Use these emojis to maintain consistency:
 - [ ] GitHub release created with all binaries
 - [ ] Release notes properly formatted on GitHub
 - [ ] Tags `vX.X.X` and `latest` pushed successfully
+- [ ] `rollback-pre-X.X.X` tagged and verified on every agent host before the roll
+- [ ] Oldest `rollback-pre-*` tag removed on every agent host after the soak
 
 ## Troubleshooting
 
@@ -364,9 +366,37 @@ After successful release:
 
 1. Verify release is live at `https://github.com/presmihaylov/eksecd/releases/tag/vX.X.X`
 2. Test download and installation of at least one binary
-3. Update any deployment configurations to use new version
+3. Update any deployment configurations to use new version, keeping a rollback image on every agent host (see [Rolling to the Agent Hosts](#rolling-to-the-agent-hosts))
 4. Announce release in relevant channels (if applicable)
 5. Clean up temporary directory: `rm -rf $TEMP_DIR`
+
+## Rolling to the Agent Hosts
+
+The agents run `preslavmihaylov/eksecd-docker:latest`. Once a host pulls the new `latest`, the previous image is untagged there, and the nightly 03:30 UTC `docker image prune` can delete it mid-incident. A rollback tag on Docker Hub does not protect it: the prune keeps only the host's own `latest` and `rollback-pre-*` tags.
+
+### Before Rolling
+
+On every agent host, before it pulls the new image, tag the image its agents run now:
+
+```bash
+NEW_VERSION=X.X.X  # the version being rolled out
+docker tag preslavmihaylov/eksecd-docker:latest preslavmihaylov/eksecd-docker:rollback-pre-$NEW_VERSION
+docker image ls preslavmihaylov/eksecd-docker
+```
+
+Roll only once `rollback-pre-X.X.X` is listed with the same IMAGE ID as `latest` on every host.
+
+### After the Soak
+
+Once the new version has soaked cleanly, remove the oldest rollback tag on every agent host, so tags don't pile up:
+
+```bash
+# Oldest first
+docker image ls preslavmihaylov/eksecd-docker --format '{{.Tag}}' | grep '^rollback-pre-' | sort -V
+
+# Only when more than one is listed
+docker rmi preslavmihaylov/eksecd-docker:rollback-pre-<oldest version>
+```
 
 ## Example Complete Workflow
 
