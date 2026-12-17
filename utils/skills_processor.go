@@ -131,11 +131,11 @@ func ExtractSkillNameFromFilename(filename string) string {
 	return name
 }
 
-// ExtractZipToDirectory extracts a ZIP file to the target directory
+// extractZip hands each file of a ZIP to write, at its path under targetDir.
 // Handles ZIP files with or without a single root directory, stripping the root if present
 // Prevents zip slip attacks by validating all paths stay within target directory
 // Processes in memory to avoid leaving temporary files
-func ExtractZipToDirectory(zipPath, targetDir string) error {
+func extractZip(zipPath, targetDir string, write func(path string, content []byte, perm os.FileMode) error) error {
 	// Read the entire ZIP file into memory
 	zipData, err := os.ReadFile(zipPath)
 	if err != nil {
@@ -184,13 +184,8 @@ func ExtractZipToDirectory(zipPath, targetDir string) error {
 			return fmt.Errorf("zip slip attack detected: path %s escapes target directory", targetPath)
 		}
 
-		// Create parent directories
-		if err := mkdirAllAsTargetUser(filepath.Dir(fullPath)); err != nil {
-			return fmt.Errorf("failed to create directory for %s: %w", targetPath, err)
-		}
-
 		// Extract file content
-		if err := extractZipFile(file, fullPath); err != nil {
+		if err := extractZipFile(file, fullPath, write); err != nil {
 			return fmt.Errorf("failed to extract %s: %w", targetPath, err)
 		}
 	}
@@ -244,7 +239,7 @@ func detectSingleRootDirectory(zipReader *zip.Reader) string {
 }
 
 // extractZipFile extracts a single file from a ZIP archive
-func extractZipFile(file *zip.File, targetPath string) error {
+func extractZipFile(file *zip.File, targetPath string, write func(path string, content []byte, perm os.FileMode) error) error {
 	// Open the file from ZIP
 	rc, err := file.Open()
 	if err != nil {
@@ -266,7 +261,7 @@ func extractZipFile(file *zip.File, targetPath string) error {
 	}
 
 	// Write to target path
-	if err := writeFileAsTargetUser(targetPath, content, perm); err != nil {
+	if err := write(targetPath, content, perm); err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 
@@ -285,6 +280,66 @@ func readZipEntry(r io.Reader, maxBytes int64) ([]byte, error) {
 	return content, nil
 }
 
+// deploySkills replaces skillsDir, under the home directory, with one directory per skill.
+// targetHomeDir specifies the home directory to deploy skills to.
+// If empty, uses the current user's home directory.
+func deploySkills(agentName, targetHomeDir string, skillsDir ...string) error {
+	log.Info("🎯 Processing skills for %s agent", agentName)
+
+	skillFiles, err := GetSkillFiles()
+	if err != nil {
+		return fmt.Errorf("failed to get skill files: %w", err)
+	}
+	log.Info("🎯 Found %d skill file(s) to process", len(skillFiles))
+
+	homeDir, err := resolveHomeDir(targetHomeDir)
+	if err != nil {
+		return err
+	}
+	dir := filepath.Join(append([]string{homeDir}, skillsDir...)...)
+	skillDirs := make([]string, len(skillFiles))
+	for i, skillFile := range skillFiles {
+		skillDirs[i] = filepath.Join(dir, ExtractSkillNameFromFilename(filepath.Base(skillFile)))
+	}
+
+	// Runs even with no skill files, so skills disabled on the server are removed.
+	err = replaceDirAsTargetUser(dir, skillDirs, fmt.Sprintf("%d skill(s)", len(skillFiles)), warnSkillsNotRemoved, func(w *dirWriter) error {
+		for i, skillFile := range skillFiles {
+			extractSkill(w, skillFile, skillDirs[i])
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("failed to deploy %s skills: %w", agentName, err)
+	}
+
+	log.Info("✅ Successfully processed %d skill(s) for %s", len(skillFiles), agentName)
+	return nil
+}
+
+// warnSkillsNotRemoved lets a deploy go on over a skills dir it couldn't empty, as it always has.
+func warnSkillsNotRemoved(err error) {
+	log.Info("⚠️  Failed to remove existing skills directory: %v", err)
+}
+
+// extractSkill writes one skill ZIP to its directory. A bad ZIP is logged and skipped.
+func extractSkill(w *dirWriter, skillFile, targetSkillDir string) {
+	skillName := ExtractSkillNameFromFilename(filepath.Base(skillFile))
+	skillMdPath := filepath.Join(targetSkillDir, "SKILL.md")
+	hasSkillMd := false
+	err := extractZip(skillFile, targetSkillDir, func(path string, content []byte, perm os.FileMode) error {
+		hasSkillMd = hasSkillMd || path == skillMdPath
+		return w.writeFile(path, content, perm)
+	})
+	if err != nil {
+		log.Info("⚠️  Failed to extract skill %s: %v", skillName, err)
+		return
+	}
+	if !hasSkillMd {
+		log.Info("⚠️  Missing SKILL.md in skill %s", skillName)
+	}
+}
+
 // ClaudeCodeSkillsProcessor handles skills processing for Claude Code
 type ClaudeCodeSkillsProcessor struct{}
 
@@ -293,82 +348,9 @@ func NewClaudeCodeSkillsProcessor() *ClaudeCodeSkillsProcessor {
 	return &ClaudeCodeSkillsProcessor{}
 }
 
-// ProcessSkills implements SkillsProcessor for Claude Code
-// targetHomeDir specifies the home directory to deploy skills to.
-// If empty, uses the current user's home directory.
+// ProcessSkills implements SkillsProcessor for Claude Code, deploying to ~/.claude/skills/
 func (p *ClaudeCodeSkillsProcessor) ProcessSkills(targetHomeDir string) error {
-	log.Info("🎯 Processing skills for Claude Code agent")
-
-	// Get skill files from nairid directory
-	skillFiles, err := GetSkillFiles()
-	if err != nil {
-		return fmt.Errorf("failed to get skill files: %w", err)
-	}
-
-	log.Info("🎯 Found %d skill file(s) to process", len(skillFiles))
-
-	// Determine home directory for Claude Code skills
-	homeDir := targetHomeDir
-	if homeDir == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-	}
-
-	log.Info("🎯 Deploying skills to home directory: %s", homeDir)
-
-	// Target directory: ~/.claude/skills/
-	claudeSkillsDir := filepath.Join(homeDir, ".claude", "skills")
-
-	// Clean up existing skills directory to avoid stale skills.
-	// Must run even when skillFiles is empty so that skills disabled on the
-	// server (leaving zero skills enabled) are removed from the container.
-	log.Info("🎯 Cleaning Claude Code skills directory: %s", claudeSkillsDir)
-	if err := removeAllAsTargetUser(claudeSkillsDir); err != nil && !os.IsNotExist(err) {
-		log.Info("⚠️  Failed to remove existing skills directory: %v", err)
-	}
-
-	// Create fresh skills directory
-	if err := mkdirAllAsTargetUser(claudeSkillsDir); err != nil {
-		return fmt.Errorf("failed to create Claude skills directory: %w", err)
-	}
-
-	if len(skillFiles) == 0 {
-		log.Info("🎯 No skills to extract; skills directory cleaned")
-		return nil
-	}
-
-	// Extract each skill ZIP to its own directory
-	for _, skillFile := range skillFiles {
-		fileName := filepath.Base(skillFile)
-		skillName := ExtractSkillNameFromFilename(fileName)
-		targetSkillDir := filepath.Join(claudeSkillsDir, skillName)
-
-		log.Info("🎯 Extracting skill: %s -> %s", fileName, targetSkillDir)
-
-		// Create skill directory
-		if err := mkdirAllAsTargetUser(targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to create skill directory %s: %v", targetSkillDir, err)
-			continue
-		}
-
-		// Extract ZIP to skill directory
-		if err := ExtractZipToDirectory(skillFile, targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to extract skill %s: %v", skillName, err)
-			continue
-		}
-
-		// Verify SKILL.md exists
-		skillMdPath := filepath.Join(targetSkillDir, "SKILL.md")
-		if _, err := os.Stat(skillMdPath); os.IsNotExist(err) {
-			log.Info("⚠️  Missing SKILL.md in skill %s", skillName)
-		}
-	}
-
-	log.Info("✅ Successfully processed %d skill(s) for Claude Code", len(skillFiles))
-	return nil
+	return deploySkills("Claude Code", targetHomeDir, ".claude", "skills")
 }
 
 // OpenCodeSkillsProcessor handles skills processing for OpenCode
@@ -379,82 +361,9 @@ func NewOpenCodeSkillsProcessor() *OpenCodeSkillsProcessor {
 	return &OpenCodeSkillsProcessor{}
 }
 
-// ProcessSkills implements SkillsProcessor for OpenCode
-// targetHomeDir specifies the home directory to deploy skills to.
-// If empty, uses the current user's home directory.
+// ProcessSkills implements SkillsProcessor for OpenCode, deploying to ~/.config/opencode/skill/
 func (p *OpenCodeSkillsProcessor) ProcessSkills(targetHomeDir string) error {
-	log.Info("🎯 Processing skills for OpenCode agent")
-
-	// Get skill files from nairid directory
-	skillFiles, err := GetSkillFiles()
-	if err != nil {
-		return fmt.Errorf("failed to get skill files: %w", err)
-	}
-
-	log.Info("🎯 Found %d skill file(s) to process", len(skillFiles))
-
-	// Determine home directory for OpenCode skills
-	homeDir := targetHomeDir
-	if homeDir == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-	}
-
-	log.Info("🎯 Deploying skills to home directory: %s", homeDir)
-
-	// Target directory: ~/.config/opencode/skill/
-	opencodeSkillsDir := filepath.Join(homeDir, ".config", "opencode", "skill")
-
-	// Clean up existing skills directory to avoid stale skills.
-	// Must run even when skillFiles is empty so that skills disabled on the
-	// server (leaving zero skills enabled) are removed from the container.
-	log.Info("🎯 Cleaning OpenCode skills directory: %s", opencodeSkillsDir)
-	if err := removeAllAsTargetUser(opencodeSkillsDir); err != nil && !os.IsNotExist(err) {
-		log.Info("⚠️  Failed to remove existing skills directory: %v", err)
-	}
-
-	// Create fresh skills directory with correct ownership
-	if err := mkdirAllAsTargetUser(opencodeSkillsDir); err != nil {
-		return fmt.Errorf("failed to create OpenCode skills directory: %w", err)
-	}
-
-	if len(skillFiles) == 0 {
-		log.Info("🎯 No skills to extract; skills directory cleaned")
-		return nil
-	}
-
-	// Extract each skill ZIP to its own directory
-	for _, skillFile := range skillFiles {
-		fileName := filepath.Base(skillFile)
-		skillName := ExtractSkillNameFromFilename(fileName)
-		targetSkillDir := filepath.Join(opencodeSkillsDir, skillName)
-
-		log.Info("🎯 Extracting skill: %s -> %s", fileName, targetSkillDir)
-
-		// Create skill directory with correct ownership
-		if err := mkdirAllAsTargetUser(targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to create skill directory %s: %v", targetSkillDir, err)
-			continue
-		}
-
-		// Extract ZIP to skill directory
-		if err := ExtractZipToDirectory(skillFile, targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to extract skill %s: %v", skillName, err)
-			continue
-		}
-
-		// Verify SKILL.md exists
-		skillMdPath := filepath.Join(targetSkillDir, "SKILL.md")
-		if _, err := os.Stat(skillMdPath); os.IsNotExist(err) {
-			log.Info("⚠️  Missing SKILL.md in skill %s", skillName)
-		}
-	}
-
-	log.Info("✅ Successfully processed %d skill(s) for OpenCode", len(skillFiles))
-	return nil
+	return deploySkills("OpenCode", targetHomeDir, ".config", "opencode", "skill")
 }
 
 // CodexSkillsProcessor handles skills processing for Codex
@@ -465,82 +374,9 @@ func NewCodexSkillsProcessor() *CodexSkillsProcessor {
 	return &CodexSkillsProcessor{}
 }
 
-// ProcessSkills implements SkillsProcessor for Codex
-// targetHomeDir specifies the home directory to deploy skills to.
-// If empty, uses the current user's home directory.
+// ProcessSkills implements SkillsProcessor for Codex, deploying to ~/.codex/skills/
 func (p *CodexSkillsProcessor) ProcessSkills(targetHomeDir string) error {
-	log.Info("🎯 Processing skills for Codex agent")
-
-	// Get skill files from nairid directory
-	skillFiles, err := GetSkillFiles()
-	if err != nil {
-		return fmt.Errorf("failed to get skill files: %w", err)
-	}
-
-	log.Info("🎯 Found %d skill file(s) to process", len(skillFiles))
-
-	// Determine home directory for Codex skills
-	homeDir := targetHomeDir
-	if homeDir == "" {
-		var err error
-		homeDir, err = os.UserHomeDir()
-		if err != nil {
-			return fmt.Errorf("failed to get home directory: %w", err)
-		}
-	}
-
-	log.Info("🎯 Deploying skills to home directory: %s", homeDir)
-
-	// Target directory: ~/.codex/skills/
-	codexSkillsDir := filepath.Join(homeDir, ".codex", "skills")
-
-	// Clean up existing skills directory to avoid stale skills.
-	// Must run even when skillFiles is empty so that skills disabled on the
-	// server (leaving zero skills enabled) are removed from the container.
-	log.Info("🎯 Cleaning Codex skills directory: %s", codexSkillsDir)
-	if err := removeAllAsTargetUser(codexSkillsDir); err != nil && !os.IsNotExist(err) {
-		log.Info("⚠️  Failed to remove existing skills directory: %v", err)
-	}
-
-	// Create fresh skills directory
-	if err := mkdirAllAsTargetUser(codexSkillsDir); err != nil {
-		return fmt.Errorf("failed to create Codex skills directory: %w", err)
-	}
-
-	if len(skillFiles) == 0 {
-		log.Info("🎯 No skills to extract; skills directory cleaned")
-		return nil
-	}
-
-	// Extract each skill ZIP to its own directory
-	for _, skillFile := range skillFiles {
-		fileName := filepath.Base(skillFile)
-		skillName := ExtractSkillNameFromFilename(fileName)
-		targetSkillDir := filepath.Join(codexSkillsDir, skillName)
-
-		log.Info("🎯 Extracting skill: %s -> %s", fileName, targetSkillDir)
-
-		// Create skill directory
-		if err := mkdirAllAsTargetUser(targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to create skill directory %s: %v", targetSkillDir, err)
-			continue
-		}
-
-		// Extract ZIP to skill directory
-		if err := ExtractZipToDirectory(skillFile, targetSkillDir); err != nil {
-			log.Info("⚠️  Failed to extract skill %s: %v", skillName, err)
-			continue
-		}
-
-		// Verify SKILL.md exists
-		skillMdPath := filepath.Join(targetSkillDir, "SKILL.md")
-		if _, err := os.Stat(skillMdPath); os.IsNotExist(err) {
-			log.Info("⚠️  Missing SKILL.md in skill %s", skillName)
-		}
-	}
-
-	log.Info("✅ Successfully processed %d skill(s) for Codex", len(skillFiles))
-	return nil
+	return deploySkills("Codex", targetHomeDir, ".codex", "skills")
 }
 
 // NoOpSkillsProcessor is a no-op implementation for agents that don't support skills

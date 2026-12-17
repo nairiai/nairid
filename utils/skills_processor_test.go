@@ -77,7 +77,7 @@ func TestExtractSkillNameFromFilename(t *testing.T) {
 	}
 }
 
-func TestExtractZipToDirectory(t *testing.T) {
+func TestExtractZip(t *testing.T) {
 	tests := []struct {
 		name           string
 		zipStructure   map[string]string // path -> content
@@ -189,7 +189,7 @@ func TestExtractZipToDirectory(t *testing.T) {
 			}
 
 			// Extract the ZIP
-			err = ExtractZipToDirectory(zipPath, extractDir)
+			err = extractZipDirectly(zipPath, extractDir)
 
 			// Check for expected errors
 			if tt.shouldFail {
@@ -202,7 +202,7 @@ func TestExtractZipToDirectory(t *testing.T) {
 			}
 
 			if err != nil {
-				t.Fatalf("ExtractZipToDirectory failed: %v", err)
+				t.Fatalf("extractZipDirectly failed: %v", err)
 			}
 
 			// Verify extracted files
@@ -314,7 +314,7 @@ func TestDetectSingleRootDirectory(t *testing.T) {
 	}
 }
 
-func TestExtractZipToDirectory_PreservesExecutePermission(t *testing.T) {
+func TestExtractZip_PreservesExecutePermission(t *testing.T) {
 	// Ensure AGENT_EXEC_USER is unset so we use direct file writes
 	_ = os.Unsetenv("AGENT_EXEC_USER")
 
@@ -355,8 +355,8 @@ func TestExtractZipToDirectory_PreservesExecutePermission(t *testing.T) {
 	_ = zipFile.Close()
 
 	// Extract the ZIP
-	if err := ExtractZipToDirectory(zipPath, extractDir); err != nil {
-		t.Fatalf("ExtractZipToDirectory failed: %v", err)
+	if err := extractZipDirectly(zipPath, extractDir); err != nil {
+		t.Fatalf("extractZipDirectly failed: %v", err)
 	}
 
 	// Verify the regular file does NOT have execute permission
@@ -427,7 +427,7 @@ func TestReadZipEntry_AtLimitPassesAndOneByteOverRejected(t *testing.T) {
 	}
 }
 
-func TestExtractZipToDirectory_EntryOverCapRejectedWithBoundedMemory(t *testing.T) {
+func TestExtractZip_EntryOverCapRejectedWithBoundedMemory(t *testing.T) {
 	tmpDir := t.TempDir()
 	zipPath := filepath.Join(tmpDir, "test.zip")
 	extractDir := filepath.Join(tmpDir, "extract")
@@ -436,7 +436,7 @@ func TestExtractZipToDirectory_EntryOverCapRejectedWithBoundedMemory(t *testing.
 	runtime.GC()
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
-	err := ExtractZipToDirectory(zipPath, extractDir)
+	err := extractZipDirectly(zipPath, extractDir)
 	runtime.ReadMemStats(&after)
 
 	if err == nil || !contains(err.Error(), "more than 64 MB") {
