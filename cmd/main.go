@@ -80,6 +80,8 @@ type CmdRunner struct {
 	// woke tells the connection loop the machine woke from a pause; it holds at most one wake.
 	woke chan struct{}
 
+	idleReporter *handlers.IdleReporter
+
 	// Worktree pool for fast worktree acquisition
 	poolCtx    context.Context
 	poolCancel context.CancelFunc
@@ -1095,6 +1097,16 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Wire up the job evictor so MessageHandler can signal dispatcher to stop failed jobs
 	cr.messageHandler.SetJobEvictor(cr.dispatcher)
 
+	cr.idleReporter = handlers.NewIdleReporter(handlers.IdleSources{
+		RunningTurns:   messageHandler.RunningTurns,
+		QueuedMessages: cr.dispatcher.PendingMessages,
+		Outbox:         appState.OutboxCount,
+	})
+	cr.dispatcher.SetIdleReporter(cr.idleReporter)
+	messageHandler.SetIdleReporter(cr.idleReporter)
+	messageSender.SetIdleReporter(cr.idleReporter)
+	cr.idleReporter.Start(context.Background())
+
 	// Initialize worktree pool if concurrency enabled and in repo mode
 	// Note: repoContext is already set above, we just refresh it here
 	var worktreePool *usecases.WorktreePool
@@ -1669,6 +1681,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 	err = socketClient.On("connect", func(args ...any) {
 		log.Info("✅ Connected to Socket.IO server, socket ID: %s", socketClient.Id())
 		cr.connectionState.SetConnected(true)
+		cr.idleReporter.Connected(socketClient)
 		connected <- true
 	})
 	utils.AssertInvariant(err == nil, fmt.Sprintf("Failed to set up connect handler: %v", err))
@@ -1682,6 +1695,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 	err = socketClient.On("disconnect", func(args ...any) {
 		log.Info("🔌 Socket.IO disconnected: %v", args)
 		cr.connectionState.SetConnected(false)
+		cr.idleReporter.Disconnected(socketClient)
 
 		// Send disconnect error to trigger reconnection
 		reason := "unknown"
@@ -1898,6 +1912,7 @@ func (cr *CmdRunner) startPingRoutine(ctx context.Context, socketClient *socket.
 					}
 					return
 				}
+				cr.idleReporter.Resend()
 			}
 		}
 	}()

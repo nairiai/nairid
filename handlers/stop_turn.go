@@ -227,8 +227,10 @@ var errLeftForPoller = errors.New("reply left for the poller")
 // during the preparation still ends it.
 func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(ctx context.Context) error) {
 	turn := mh.turns.Begin(jobID)
+	mh.idleReporter.Changed()
 	err := handle(turn.ctx)
 	stopPressed := mh.turns.End(jobID, turn)
+	mh.idleReporter.Changed()
 	if mh.turns.takeReleased(jobID) {
 		defer mh.forgetJob(jobID)
 	}
