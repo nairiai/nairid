@@ -550,6 +550,42 @@ func fetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID, locati
 	return StoreArtifact(location, content)
 }
 
+// A staged artifact moves to its location, through a copy when a rename can't move it.
+func TestMoveStagedArtifact(t *testing.T) {
+	tests := []struct {
+		name           string
+		lockStagingDir bool // a rename needs to change the staging folder, a copy only reads it
+	}{
+		{name: "by a rename"},
+		{name: "by a copy", lockStagingDir: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			staging := t.TempDir()
+			staged := filepath.Join(staging, "0")
+			if err := os.WriteFile(staged, []byte("Use tabs.\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			if tt.lockStagingDir {
+				if err := os.Chmod(staging, 0500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(staging, 0700) })
+			}
+
+			if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+				t.Fatal(err)
+			}
+
+			content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+			if err != nil || string(content) != "Use tabs.\n" {
+				t.Errorf("moved artifact = %q, %v; want the staged file", content, err)
+			}
+		})
+	}
+}
+
 func TestFetchAndStoreArtifact_Success(t *testing.T) {
 	// Create mock API server
 	markdownContent := "# Test Artifact\nThis is a test rule."

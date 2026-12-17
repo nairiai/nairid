@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strconv"
 	"time"
 
 	"nairid/clients"
@@ -28,12 +31,25 @@ var (
 	artifactRetryJitter = equalJitter
 	// artifactsRetryInterval is how often a start that kept the last download tries again.
 	artifactsRetryInterval = time.Minute
+	artifactsRetryWait     = waitUnlessDone
 )
 
 // equalJitter is a wait between half of d and d, so agents one failure hit together don't retry together.
 func equalJitter(d time.Duration) time.Duration {
 	half := d / 2
 	return half + rand.N(d-half+1)
+}
+
+// waitUnlessDone waits d and reports whether ctx is still live.
+func waitUnlessDone(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // isTransientArtifactError is a failure that can pass: a request that got no answer, or a 429 or 5xx.
@@ -77,18 +93,19 @@ func artifactsSetup(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPS
 		agentsApiClient.Identity(), agentsApiClient.UsesAgentMCPGateway(), mcpSetup.stdioOnly)
 }
 
-type artifactFile struct {
+type stagedArtifact struct {
 	location string
-	content  []byte
+	path     string
 }
 
-// artifactsDownload is the backend's artifacts, downloaded in full before any is written, so a failed
-// download leaves the artifact folders as they were.
+// artifactsDownload is the backend's artifacts, each written to a private staging folder as it arrives,
+// so one at a time is held in memory and a failed download leaves the artifact folders as they were.
 type artifactsDownload struct {
 	setup     string
 	etag      string
-	unchanged bool // the backend confirmed the last full download, whose files stay
-	files     []artifactFile
+	unchanged bool   // the backend confirmed the last full download, whose files stay
+	dir       string // the staging folder, removed once stored or failed
+	files     []stagedArtifact
 }
 
 // downloadArtifacts fetches the artifact list and every file in it, retrying failures that can pass.
@@ -98,13 +115,7 @@ func downloadArtifacts(
 	log.Info("📦 Fetching agent artifacts from API...")
 
 	setup := artifactsSetup(agentsApiClient, mcpSetup)
-	ifNoneMatch := utils.ArtifactsETag(core.GetVersion(), setup)
-	var response *clients.ArtifactsResponse
-	err := retryArtifactRequest("Fetching the artifact list", func() error {
-		var err error
-		response, err = agentsApiClient.FetchArtifacts(ifNoneMatch)
-		return err
-	})
+	response, err := fetchArtifactList(agentsApiClient, setup)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch artifacts: %w", err)
 	}
@@ -119,18 +130,68 @@ func downloadArtifacts(
 	}
 
 	log.Info("📦 Found %d artifact(s) to download", len(response.Artifacts))
+	if download.dir, err = newArtifactsStagingDir(); err != nil {
+		return nil, err
+	}
 	for _, artifact := range response.Artifacts {
 		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
-		for _, file := range artifact.Files {
-			log.Info("📥 Downloading artifact file to: %s", file.Location)
-			content, err := downloadArtifactFile(agentsApiClient, file, mcpSetup.stdioOnly)
-			if err != nil {
-				return nil, fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
-			}
-			download.files = append(download.files, artifactFile{location: file.Location, content: content})
+		if err := download.downloadArtifactFiles(agentsApiClient, artifact.Files, mcpSetup.stdioOnly); err != nil {
+			download.discard()
+			return nil, err
 		}
 	}
 	return download, nil
+}
+
+// fetchArtifactList asks with the recorded ETag only while the files still match it: a turn can edit
+// them while a retry waits, and a 304 would keep the edits.
+func fetchArtifactList(agentsApiClient *clients.AgentsApiClient, setup string) (*clients.ArtifactsResponse, error) {
+	var response *clients.ArtifactsResponse
+	err := retryArtifactRequest("Fetching the artifact list", func() error {
+		ifNoneMatch := utils.ArtifactsETag(core.GetVersion(), setup)
+		var err error
+		response, err = agentsApiClient.FetchArtifacts(ifNoneMatch)
+		if err == nil && response.NotModified && utils.ArtifactsETag(core.GetVersion(), setup) != ifNoneMatch {
+			response, err = agentsApiClient.FetchArtifacts("")
+		}
+		return err
+	})
+	return response, err
+}
+
+// newArtifactsStagingDir sits beside the artifact folders, so a file moves into place without a copy.
+func newArtifactsStagingDir() (string, error) {
+	rulesDir, err := utils.GetEksecdRulesDir()
+	if err != nil {
+		return "", err
+	}
+	parent := filepath.Dir(rulesDir)
+	if err := os.MkdirAll(parent, 0755); err != nil {
+		return "", fmt.Errorf("failed to create %s: %w", parent, err)
+	}
+	dir, err := os.MkdirTemp(parent, ".artifacts-download-")
+	if err != nil {
+		return "", fmt.Errorf("failed to create a staging folder for the artifacts: %w", err)
+	}
+	return dir, nil
+}
+
+func (d *artifactsDownload) downloadArtifactFiles(
+	agentsApiClient *clients.AgentsApiClient, files []clients.ArtifactFile, stdioOnly bool,
+) error {
+	for _, file := range files {
+		log.Info("📥 Downloading artifact file to: %s", file.Location)
+		content, err := downloadArtifactFile(agentsApiClient, file, stdioOnly)
+		if err != nil {
+			return fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
+		}
+		staged := filepath.Join(d.dir, strconv.Itoa(len(d.files)))
+		if err := os.WriteFile(staged, content, 0644); err != nil {
+			return fmt.Errorf("failed to stage artifact file %s: %w", file.Location, err)
+		}
+		d.files = append(d.files, stagedArtifact{location: file.Location, path: staged})
+	}
+	return nil
 }
 
 func downloadArtifactFile(
@@ -145,11 +206,22 @@ func downloadArtifactFile(
 	return content, err
 }
 
-// store puts the download in the artifact folders, in place of what they held, and records it.
+// discard removes the staging folder and whatever store did not move out of it.
+func (d *artifactsDownload) discard() {
+	if d.dir == "" {
+		return
+	}
+	if err := os.RemoveAll(d.dir); err != nil {
+		log.Warn("📦 Failed to remove the artifacts' staging folder %s: %v", d.dir, err)
+	}
+}
+
+// store moves the download into the artifact folders, in place of what they held, and records it.
 func (d *artifactsDownload) store() error {
 	if d.unchanged {
 		return nil
 	}
+	defer d.discard()
 	// Before the folders change, so a write that stops halfway never lets a later start skip or keep one.
 	if err := utils.ForgetArtifactsETag(); err != nil {
 		return err
@@ -168,7 +240,7 @@ func (d *artifactsDownload) store() error {
 
 	locations := make([]string, 0, len(d.files))
 	for _, file := range d.files {
-		if err := utils.StoreArtifact(file.location, file.content); err != nil {
+		if err := utils.MoveStagedArtifact(file.path, file.location); err != nil {
 			return fmt.Errorf("failed to store artifact file %s: %w", file.location, err)
 		}
 		locations = append(locations, file.location)
@@ -194,10 +266,7 @@ func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup a
 	return download.unchanged, download.store()
 }
 
-// keepLastArtifacts reports whether a start goes on with the last full download after its own failed with
-// err. Only a failure that outlasted its retries counts, and only while the artifact folders hold that
-// download as written, made for this agent and MCP setup. Without one the start fails, as before: nairid
-// can't tell which artifacts the agent's work needs.
+// After failures that can pass, a start goes on only with an intact download for this agent and MCP setup.
 func keepLastArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup, err error) bool {
 	if !isTransientArtifactError(err) {
 		return false
@@ -206,27 +275,36 @@ func keepLastArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentM
 		log.Error("❌ Failed to download the agent's artifacts, with no earlier download to start with: %v", keptErr)
 		return false
 	}
-	log.Error("❌ Failed to download the agent's artifacts, starting with the last download and retrying every %s: %v",
-		artifactsRetryInterval, err)
+	log.Error("❌ Failed to download the agent's artifacts, starting with the last download and retrying in %s: %v",
+		nextArtifactsRetry(artifactsRetryDeadline(err)).Round(time.Second), err)
 	return true
 }
 
-// retryKeptArtifacts refreshes the agent config every artifactsRetryInterval until it goes through, after a
-// start kept the last download. The backend asks for a refresh only when the config changes.
-func (c *agentMCPConfig) retryKeptArtifacts(ctx context.Context) {
-	ticker := time.NewTicker(artifactsRetryInterval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
+// artifactsRetryDeadline is when the backend asked to be tried again, if it did.
+func artifactsRetryDeadline(err error) time.Time {
+	var statusErr *clients.StatusError
+	if errors.As(err, &statusErr) && statusErr.RetryAfter > 0 {
+		return time.Now().Add(statusErr.RetryAfter)
+	}
+	return time.Time{}
+}
+
+// nextArtifactsRetry is artifactsRetryInterval, or longer when the backend asked to be left until notBefore.
+func nextArtifactsRetry(notBefore time.Time) time.Duration {
+	return max(artifactsRetryInterval, time.Until(notBefore))
+}
+
+// retryKeptArtifacts refreshes the agent config until it goes through, after a start kept the last
+// download. The backend asks for a refresh only when the config changes.
+func (c *agentMCPConfig) retryKeptArtifacts(ctx context.Context, notBefore time.Time) {
+	for artifactsRetryWait(ctx, nextArtifactsRetry(notBefore)) {
+		err := c.refresh()
+		if err == nil {
+			log.Info("✅ Downloaded the agent's artifacts after the start kept the last ones, new turns use them")
 			return
-		case <-ticker.C:
 		}
-		if err := c.refresh(); err != nil {
-			log.Error("❌ Still on the last downloaded artifacts, retrying in %s: %v", artifactsRetryInterval, err)
-			continue
-		}
-		log.Info("✅ Downloaded the agent's artifacts after the start kept the last ones, new turns use them")
-		return
+		notBefore = artifactsRetryDeadline(err)
+		log.Error("❌ Still on the last downloaded artifacts, retrying in %s: %v",
+			nextArtifactsRetry(notBefore).Round(time.Second), err)
 	}
 }

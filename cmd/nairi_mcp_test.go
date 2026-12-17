@@ -104,6 +104,7 @@ type fakeBackend struct {
 	listFailures   []reply // what the next artifacts list requests get, before the list
 	ruleFailures   []reply // what the next rule downloads get, before the rule
 	retryAfter     string  // the Retry-After sent with each failure, none when empty
+	onList         func()  // runs as each artifacts list request arrives
 }
 
 // fail answers with the first of failures and drops it, if any is left. Dropped before the answer,
@@ -138,6 +139,9 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 		reply.write(w)
 	case "/api/agents/artifacts":
 		b.listCalls++
+		if b.onList != nil {
+			b.onList()
+		}
 		if b.fail(w, &b.listFailures) {
 			return
 		}
@@ -222,6 +226,19 @@ func recordArtifactRetrySleeps(t *testing.T) *[]time.Duration {
 	artifactRetryJitter = func(d time.Duration) time.Duration { return d }
 	t.Cleanup(func() { artifactRetrySleep, artifactRetryJitter = time.Sleep, equalJitter })
 	return &slept
+}
+
+// recordKeptArtifactsWaits makes the waits between refreshes of a kept download instant and returns
+// them, to the second.
+func recordKeptArtifactsWaits(t *testing.T) *[]time.Duration {
+	t.Helper()
+	waits := []time.Duration{}
+	artifactsRetryWait = func(ctx context.Context, d time.Duration) bool {
+		waits = append(waits, d.Round(time.Second))
+		return ctx.Err() == nil
+	}
+	t.Cleanup(func() { artifactsRetryWait = waitUnlessDone })
+	return &waits
 }
 
 type setupAgentMCPCase struct {

@@ -196,10 +196,11 @@ type agentMCPStart struct {
 	setup      agentMCPSetup
 	step       *startupStep
 	// How long the last run took, for the start's report.
-	mcpTook         time.Duration
-	artifactsTook   time.Duration
-	artifactsCached bool
-	artifactsKept   bool // the download failed, and the start goes on with the last one
+	mcpTook          time.Duration
+	artifactsTook    time.Duration
+	artifactsCached  bool
+	artifactsKept    bool      // the download failed, and the start goes on with the last one
+	artifactsRetryAt time.Time // when the backend asked a kept download to be tried again, if it did
 }
 
 func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) *agentMCPStart {
@@ -218,6 +219,7 @@ func (s *agentMCPStart) run() error {
 	s.artifactsKept = err != nil && keepLastArtifacts(s.client, s.setup, err)
 	s.artifactsTook = time.Since(started)
 	if s.artifactsKept {
+		s.artifactsRetryAt = artifactsRetryDeadline(err)
 		return nil
 	}
 	return err
@@ -542,17 +544,10 @@ func (c *agentMCPConfig) refresh() error {
 	defer c.refreshMu.Unlock()
 	// A self-hosted agent's first boot can beat its registration, get a 400 from the mcp-key route
 	// and stay off the gateway. Try it again before the download, which depends on the answer.
-	var fresh agentMCPSetup
-	if c.current() == (agentMCPSetup{}) {
-		fresh = setupAgentMCP(c.client, c.apiBaseURL, c.agentID)
+	setup := c.current()
+	if setup == (agentMCPSetup{}) {
+		setup = setupAgentMCP(c.client, c.apiBaseURL, c.agentID)
 	}
-
-	c.mu.Lock()
-	if c.setup == (agentMCPSetup{}) {
-		c.setup = fresh
-	}
-	setup := c.setup
-	c.mu.Unlock()
 
 	// Outside mu, so the download's retries never hold up a turn's launch. refreshMu keeps the setup
 	// as it is until the download is stored; a failed one leaves the artifact folders as they were.
@@ -568,9 +563,11 @@ func (c *agentMCPConfig) refresh() error {
 	if err := processAgentRules(c.agentType, c.workDir, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process agent rules: %w", err)
 	}
-	if err := processMCPConfigs(c.agentType, c.workDir, c.targetHomeDir, c.setup); err != nil {
+	if err := processMCPConfigs(c.agentType, c.workDir, c.targetHomeDir, setup); err != nil {
 		return fmt.Errorf("failed to process MCP configs: %w", err)
 	}
+	// Only now, so a launch never allows a server the agent CLI's config doesn't have yet.
+	c.setup = setup
 	if err := processSkills(c.agentType, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process skills: %w", err)
 	}
@@ -1258,7 +1255,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Started last: they download the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 	if mcpStart.artifactsKept {
-		go mcpConfig.retryKeptArtifacts(context.Background())
+		go mcpConfig.retryKeptArtifacts(context.Background(), mcpStart.artifactsRetryAt)
 	}
 
 	cr.startup.init = time.Since(initStarted)

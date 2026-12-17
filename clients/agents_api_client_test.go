@@ -324,16 +324,18 @@ func TestFetchArtifacts_ConditionalOnTheLastETag(t *testing.T) {
 
 // nairid retries what can pass: no answer, a 429 or a 5xx. It needs the status and Retry-After of a
 // failed answer, and to tell a body lost on the way from one that is not the expected JSON.
+type artifactFailureCase struct {
+	name           string
+	handler        http.HandlerFunc
+	wantStatus     int
+	wantRetryAfter time.Duration
+	wantTransient  bool
+	wantNoAnswer   bool
+}
+
 func TestArtifactDownloads_SayWhetherAFailureCanPass(t *testing.T) {
 	edgePage := "<html>" + strings.Repeat("x", 4096) + "</html>"
-	tests := []struct {
-		name           string
-		handler        http.HandlerFunc
-		wantStatus     int
-		wantRetryAfter time.Duration
-		wantTransient  bool
-		wantNoAnswer   bool
-	}{
+	tests := []artifactFailureCase{
 		{
 			name: "an edge's 502",
 			handler: func(w http.ResponseWriter, _ *http.Request) {
@@ -374,27 +376,30 @@ func TestArtifactDownloads_SayWhetherAFailureCanPass(t *testing.T) {
 			defer ts.Close()
 			client := NewAgentsApiClient("sys_test", ts.URL, "ag_123")
 
-			_, attachmentErr := client.FetchAttachment("att_1")
-			_, listErr := client.FetchArtifacts("")
-			for _, err := range []error{attachmentErr, listErr} {
-				var statusErr *StatusError
-				isStatus := errors.As(err, &statusErr)
-				noAnswer := errors.Is(err, ErrRequestFailed)
-				if err == nil || noAnswer != tt.wantNoAnswer || isStatus != (tt.wantStatus != 0) {
-					t.Fatalf("error = %v, want status %d, no answer %v", err, tt.wantStatus, tt.wantNoAnswer)
-				}
-				if !isStatus {
-					continue
-				}
-				if statusErr.Code != tt.wantStatus || statusErr.RetryAfter != tt.wantRetryAfter ||
-					statusErr.Transient() != tt.wantTransient || len(statusErr.Body) > maxStatusErrorBody {
-					t.Errorf("StatusError = %d, Retry-After %s, transient %v, %d body bytes; "+
-						"want %d, %s, %v, at most %d",
-						statusErr.Code, statusErr.RetryAfter, statusErr.Transient(), len(statusErr.Body),
-						tt.wantStatus, tt.wantRetryAfter, tt.wantTransient, maxStatusErrorBody)
-				}
-			}
+			_, err := client.FetchAttachment("att_1")
+			assertArtifactFailure(t, "FetchAttachment", err, tt)
+			_, err = client.FetchArtifacts("")
+			assertArtifactFailure(t, "FetchArtifacts", err, tt)
 		})
+	}
+}
+
+func assertArtifactFailure(t *testing.T, call string, err error, want artifactFailureCase) {
+	t.Helper()
+	var statusErr *StatusError
+	isStatus := errors.As(err, &statusErr)
+	if noAnswer := errors.Is(err, ErrRequestFailed); err == nil || noAnswer != want.wantNoAnswer ||
+		isStatus != (want.wantStatus != 0) {
+		t.Fatalf("%s() = %v, want status %d, no answer %v", call, err, want.wantStatus, want.wantNoAnswer)
+	}
+	if !isStatus {
+		return
+	}
+	if statusErr.Code != want.wantStatus || statusErr.RetryAfter != want.wantRetryAfter ||
+		statusErr.Transient() != want.wantTransient || len(statusErr.Body) > maxStatusErrorBody {
+		t.Errorf("%s() StatusError = %d, Retry-After %s, transient %v, %d body bytes; want %d, %s, %v, at most %d",
+			call, statusErr.Code, statusErr.RetryAfter, statusErr.Transient(), len(statusErr.Body),
+			want.wantStatus, want.wantRetryAfter, want.wantTransient, maxStatusErrorBody)
 	}
 }
 

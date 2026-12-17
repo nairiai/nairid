@@ -122,24 +122,25 @@ func TestStart_FailsAtOnceOnAFailureThatCantPass(t *testing.T) {
 func TestStart_KeepsTheLastDownloadWhenTheBackendKeepsFailing(t *testing.T) {
 	allWaits := []time.Duration{4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second}
 	tests := []struct {
-		name         string
-		listFailures []reply
-		ruleFailures []reply
-		retryAfter   string
-		wantSleeps   []time.Duration
+		name          string
+		listFailures  []reply
+		ruleFailures  []reply
+		retryAfter    string
+		wantSleeps    []time.Duration
+		wantRetryWait time.Duration
 	}{
 		{
 			name: "the list", listFailures: slices.Repeat([]reply{cutOff}, artifactRetryAttempts),
-			wantSleeps: allWaits,
+			wantSleeps: allWaits, wantRetryWait: time.Minute,
 		},
 		{
 			name: "a file", ruleFailures: slices.Repeat([]reply{badGateway}, artifactRetryAttempts),
-			wantSleeps: allWaits,
+			wantSleeps: allWaits, wantRetryWait: time.Minute,
 		},
 		{
 			// Asked again before then, the backend would only fail again.
 			name: "a Retry-After past the retries' minute", ruleFailures: []reply{unavailable}, retryAfter: "61",
-			wantSleeps: []time.Duration{},
+			wantSleeps: []time.Duration{}, wantRetryWait: 61 * time.Second,
 		},
 	}
 	for _, tt := range tests {
@@ -164,18 +165,40 @@ func TestStart_KeepsTheLastDownloadWhenTheBackendKeepsFailing(t *testing.T) {
 				t.Errorf("expected an ERROR saying the start kept the last download, got:\n%s", logs.String())
 			}
 
-			artifactsRetryInterval = time.Millisecond
-			t.Cleanup(func() { artifactsRetryInterval = time.Minute })
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			first.retryKeptArtifacts(ctx)
+			waits := recordKeptArtifactsWaits(t)
+			first.retryKeptArtifacts(context.Background(), start.artifactsRetryAt)
 
-			if ctx.Err() != nil {
-				t.Fatal("the retries after the start never got the download")
+			if want := []time.Duration{tt.wantRetryWait}; !reflect.DeepEqual(*waits, want) {
+				t.Errorf("waits before refreshing %v, want %v", *waits, want)
 			}
 			assertRuleContent(t, "Use spaces.\n")
 		})
 	}
+}
+
+// A Retry-After too long for a start's retries holds off the refreshes after it too, each time it comes.
+func TestRetryKeptArtifacts_WaitsOutALongRetryAfter(t *testing.T) {
+	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
+	first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+	slept := recordArtifactRetrySleeps(t)
+	backend.etag, backend.rule, backend.retryAfter = `"etag_2"`, "Use spaces.\n", "300"
+	backend.ruleFailures = []reply{tooManyRequests, tooManyRequests}
+	downloadsBefore := backend.ruleDownloads
+
+	start, err := startAgain(t, first)
+	if err != nil || !start.artifactsKept {
+		t.Fatalf("start = %v, kept %v; want the last download kept", err, start.artifactsKept)
+	}
+	waits := recordKeptArtifactsWaits(t)
+	first.retryKeptArtifacts(context.Background(), start.artifactsRetryAt)
+
+	if want := []time.Duration{5 * time.Minute, 5 * time.Minute}; !reflect.DeepEqual(*waits, want) {
+		t.Errorf("waits before refreshing %v, want %v", *waits, want)
+	}
+	if got := backend.ruleDownloads - downloadsBefore; got != 3 || len(*slept) != 0 {
+		t.Errorf("%d rule download(s), quick retries %v; want 3, none", got, *slept)
+	}
+	assertRuleContent(t, "Use spaces.\n")
 }
 
 // A copy that differs from what the last download wrote is no copy to go on with.
@@ -208,15 +231,13 @@ func TestRetryKeptArtifacts_TriesUntilTheDownloadGoesThrough(t *testing.T) {
 	recordArtifactRetrySleeps(t)
 	backend.etag, backend.rule = `"etag_2"`, "Use spaces.\n"
 	backend.ruleFailures = slices.Repeat([]reply{unavailable}, 2*artifactRetryAttempts)
-	artifactsRetryInterval = time.Millisecond
-	t.Cleanup(func() { artifactsRetryInterval = time.Minute })
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	waits := recordKeptArtifactsWaits(t)
 
-	cfg.retryKeptArtifacts(ctx)
+	cfg.retryKeptArtifacts(context.Background(), time.Time{})
 
-	if ctx.Err() != nil {
-		t.Fatal("the retries never got the download")
+	// Each wait starts once the refresh before it ended, however long that took.
+	if want := slices.Repeat([]time.Duration{time.Minute}, 3); !reflect.DeepEqual(*waits, want) {
+		t.Errorf("waits before refreshing %v, want %v", *waits, want)
 	}
 	if backend.ruleDownloads != 1+2*artifactRetryAttempts+1 {
 		t.Errorf("%d rule download(s), want the first, two failed refreshes and the one that went through",
@@ -230,5 +251,86 @@ func TestEqualJitter_StaysBetweenHalfAndAll(t *testing.T) {
 		if got := equalJitter(4 * time.Second); got < 2*time.Second || got > 4*time.Second {
 			t.Fatalf("equalJitter(4s) = %s, want 2s to 4s", got)
 		}
+	}
+}
+
+// Each file goes to a private staging folder as it arrives, and into the artifact folders only once all
+// are in. No staging folder is left, whether the download goes through or fails.
+func TestDownload_StagesEachFileUntilAllAreIn(t *testing.T) {
+	tests := []struct {
+		name     string
+		failures []reply
+		wantRule string
+	}{
+		{name: "goes through", failures: []reply{badGateway}, wantRule: "Use spaces.\n"},
+		{name: "fails", failures: []reply{badGateway, notFound}, wantRule: "Use tabs.\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
+			first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+			recordArtifactRetrySleeps(t)
+			var stagedWhileRetrying []string
+			artifactRetrySleep = func(time.Duration) {
+				stagedWhileRetrying = artifactsStaged(t, "*", "*")
+				assertRuleContent(t, "Use tabs.\n")
+			}
+			backend.etag, backend.rule, backend.ruleFailures = `"etag_2"`, "Use spaces.\n", tt.failures
+
+			_, _ = startAgain(t, first)
+
+			if len(stagedWhileRetrying) != 1 || filepath.Base(stagedWhileRetrying[0]) != "0" {
+				t.Errorf("staged while the rule was retried: %v, want the MCP config alone", stagedWhileRetrying)
+			}
+			if left := artifactsStaged(t, "*"); len(left) != 0 {
+				t.Errorf("staging folders left behind: %v", left)
+			}
+			assertRuleContent(t, tt.wantRule)
+		})
+	}
+}
+
+// artifactsStaged globs under the artifacts' staging folders.
+func artifactsStaged(t *testing.T, pattern ...string) []string {
+	t.Helper()
+	parent := filepath.Join(os.Getenv("HOME"), ".config", "eksecd", ".artifacts-download-"+pattern[0])
+	found, err := filepath.Glob(filepath.Join(append([]string{parent}, pattern[1:]...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// A refresh that moves a self-hosted agent onto the gateway allows its servers only once the agent CLI's
+// config has them, so a turn launched while the download retries, or after it failed, gets what is installed.
+func TestRefresh_ALaunchDuringItsRetriesGetsTheInstalledServers(t *testing.T) {
+	backend := &fakeBackend{}
+	keyReplies := []reply{unknownAgent, selfHostedKeyReply}
+	cfg := agentRun{agentType: "claude", keyReplies: keyReplies, backend: backend}.start(t)
+	recordArtifactRetrySleeps(t)
+	before := cfg.claudeAllowRules()
+	var launchedWhileRetrying [][]string
+	artifactRetrySleep = func(time.Duration) {
+		launchedWhileRetrying = append(launchedWhileRetrying, cfg.claudeAllowRules())
+	}
+	backend.listFailures = slices.Repeat([]reply{badGateway}, artifactRetryAttempts)
+
+	if err := cfg.refresh(); err == nil {
+		t.Fatal("expected the refresh to fail once its retries ran out")
+	}
+
+	want := slices.Repeat([][]string{before}, artifactRetryAttempts-1)
+	if !reflect.DeepEqual(launchedWhileRetrying, want) || cfg.current().nairi != nil {
+		t.Errorf("allowed while retrying %v, on the gateway %v; want %v each time, false",
+			launchedWhileRetrying, cfg.current().nairi != nil, before)
+	}
+	if got := cfg.claudeAllowRules(); !reflect.DeepEqual(got, before) {
+		t.Errorf("allowed after the failed refresh %v, want %v", got, before)
+	}
+	if err := cfg.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.claudeAllowRules(); !slices.Contains(got, "mcp__nairi") || slices.Contains(before, "mcp__nairi") {
+		t.Errorf("allowed %v after the refresh went through, %v before; want mcp__nairi only after", got, before)
 	}
 }

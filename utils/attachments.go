@@ -488,7 +488,9 @@ func ExpandHomeDir(path string) (string, error) {
 
 // FetchArtifact downloads the attachment to be saved at location. With stdioOnly, it filters MCP
 // downloads before remote credentials reach disk.
-func FetchArtifact(client *clients.AgentsApiClient, attachmentID string, location string, stdioOnly bool) ([]byte, error) {
+func FetchArtifact(
+	client *clients.AgentsApiClient, attachmentID string, location string, stdioOnly bool,
+) ([]byte, error) {
 	expandedPath, err := ExpandHomeDir(location)
 	if err != nil {
 		return nil, fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
@@ -544,4 +546,25 @@ func StoreArtifact(location string, content []byte) error {
 	}
 
 	return nil
+}
+
+// MoveStagedArtifact moves a downloaded artifact from staged to location, expanding ~ to the user's home.
+func MoveStagedArtifact(staged, location string) error {
+	expandedPath, err := ExpandHomeDir(location)
+	if err != nil {
+		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+	}
+	dir := filepath.Dir(expandedPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+	if err := os.Rename(staged, expandedPath); err == nil {
+		return nil
+	}
+	// A location on another filesystem than the staging folder gets a copy.
+	content, err := os.ReadFile(staged)
+	if err != nil {
+		return fmt.Errorf("failed to read staged artifact %s: %w", staged, err)
+	}
+	return StoreArtifact(location, content)
 }
