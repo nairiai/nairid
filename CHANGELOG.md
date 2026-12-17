@@ -1,3 +1,21 @@
+## [v0.0.148] - 2026-12-17
+
+### Features
+
+- nairid reconnects as soon as its machine wakes from a pause: it drops the dead socket, reconnects without backoff, reloads `.env` and refreshes stale pool worktrees ([#317](https://github.com/nairiai/nairid/pull/317)). It logs `⏰ Woke from a pause`
+- nairid tells the backend whether it is idle, with a new `idle_report_v1` event on each idle/busy change, on every connect and after each ping ([#318](https://github.com/nairiai/nairid/pull/318))
+- nairid checks for queued jobs as soon as it connects, so a job sent while the machine was paused gets its reply in about a second, not up to 30 s later ([#319](https://github.com/nairiai/nairid/pull/319))
+- nairid starts faster: it keeps the skills, rules and MCP configs from the last start when the backend says they did not change, runs the start-up steps side by side, and logs one `🚀 nairid ready in …` line ([#321](https://github.com/nairiai/nairid/pull/321)). Needs the backend from claudecontrol#1273
+- On a managed agent nairid writes skills and rules to the agent's home in one call per folder, not one per file ([#322](https://github.com/nairiai/nairid/pull/322))
+
+### Bugfixes
+
+- nairid stops within 30 s on shutdown: no new turn starts, running turns get 25 s (`NAIRI_SHUTDOWN_DRAIN_MS`), then the agent CLIs are stopped and the outbox is flushed. A turn stopped this way runs again after the restart ([#320](https://github.com/nairiai/nairid/pull/320)). Docker's default 10 s stop timeout cuts the drain short, so containers need a 30 s stop timeout
+
+### Compatibility
+
+- The state file is unchanged: 0.0.147 and this version load each other's state files
+
 ## [v0.0.147] - 2026-12-11
 
 ### Bugfixes
