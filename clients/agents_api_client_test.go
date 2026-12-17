@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFetchMCPKey(t *testing.T) {
@@ -318,6 +319,117 @@ func TestFetchArtifacts_ConditionalOnTheLastETag(t *testing.T) {
 					got, tt.wantNotModified, tt.wantETag, tt.wantArtifacts)
 			}
 		})
+	}
+}
+
+// nairid retries what can pass: no answer, a 429 or a 5xx. It needs the status and Retry-After of a
+// failed answer, and to tell a body lost on the way from one that is not the expected JSON.
+func TestArtifactDownloads_SayWhetherAFailureCanPass(t *testing.T) {
+	edgePage := "<html>" + strings.Repeat("x", 4096) + "</html>"
+	tests := []struct {
+		name           string
+		handler        http.HandlerFunc
+		wantStatus     int
+		wantRetryAfter time.Duration
+		wantTransient  bool
+		wantNoAnswer   bool
+	}{
+		{
+			name: "an edge's 502",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = w.Write([]byte(edgePage))
+			},
+			wantStatus: http.StatusBadGateway, wantTransient: true,
+		},
+		{
+			name: "a 429 with Retry-After",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusTooManyRequests)
+			},
+			wantStatus: http.StatusTooManyRequests, wantRetryAfter: 7 * time.Second, wantTransient: true,
+		},
+		{
+			name:       "a 404",
+			handler:    func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) },
+			wantStatus: http.StatusNotFound,
+		},
+		{
+			name: "a body cut off on the way",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Length", "100")
+				_, _ = w.Write([]byte(`{"id":"att_1",`))
+			},
+			wantNoAnswer: true,
+		},
+		{
+			name:    "a whole body that is not JSON",
+			handler: func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`<html>`)) },
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(tt.handler)
+			defer ts.Close()
+			client := NewAgentsApiClient("sys_test", ts.URL, "ag_123")
+
+			_, attachmentErr := client.FetchAttachment("att_1")
+			_, listErr := client.FetchArtifacts("")
+			for _, err := range []error{attachmentErr, listErr} {
+				var statusErr *StatusError
+				isStatus := errors.As(err, &statusErr)
+				noAnswer := errors.Is(err, ErrRequestFailed)
+				if err == nil || noAnswer != tt.wantNoAnswer || isStatus != (tt.wantStatus != 0) {
+					t.Fatalf("error = %v, want status %d, no answer %v", err, tt.wantStatus, tt.wantNoAnswer)
+				}
+				if !isStatus {
+					continue
+				}
+				if statusErr.Code != tt.wantStatus || statusErr.RetryAfter != tt.wantRetryAfter ||
+					statusErr.Transient() != tt.wantTransient || len(statusErr.Body) > maxStatusErrorBody {
+					t.Errorf("StatusError = %d, Retry-After %s, transient %v, %d body bytes; "+
+						"want %d, %s, %v, at most %d",
+						statusErr.Code, statusErr.RetryAfter, statusErr.Transient(), len(statusErr.Body),
+						tt.wantStatus, tt.wantRetryAfter, tt.wantTransient, maxStatusErrorBody)
+				}
+			}
+		})
+	}
+}
+
+func TestArtifactDownloads_NetworkErrorIsNoAnswer(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	ts.Close()
+	client := NewAgentsApiClient("sys_test", ts.URL, "ag_123")
+
+	if _, err := client.FetchAttachment("att_1"); !errors.Is(err, ErrRequestFailed) {
+		t.Errorf("FetchAttachment() on a closed server = %v, want ErrRequestFailed", err)
+	}
+	if _, err := client.FetchArtifacts(""); !errors.Is(err, ErrRequestFailed) {
+		t.Errorf("FetchArtifacts() on a closed server = %v, want ErrRequestFailed", err)
+	}
+}
+
+func TestParseRetryAfter(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		value string
+		want  time.Duration
+	}{
+		{value: "", want: 0},
+		{value: "12", want: 12 * time.Second},
+		{value: " 3 ", want: 3 * time.Second},
+		{value: "-5", want: 0},
+		{value: "99999999999999", want: maxRetryAfter},
+		{value: "Thu, 17 Dec 2026 12:00:20 GMT", want: 20 * time.Second},
+		{value: "Thu, 17 Dec 2026 11:59:00 GMT", want: 0},
+		{value: "soon", want: 0},
+	}
+	for _, tt := range tests {
+		if got := parseRetryAfter(tt.value, now); got != tt.want {
+			t.Errorf("parseRetryAfter(%q) = %s, want %s", tt.value, got, tt.want)
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"nairid/clients"
@@ -102,24 +103,36 @@ func TestRestart_DownloadsAgain(t *testing.T) {
 	}
 }
 
-// A download that stops halfway leaves no record, so the next start downloads in full even if the
-// backend is back to the list of the last full download.
-func TestRestart_AfterAHalfFinishedDownloadDownloadsEverything(t *testing.T) {
+// A refresh whose download fails writes nothing: the last full download and its record stay, so the
+// next start skips the download once the backend is back to that list.
+func TestRestart_AfterAFailedDownloadKeepsTheLastOne(t *testing.T) {
 	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
 	first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+	recordArtifactRetrySleeps(t)
 
-	backend.etag, backend.ruleFails = `"etag_2"`, true
+	backend.etag, backend.rule = `"etag_2"`, "Use spaces.\n"
+	backend.ruleFailures = slices.Repeat([]reply{unavailable}, artifactRetryAttempts)
 	if err := first.refresh(); err == nil {
 		t.Fatal("expected the refresh to fail on the rule's download")
 	}
+	assertRuleContent(t, "Use tabs.\n")
 
-	backend.etag, backend.ruleFails = `"etag_1"`, false
+	backend.etag, backend.rule = `"etag_1"`, "Use tabs.\n"
 	again, kept := restartAgent(t, first)
-	if kept || backend.ifNoneMatch != "" {
-		t.Errorf("restart after a failed download: kept %v, If-None-Match %q; want a full download",
+	if !kept || backend.ifNoneMatch != `"etag_1"` {
+		t.Errorf("restart after a failed download: kept %v, If-None-Match %q; want the last download kept",
 			kept, backend.ifNoneMatch)
 	}
 	assertRuleDeployed(t, again)
+}
+
+// assertRuleContent checks the rule nairid downloaded into its own home.
+func assertRuleContent(t *testing.T, want string) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	if err != nil || string(content) != want {
+		t.Errorf("the downloaded rule = %q, %v; want %q", content, err, want)
+	}
 }
 
 // A turn can edit a downloaded file. As when every start downloaded everything, the next start

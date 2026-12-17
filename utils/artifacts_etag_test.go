@@ -6,7 +6,12 @@ import (
 	"testing"
 )
 
-const testArtifactsKey = "nairid=0.0.0 backend=http://127.0.0.1 agent=ag_123 key=0000 gateway=true stdio_only=true"
+const (
+	testVersion = "0.0.0"
+	testSetup   = "backend=http://127.0.0.1 agent=ag_123 key=0000 gateway=true stdio_only=true"
+)
+
+var testLocations = []string{"~/.config/eksecd/rules/style.md", "~/.config/eksecd/mcp/servers.json"}
 
 // downloadTestArtifacts writes a rule and an MCP config the way a full download does and records it.
 func downloadTestArtifacts(t *testing.T) (rule, mcp string) {
@@ -18,8 +23,7 @@ func downloadTestArtifacts(t *testing.T) (rule, mcp string) {
 	mcp = filepath.Join(home, ".config", "eksecd", "mcp", "servers.json")
 	writeTestFile(t, rule, "Use tabs.\n")
 	writeTestFile(t, mcp, `{"mcpServers":{}}`)
-	locations := []string{"~/.config/eksecd/rules/style.md", "~/.config/eksecd/mcp/servers.json"}
-	if err := RememberArtifactsETag(testArtifactsKey, `"etag_1"`, locations); err != nil {
+	if err := RememberArtifactsETag(testVersion, testSetup, `"etag_1"`, testLocations); err != nil {
 		t.Fatal(err)
 	}
 	return rule, mcp
@@ -35,15 +39,29 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
+// The ETag goes out only from the nairid version that made the download. The files are kept after a
+// failed download whatever the version, as a rollout restarts every agent.
 func TestArtifactsETag_IsSentOnlyWhileTheDownloadedFilesAreAsTheyWere(t *testing.T) {
+	unchanged := func(*testing.T, string, string) {}
 	tests := []struct {
 		name     string
 		change   func(t *testing.T, rule, mcp string)
-		key      string
+		version  string
+		setup    string
 		wantETag string
+		wantKept bool
 	}{
-		{name: "files as downloaded", change: func(*testing.T, string, string) {}, wantETag: `"etag_1"`},
-		{name: "another key", change: func(*testing.T, string, string) {}, key: testArtifactsKey + " other"},
+		{name: "files as downloaded", change: unchanged, wantETag: `"etag_1"`, wantKept: true},
+		{name: "another nairid version", change: unchanged, version: "0.0.1", wantKept: true},
+		{name: "another agent or MCP setup", change: unchanged, setup: testSetup + " other"},
+		{
+			name: "a backend without ETags", wantKept: true,
+			change: func(t *testing.T, _, _ string) {
+				if err := RememberArtifactsETag(testVersion, testSetup, "", testLocations); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 		{
 			name:   "a file removed",
 			change: func(t *testing.T, rule, _ string) { removeTestFile(t, rule) },
@@ -80,14 +98,37 @@ func TestArtifactsETag_IsSentOnlyWhileTheDownloadedFilesAreAsTheyWere(t *testing
 			rule, mcp := downloadTestArtifacts(t)
 			tt.change(t, rule, mcp)
 
-			key := testArtifactsKey
-			if tt.key != "" {
-				key = tt.key
+			version, setup := testVersion, testSetup
+			if tt.version != "" {
+				version = tt.version
 			}
-			if got := ArtifactsETag(key); got != tt.wantETag {
+			if tt.setup != "" {
+				setup = tt.setup
+			}
+			if got := ArtifactsETag(version, setup); got != tt.wantETag {
 				t.Errorf("ArtifactsETag() = %q, want %q", got, tt.wantETag)
 			}
+			if err := KeptArtifacts(setup); (err == nil) != tt.wantKept {
+				t.Errorf("KeptArtifacts() = %v, want kept %v", err, tt.wantKept)
+			}
 		})
+	}
+}
+
+// A record an earlier release wrote, in the same format, is a copy to keep.
+func TestKeptArtifacts_ReadsAnEarlierReleasesRecord(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", "")
+	writeTestFile(t, filepath.Join(home, ".config", "eksecd", "artifacts-etag.json"),
+		`{"key":"nairid=0.0.148 `+testSetup+`","etag":"\"etag_1\"","files":[]}`)
+
+	if err := KeptArtifacts(testSetup); err != nil {
+		t.Errorf("KeptArtifacts() = %v, want the earlier release's download kept", err)
+	}
+	otherAgent := "backend=http://127.0.0.1 agent=ag_456 key=0000 gateway=true stdio_only=true"
+	if err := KeptArtifacts(otherAgent); err == nil {
+		t.Error("KeptArtifacts() kept another agent's download")
 	}
 }
 
@@ -95,15 +136,15 @@ func TestArtifactsETag_NoArtifactsRecordedNeedsEmptyFolders(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", "")
-	if err := RememberArtifactsETag(testArtifactsKey, `"etag_empty"`, nil); err != nil {
+	if err := RememberArtifactsETag(testVersion, testSetup, `"etag_empty"`, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := ArtifactsETag(testArtifactsKey); got != `"etag_empty"` {
+	if got := ArtifactsETag(testVersion, testSetup); got != `"etag_empty"` {
 		t.Fatalf("ArtifactsETag() = %q with no artifact folders, want the recorded ETag", got)
 	}
 
 	writeTestFile(t, filepath.Join(home, ".config", "eksecd", "skills", "left-over.zip"), "zip")
-	if got := ArtifactsETag(testArtifactsKey); got != "" {
+	if got := ArtifactsETag(testVersion, testSetup); got != "" {
 		t.Errorf("ArtifactsETag() = %q with a skill nairid did not download, want none", got)
 	}
 }

@@ -199,6 +199,7 @@ type agentMCPStart struct {
 	mcpTook         time.Duration
 	artifactsTook   time.Duration
 	artifactsCached bool
+	artifactsKept   bool // the download failed, and the start goes on with the last one
 }
 
 func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) *agentMCPStart {
@@ -214,7 +215,11 @@ func (s *agentMCPStart) run() error {
 	started = time.Now()
 	var err error
 	s.artifactsCached, err = fetchAndStoreArtifacts(s.client, s.setup)
+	s.artifactsKept = err != nil && keepLastArtifacts(s.client, s.setup, err)
 	s.artifactsTook = time.Since(started)
+	if s.artifactsKept {
+		return nil
+	}
 	return err
 }
 
@@ -253,91 +258,6 @@ func startStartupStep(run func() error) *startupStep {
 func (s *startupStep) wait() error {
 	<-s.done
 	return s.err
-}
-
-// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
-// whether the backend said nothing changed since the last full download, whose files it keeps.
-func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) (bool, error) {
-	log.Info("📦 Fetching agent artifacts from API...")
-
-	cacheKey := artifactsCacheKey(agentsApiClient, mcpSetup)
-	response, err := agentsApiClient.FetchArtifacts(utils.ArtifactsETag(cacheKey))
-	if err != nil {
-		return false, fmt.Errorf("failed to fetch artifacts: %w", err)
-	}
-	if response.NotModified {
-		log.Info("📦 Agent artifacts unchanged since the last download (ETag %s), keeping their files", response.ETag)
-		return true, nil
-	}
-
-	// Before the folders change, so a download that stops halfway never lets a later start skip one.
-	if err := utils.ForgetArtifactsETag(); err != nil {
-		return false, err
-	}
-
-	// Clean up existing rules, MCP configs, and skills before downloading new ones
-	// This ensures stale items deleted on the server are removed locally
-	if err := utils.CleanEksecdRulesDir(); err != nil {
-		return false, fmt.Errorf("failed to clean eksecd rules directory: %w", err)
-	}
-
-	if err := utils.CleanEksecdMCPDir(); err != nil {
-		return false, fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
-	}
-
-	if err := utils.CleanEksecdSkillsDir(); err != nil {
-		return false, fmt.Errorf("failed to clean eksecd skills directory: %w", err)
-	}
-
-	artifacts := response.Artifacts
-
-	// Handle empty artifacts list
-	if len(artifacts) == 0 {
-		log.Info("📦 No artifacts configured for this agent")
-		rememberArtifactsETag(cacheKey, response.ETag, nil)
-		return false, nil
-	}
-
-	log.Info("📦 Found %d artifact(s) to download", len(artifacts))
-
-	// Download and store each artifact file
-	var locations []string
-	for _, artifact := range artifacts {
-		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
-
-		for _, file := range artifact.Files {
-			log.Info("📥 Downloading artifact file to: %s", file.Location)
-
-			if err := utils.FetchAndStoreArtifact(agentsApiClient, file.AttachmentID, file.Location, mcpSetup.stdioOnly); err != nil {
-				return false, fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
-			}
-			locations = append(locations, file.Location)
-
-			log.Info("✅ Successfully saved artifact file: %s", file.Location)
-		}
-	}
-
-	log.Info("✅ Successfully downloaded all artifacts")
-	rememberArtifactsETag(cacheKey, response.ETag, locations)
-	return false, nil
-}
-
-// artifactsCacheKey is what shapes the downloaded files besides the backend's list: who asks, how
-// MCP configs are asked for and filtered, and the nairid version doing it.
-func artifactsCacheKey(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) string {
-	return fmt.Sprintf("nairid=%s %s gateway=%t stdio_only=%t",
-		core.GetVersion(), agentsApiClient.Identity(), agentsApiClient.UsesAgentMCPGateway(), mcpSetup.stdioOnly)
-}
-
-// rememberArtifactsETag records a full download so a later start can skip it, unless the backend
-// sent no ETag. Failing to record costs only that skip.
-func rememberArtifactsETag(cacheKey, etag string, locations []string) {
-	if etag == "" {
-		return
-	}
-	if err := utils.RememberArtifactsETag(cacheKey, etag, locations); err != nil {
-		log.Warn("📦 Failed to record the artifacts' ETag, the next start downloads them again: %v", err)
-	}
 }
 
 // agentMCPRetryDelays are the waits between attempts at the MCP key fetch or gateway probe.
@@ -492,7 +412,7 @@ var agentMCPReprobeInterval = 5 * time.Minute
 // never races another write or writes back a setup that is no longer current.
 type agentMCPConfig struct {
 	mu            sync.Mutex
-	refreshMu     sync.Mutex // one refresh at a time; it sets the gateway up outside mu
+	refreshMu     sync.Mutex // one refresh or gateway move at a time; they set up and download outside mu
 	setup         agentMCPSetup
 	client        *clients.AgentsApiClient
 	apiBaseURL    string
@@ -529,7 +449,7 @@ func (c *agentMCPConfig) writeMCPConfigs() error {
 }
 
 // claudeAllowRules returns an allow rule per MCP server in the agent CLI's config. Under mu, so a
-// launch never reads the MCP directory mid-download.
+// launch never reads the MCP directory while a download is written to it.
 func (c *agentMCPConfig) claudeAllowRules() []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -567,15 +487,22 @@ func (c *agentMCPConfig) reprobeGateway(ctx context.Context) {
 // moveToGateway rewrites the agent CLI's MCP config with the gateway entry if the gateway answers.
 // Running jobs keep their CLI; new ones read the new config.
 func (c *agentMCPConfig) moveToGateway() {
+	// Under refreshMu, so a refresh downloading outside mu never stores its download for the old setup.
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
 	key, err := managedMCPKey(c.client, clients.AgentHTTPProxy())
 	if err != nil {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	// Failing closed already made the API client ask for MCP configs without remote servers.
 	gateway := agentMCPSetup{nairi: nairiMCPEntry(c.apiBaseURL, c.agentID, key), stdioOnly: true}
-	_, err = fetchAndStoreArtifacts(c.client, gateway)
+	// Outside mu, so the download's retries never hold up a turn's launch.
+	download, err := downloadArtifacts(c.client, gateway)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		err = download.store()
+	}
 	if err == nil {
 		err = processMCPConfigs(c.agentType, c.workDir, c.targetHomeDir, gateway)
 	}
@@ -621,11 +548,21 @@ func (c *agentMCPConfig) refresh() error {
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.setup == (agentMCPSetup{}) {
 		c.setup = fresh
 	}
-	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
+	setup := c.setup
+	c.mu.Unlock()
+
+	// Outside mu, so the download's retries never hold up a turn's launch. refreshMu keeps the setup
+	// as it is until the download is stored; a failed one leaves the artifact folders as they were.
+	download, err := downloadArtifacts(c.client, setup)
+	if err != nil {
+		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := download.store(); err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
 	if err := processAgentRules(c.agentType, c.workDir, c.targetHomeDir); err != nil {
@@ -1193,7 +1130,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	}
 	cr.startup.env = envTook
 	cr.startup.mcp, cr.startup.artifacts = mcpStart.mcpTook, mcpStart.artifactsTook
-	cr.startup.artifactsCached = mcpStart.artifactsCached
+	cr.startup.artifactsCached, cr.startup.artifactsKept = mcpStart.artifactsCached, mcpStart.artifactsKept
 	cr.startup.repos = reposTook
 
 	// Initialize dual worker pools that persist for the app lifetime
@@ -1318,8 +1255,11 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 
 	cr.recoverJobs(false)
 
-	// Started last: it downloads the artifacts again, which the rules and skills above read.
+	// Started last: they download the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
+	if mcpStart.artifactsKept {
+		go mcpConfig.retryKeptArtifacts(context.Background())
+	}
 
 	cr.startup.init = time.Since(initStarted)
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)

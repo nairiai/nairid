@@ -541,6 +541,15 @@ func TestExpandHomeDir_TildeOnly(t *testing.T) {
 
 // Test artifact fetching and storage
 
+// fetchAndStoreArtifact downloads and saves an artifact the way nairid does, minus the retries.
+func fetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID, location string, stdioOnly bool) error {
+	content, err := FetchArtifact(client, attachmentID, location, stdioOnly)
+	if err != nil {
+		return err
+	}
+	return StoreArtifact(location, content)
+}
+
 func TestFetchAndStoreArtifact_Success(t *testing.T) {
 	// Create mock API server
 	markdownContent := "# Test Artifact\nThis is a test rule."
@@ -574,7 +583,7 @@ func TestFetchAndStoreArtifact_Success(t *testing.T) {
 	location := filepath.Join(tempDir, "test-rule.md")
 
 	// Fetch and store artifact
-	err := FetchAndStoreArtifact(client, "test-attachment-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-attachment-id", location, false)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -619,7 +628,7 @@ func TestFetchAndStoreArtifact_WithTilde(t *testing.T) {
 	location := "~/eksec_test_artifact.md"
 
 	// Fetch and store artifact
-	err := FetchAndStoreArtifact(client, "test-attachment-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-attachment-id", location, false)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -649,7 +658,7 @@ func TestFetchAndStoreArtifact_APIError(t *testing.T) {
 
 	location := filepath.Join(tempDir, "test-rule.md")
 
-	err := FetchAndStoreArtifact(client, "nonexistent-id", location, false)
+	err := fetchAndStoreArtifact(client, "nonexistent-id", location, false)
 
 	if err == nil {
 		t.Error("Expected error for API failure, got nil")
@@ -675,7 +684,7 @@ func TestFetchAndStoreArtifact_EmptyContent(t *testing.T) {
 
 	location := filepath.Join(tempDir, "test-rule.md")
 
-	err := FetchAndStoreArtifact(client, "test-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-id", location, false)
 
 	if err == nil {
 		t.Error("Expected error for empty content, got nil")

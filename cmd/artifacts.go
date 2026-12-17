@@ -1,0 +1,232 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"time"
+
+	"nairid/clients"
+	"nairid/core"
+	"nairid/core/log"
+	"nairid/utils"
+)
+
+// An artifact request that fails in a way that can pass (no answer, a timeout, a 429 or a 5xx) is tried up
+// to artifactRetryAttempts times. The waits double from artifactRetryFirstWait with jitter, 30 to 60 s in
+// all. A longer Retry-After replaces a wait, and the retries stop rather than wait past artifactRetryBudget.
+const (
+	artifactRetryAttempts  = 5
+	artifactRetryFirstWait = 4 * time.Second
+	artifactRetryBudget    = 60 * time.Second
+)
+
+// Swapped out in tests.
+var (
+	artifactRetrySleep  = time.Sleep
+	artifactRetryJitter = equalJitter
+	// artifactsRetryInterval is how often a start that kept the last download tries again.
+	artifactsRetryInterval = time.Minute
+)
+
+// equalJitter is a wait between half of d and d, so agents one failure hit together don't retry together.
+func equalJitter(d time.Duration) time.Duration {
+	half := d / 2
+	return half + rand.N(d-half+1)
+}
+
+// isTransientArtifactError is a failure that can pass: a request that got no answer, or a 429 or 5xx.
+func isTransientArtifactError(err error) bool {
+	if errors.Is(err, clients.ErrRequestFailed) {
+		return true
+	}
+	var statusErr *clients.StatusError
+	return errors.As(err, &statusErr) && statusErr.Transient()
+}
+
+// retryArtifactRequest runs fn until it succeeds, fails in a way that can't pass, or the retries run out.
+func retryArtifactRequest(what string, fn func() error) error {
+	var waited time.Duration
+	wait := artifactRetryFirstWait
+	for attempt := 1; ; attempt++ {
+		err := fn()
+		if err == nil || !isTransientArtifactError(err) || attempt == artifactRetryAttempts {
+			return err
+		}
+		next := artifactRetryJitter(wait)
+		var statusErr *clients.StatusError
+		if errors.As(err, &statusErr) && statusErr.RetryAfter > next {
+			next = statusErr.RetryAfter
+		}
+		if waited+next > artifactRetryBudget {
+			return err
+		}
+		log.Warn("📦 %s failed, retrying in %s (attempt %d of %d): %v",
+			what, next.Round(time.Millisecond), attempt+1, artifactRetryAttempts, err)
+		artifactRetrySleep(next)
+		waited += next
+		wait *= 2
+	}
+}
+
+// artifactsSetup says who asks for the artifacts and how MCP configs are asked for and filtered: with the
+// nairid version, what shapes the downloaded files besides the backend's list.
+func artifactsSetup(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) string {
+	return fmt.Sprintf("%s gateway=%t stdio_only=%t",
+		agentsApiClient.Identity(), agentsApiClient.UsesAgentMCPGateway(), mcpSetup.stdioOnly)
+}
+
+type artifactFile struct {
+	location string
+	content  []byte
+}
+
+// artifactsDownload is the backend's artifacts, downloaded in full before any is written, so a failed
+// download leaves the artifact folders as they were.
+type artifactsDownload struct {
+	setup     string
+	etag      string
+	unchanged bool // the backend confirmed the last full download, whose files stay
+	files     []artifactFile
+}
+
+// downloadArtifacts fetches the artifact list and every file in it, retrying failures that can pass.
+func downloadArtifacts(
+	agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup,
+) (*artifactsDownload, error) {
+	log.Info("📦 Fetching agent artifacts from API...")
+
+	setup := artifactsSetup(agentsApiClient, mcpSetup)
+	ifNoneMatch := utils.ArtifactsETag(core.GetVersion(), setup)
+	var response *clients.ArtifactsResponse
+	err := retryArtifactRequest("Fetching the artifact list", func() error {
+		var err error
+		response, err = agentsApiClient.FetchArtifacts(ifNoneMatch)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch artifacts: %w", err)
+	}
+	download := &artifactsDownload{setup: setup, etag: response.ETag, unchanged: response.NotModified}
+	if response.NotModified {
+		log.Info("📦 Agent artifacts unchanged since the last download (ETag %s), keeping their files", response.ETag)
+		return download, nil
+	}
+	if len(response.Artifacts) == 0 {
+		log.Info("📦 No artifacts configured for this agent")
+		return download, nil
+	}
+
+	log.Info("📦 Found %d artifact(s) to download", len(response.Artifacts))
+	for _, artifact := range response.Artifacts {
+		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
+		for _, file := range artifact.Files {
+			log.Info("📥 Downloading artifact file to: %s", file.Location)
+			content, err := downloadArtifactFile(agentsApiClient, file, mcpSetup.stdioOnly)
+			if err != nil {
+				return nil, fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
+			}
+			download.files = append(download.files, artifactFile{location: file.Location, content: content})
+		}
+	}
+	return download, nil
+}
+
+func downloadArtifactFile(
+	agentsApiClient *clients.AgentsApiClient, file clients.ArtifactFile, stdioOnly bool,
+) ([]byte, error) {
+	var content []byte
+	err := retryArtifactRequest("Downloading "+file.Location, func() error {
+		var err error
+		content, err = utils.FetchArtifact(agentsApiClient, file.AttachmentID, file.Location, stdioOnly)
+		return err
+	})
+	return content, err
+}
+
+// store puts the download in the artifact folders, in place of what they held, and records it.
+func (d *artifactsDownload) store() error {
+	if d.unchanged {
+		return nil
+	}
+	// Before the folders change, so a write that stops halfway never lets a later start skip or keep one.
+	if err := utils.ForgetArtifactsETag(); err != nil {
+		return err
+	}
+
+	// Stale items deleted on the server are removed locally.
+	if err := utils.CleanEksecdRulesDir(); err != nil {
+		return fmt.Errorf("failed to clean eksecd rules directory: %w", err)
+	}
+	if err := utils.CleanEksecdMCPDir(); err != nil {
+		return fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
+	}
+	if err := utils.CleanEksecdSkillsDir(); err != nil {
+		return fmt.Errorf("failed to clean eksecd skills directory: %w", err)
+	}
+
+	locations := make([]string, 0, len(d.files))
+	for _, file := range d.files {
+		if err := utils.StoreArtifact(file.location, file.content); err != nil {
+			return fmt.Errorf("failed to store artifact file %s: %w", file.location, err)
+		}
+		locations = append(locations, file.location)
+		log.Info("✅ Successfully saved artifact file: %s", file.location)
+	}
+	log.Info("✅ Successfully downloaded all artifacts")
+
+	// Failing to record costs only the skip of an unchanged download, or the copy to keep after a failed one.
+	if err := utils.RememberArtifactsETag(core.GetVersion(), d.setup, d.etag, locations); err != nil {
+		log.Warn("📦 Failed to record the artifacts' download, the next start downloads them again: %v", err)
+	}
+	return nil
+}
+
+// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
+// whether the backend said nothing changed since the last full download, whose files it keeps.
+// A failed download leaves the artifact folders as they were.
+func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) (bool, error) {
+	download, err := downloadArtifacts(agentsApiClient, mcpSetup)
+	if err != nil {
+		return false, err
+	}
+	return download.unchanged, download.store()
+}
+
+// keepLastArtifacts reports whether a start goes on with the last full download after its own failed with
+// err. Only a failure that outlasted its retries counts, and only while the artifact folders hold that
+// download as written, made for this agent and MCP setup. Without one the start fails, as before: nairid
+// can't tell which artifacts the agent's work needs.
+func keepLastArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup, err error) bool {
+	if !isTransientArtifactError(err) {
+		return false
+	}
+	if keptErr := utils.KeptArtifacts(artifactsSetup(agentsApiClient, mcpSetup)); keptErr != nil {
+		log.Error("❌ Failed to download the agent's artifacts, with no earlier download to start with: %v", keptErr)
+		return false
+	}
+	log.Error("❌ Failed to download the agent's artifacts, starting with the last download and retrying every %s: %v",
+		artifactsRetryInterval, err)
+	return true
+}
+
+// retryKeptArtifacts refreshes the agent config every artifactsRetryInterval until it goes through, after a
+// start kept the last download. The backend asks for a refresh only when the config changes.
+func (c *agentMCPConfig) retryKeptArtifacts(ctx context.Context) {
+	ticker := time.NewTicker(artifactsRetryInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := c.refresh(); err != nil {
+			log.Error("❌ Still on the last downloaded artifacts, retrying in %s: %v", artifactsRetryInterval, err)
+			continue
+		}
+		log.Info("✅ Downloaded the agent's artifacts after the start kept the last ones, new turns use them")
+		return
+	}
+}

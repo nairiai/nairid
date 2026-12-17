@@ -9,16 +9,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nairid/core/log"
 )
 
 // artifactsETagRecord is the last full artifact download: what it was made for, the ETag the
-// backend sent with it, and every file it wrote.
+// backend sent with it, if any, and every file it wrote.
 type artifactsETagRecord struct {
-	Key   string           `json:"key"`
+	Key   string           `json:"key"` // artifactsKey
 	ETag  string           `json:"etag"`
 	Files []downloadedFile `json:"files"`
+}
+
+// artifactsKey is what shapes the downloaded files besides the backend's list: the nairid version
+// doing it, and setup, which says who asks and how MCP configs are asked for and filtered.
+func artifactsKey(version, setup string) string {
+	return "nairid=" + version + " " + setup
 }
 
 type downloadedFile struct {
@@ -34,10 +41,11 @@ func artifactsETagPath() (string, error) {
 	return filepath.Join(homeDir, ".config", "eksecd", "artifacts-etag.json"), nil
 }
 
-// ArtifactsETag returns the ETag to send as If-None-Match: the last full download's, if it was made
-// for key and the artifact folders hold exactly the files it wrote, unchanged. Otherwise "".
-func ArtifactsETag(key string) string {
-	etag, err := recordedArtifactsETag(key)
+// ArtifactsETag returns the ETag to send as If-None-Match: the last full download's, if this nairid
+// version made it for setup and the artifact folders hold exactly the files it wrote, unchanged.
+// Otherwise "".
+func ArtifactsETag(version, setup string) string {
+	etag, err := recordedArtifactsETag(artifactsKey(version, setup))
 	if err != nil {
 		log.Info("📦 Downloading every artifact: %v", err)
 		return ""
@@ -46,28 +54,55 @@ func ArtifactsETag(key string) string {
 }
 
 func recordedArtifactsETag(key string) (string, error) {
-	path, err := artifactsETagPath()
+	record, err := readArtifactsRecord()
 	if err != nil {
 		return "", err
 	}
-	content, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("no earlier download recorded")
-	}
-	if err != nil {
-		return "", err
-	}
-	var record artifactsETagRecord
-	if err := json.Unmarshal(content, &record); err != nil {
-		return "", fmt.Errorf("unreadable record %s: %w", path, err)
-	}
-	if record.Key != key || record.ETag == "" {
+	if record.Key != key {
 		return "", errors.New("the last download was for another agent, nairid version or MCP setup")
+	}
+	if record.ETag == "" {
+		return "", errors.New("the backend sent no ETag with the last download")
 	}
 	if err := checkDownloadedFiles(record.Files); err != nil {
 		return "", err
 	}
 	return record.ETag, nil
+}
+
+// KeptArtifacts is nil when the artifact folders hold exactly the files the last full download
+// wrote, unchanged, and that download was made for setup by any nairid version: a copy to go on
+// with when a download fails.
+func KeptArtifacts(setup string) error {
+	record, err := readArtifactsRecord()
+	if err != nil {
+		return err
+	}
+	// Any version: a rollout restarts every agent, and its files are what the old one ran with.
+	version, _, _ := strings.Cut(strings.TrimPrefix(record.Key, "nairid="), " ")
+	if record.Key != artifactsKey(version, setup) {
+		return errors.New("the last download was for another agent or MCP setup")
+	}
+	return checkDownloadedFiles(record.Files)
+}
+
+func readArtifactsRecord() (*artifactsETagRecord, error) {
+	path, err := artifactsETagPath()
+	if err != nil {
+		return nil, err
+	}
+	content, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, errors.New("no earlier download recorded")
+	}
+	if err != nil {
+		return nil, err
+	}
+	var record artifactsETagRecord
+	if err := json.Unmarshal(content, &record); err != nil {
+		return nil, fmt.Errorf("unreadable record %s: %w", path, err)
+	}
+	return &record, nil
 }
 
 // checkDownloadedFiles fails when a recorded file is missing or changed, or when an artifact folder
@@ -119,10 +154,12 @@ func ForgetArtifactsETag() error {
 	return nil
 }
 
-// RememberArtifactsETag records a full download made for key: the ETag the backend sent with it
-// and the files it wrote at locations.
-func RememberArtifactsETag(key, etag string, locations []string) error {
-	record := artifactsETagRecord{Key: key, ETag: etag, Files: make([]downloadedFile, 0, len(locations))}
+// RememberArtifactsETag records a full download this nairid version made for setup: the ETag the
+// backend sent with it, if any, and the files it wrote at locations.
+func RememberArtifactsETag(version, setup, etag string, locations []string) error {
+	record := artifactsETagRecord{
+		Key: artifactsKey(version, setup), ETag: etag, Files: make([]downloadedFile, 0, len(locations)),
+	}
 	for _, location := range locations {
 		expanded, err := ExpandHomeDir(location)
 		if err != nil {
