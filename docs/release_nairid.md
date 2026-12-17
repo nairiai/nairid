@@ -290,8 +290,8 @@ Use these emojis to maintain consistency:
 - [ ] GitHub release created with all binaries
 - [ ] Release notes properly formatted on GitHub
 - [ ] Tags `vX.X.X` and `latest` pushed successfully
-- [ ] `rollback-pre-X.X.X` tagged and verified on every agent host before the roll
-- [ ] Oldest `rollback-pre-*` tag removed on every agent host after the soak
+- [ ] Pre-roll image ID recorded, and `rollback-pre-X.X.X` on it on every agent host before that host rolls (an existing rollback tag is never moved)
+- [ ] After the soak, `rollback-pre-X.X.X` kept and the oldest other `rollback-pre-*` tag removed on every agent host, if there is one
 
 ## Troubleshooting
 
@@ -376,26 +376,45 @@ The agents run `preslavmihaylov/eksecd-docker:latest`. Once a host pulls the new
 
 ### Before Rolling
 
-On every agent host, before it pulls the new image, tag the image its agents run now:
+Before any host pulls the new image, record the image ID the agents run now, on a host not yet rolled. When resuming a partial rollout, take it from a tagged host's `rollback-pre-X.X.X` instead, never from a `latest` that may already be new:
 
 ```bash
-NEW_VERSION=X.X.X  # the version being rolled out
-docker tag preslavmihaylov/eksecd-docker:latest preslavmihaylov/eksecd-docker:rollback-pre-$NEW_VERSION
-docker image ls preslavmihaylov/eksecd-docker
+docker image inspect --format '{{.Id}}' preslavmihaylov/eksecd-docker:latest
 ```
 
-Roll only once `rollback-pre-X.X.X` is listed with the same IMAGE ID as `latest` on every host.
+Then on every agent host, before it pulls the new image:
+
+```bash
+IMAGE=preslavmihaylov/eksecd-docker
+NEW_VERSION=X.X.X       # the version being rolled out
+PRE_ROLL_ID=sha256:...  # the image ID recorded above
+LATEST_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE:latest")
+TAGGED_ID=$(docker image inspect --format '{{.Id}}' "$IMAGE:rollback-pre-$NEW_VERSION" 2>/dev/null)
+if [ "$TAGGED_ID" = "$PRE_ROLL_ID" ]; then
+  echo "Already tagged, skip this host"
+elif [ -n "$TAGGED_ID" ]; then
+  echo "STOP: rollback-pre-$NEW_VERSION is on another image, never move it"
+elif [ "$LATEST_ID" != "$PRE_ROLL_ID" ]; then
+  echo "STOP: latest is not the pre-roll image, this host already rolled"
+else
+  docker tag "$IMAGE:latest" "$IMAGE:rollback-pre-$NEW_VERSION" && echo "Tagged"
+fi
+docker image ls "$IMAGE"
+```
+
+Roll a host only once its `rollback-pre-X.X.X` has the pre-roll IMAGE ID. On a STOP, find out why before rolling that host.
 
 ### After the Soak
 
-Once the new version has soaked cleanly, remove the oldest rollback tag on every agent host, so tags don't pile up:
+Once the new version has soaked cleanly, on every agent host keep this release's `rollback-pre-X.X.X` and remove the oldest other rollback tag, if there is one, so tags don't pile up:
 
 ```bash
-# Oldest first
-docker image ls preslavmihaylov/eksecd-docker --format '{{.Tag}}' | grep '^rollback-pre-' | sort -V
-
-# Only when more than one is listed
-docker rmi preslavmihaylov/eksecd-docker:rollback-pre-<oldest version>
+IMAGE=preslavmihaylov/eksecd-docker
+NEW_VERSION=X.X.X  # the version that soaked
+OLDEST_TAG=$(docker image ls "$IMAGE" --format '{{.Tag}}' | grep '^rollback-pre-' \
+  | grep -vx "rollback-pre-$NEW_VERSION" | sort -V | head -n 1)
+if [ -n "$OLDEST_TAG" ]; then docker rmi "$IMAGE:$OLDEST_TAG"; fi
+docker image ls "$IMAGE"
 ```
 
 ## Example Complete Workflow
