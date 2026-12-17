@@ -253,3 +253,78 @@ func TestFetchAgentRepos_AnswersOtherThanTheList(t *testing.T) {
 		})
 	}
 }
+
+func TestFetchArtifacts_ConditionalOnTheLastETag(t *testing.T) {
+	const listed = `[{"title":"Style","type":"rule","files":[{"location":"~/.config/eksecd/rules/style.md","attachmentId":"att_1"}]}]`
+	tests := []struct {
+		name            string
+		backendETag     string // "" is a backend from before ETags
+		ifNoneMatch     string
+		gateway         bool
+		wantNotModified bool
+		wantETag        string
+		wantArtifacts   int
+		wantErr         bool
+	}{
+		{name: "first download gets the list and its ETag", backendETag: `"e1"`, wantETag: `"e1"`, wantArtifacts: 1},
+		{name: "unchanged list", backendETag: `"e1"`, ifNoneMatch: `"e1"`, wantNotModified: true, wantETag: `"e1"`},
+		{
+			name: "changed list", backendETag: `"e2"`, ifNoneMatch: `"e1"`, gateway: true,
+			wantETag: `"e2"`, wantArtifacts: 1,
+		},
+		{name: "backend without ETags", wantArtifacts: 1},
+		{name: "a 304 nairid did not ask for", backendETag: `"e1"`, ifNoneMatch: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/agents/artifacts" || r.Header.Get("X-AGENT-ID") != "ag_123" {
+					t.Errorf("unexpected request %s %v", r.URL.Path, r.Header)
+				}
+				if got := r.Header.Get("If-None-Match"); got != tt.ifNoneMatch {
+					t.Errorf("If-None-Match = %q, want %q", got, tt.ifNoneMatch)
+				}
+				if got := r.Header.Get(NairidVersionHeader) != ""; got != tt.gateway {
+					t.Errorf("sent %s: %v, want %v", NairidVersionHeader, got, tt.gateway)
+				}
+				if tt.backendETag != "" {
+					w.Header().Set("ETag", tt.backendETag)
+				}
+				if tt.wantErr || (tt.backendETag != "" && r.Header.Get("If-None-Match") == tt.backendETag) {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+				_, _ = w.Write([]byte(listed))
+			}))
+			defer ts.Close()
+
+			client := NewAgentsApiClient("sys_test", ts.URL, "ag_123")
+			if tt.gateway {
+				client.UseAgentMCPGateway("0.0.0-test")
+			}
+			got, err := client.FetchArtifacts(tt.ifNoneMatch)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("FetchArtifacts() = %+v, want an error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.NotModified != tt.wantNotModified || got.ETag != tt.wantETag ||
+				len(got.Artifacts) != tt.wantArtifacts {
+				t.Errorf("FetchArtifacts() = %+v, want not modified %v, ETag %q, %d artifact(s)",
+					got, tt.wantNotModified, tt.wantETag, tt.wantArtifacts)
+			}
+		})
+	}
+}
+
+func TestIdentity_NamesTheKeyWithoutHoldingIt(t *testing.T) {
+	first := NewAgentsApiClient("sys_secret_one", "https://backend.example.com", "ag_123").Identity()
+	second := NewAgentsApiClient("sys_secret_two", "https://backend.example.com", "ag_123").Identity()
+	if first == second || strings.Contains(first, "secret") {
+		t.Errorf("Identity() = %q and %q, want them to differ without the key in either", first, second)
+	}
+}

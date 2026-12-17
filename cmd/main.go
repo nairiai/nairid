@@ -82,6 +82,8 @@ type CmdRunner struct {
 
 	idleReporter *handlers.IdleReporter
 
+	startup startupReport
+
 	// Worktree pool for fast worktree acquisition
 	poolCtx    context.Context
 	poolCancel context.CancelFunc
@@ -179,38 +181,127 @@ func fetchAndApplyEnvVars(agentsApiClient *clients.AgentsApiClient, envManager *
 	return nil
 }
 
-// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally
-func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) error {
+// agentMCPEnv is what the MCP setup and the artifact download read from the environment, which the
+// backend's env vars can change.
+func agentMCPEnv() string {
+	return strings.Join([]string{clients.AgentHTTPProxy(), os.Getenv("HOME"), os.Getenv("USERPROFILE")}, "\x00")
+}
+
+// agentMCPStart is the MCP setup and the artifact download of a start, run beside the env var fetch.
+type agentMCPStart struct {
+	client     *clients.AgentsApiClient
+	apiBaseURL string
+	agentID    string
+	env        string // agentMCPEnv when it started
+	setup      agentMCPSetup
+	step       *startupStep
+	// How long the last run took, for the start's report.
+	mcpTook         time.Duration
+	artifactsTook   time.Duration
+	artifactsCached bool
+}
+
+func startAgentMCPAndArtifacts(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) *agentMCPStart {
+	start := &agentMCPStart{client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentID, env: agentMCPEnv()}
+	start.step = startStartupStep(start.run)
+	return start
+}
+
+func (s *agentMCPStart) run() error {
+	started := time.Now()
+	s.setup = setupAgentMCP(s.client, s.apiBaseURL, s.agentID)
+	s.mcpTook = time.Since(started)
+	started = time.Now()
+	var err error
+	s.artifactsCached, err = fetchAndStoreArtifacts(s.client, s.setup)
+	s.artifactsTook = time.Since(started)
+	return err
+}
+
+// wait returns the MCP setup once its artifacts are in. Call it after the env vars are applied: if they
+// changed what the setup read, it sets up again, as a start that fetched the env vars first would.
+func (s *agentMCPStart) wait() (agentMCPSetup, error) {
+	err := s.step.wait()
+	if env := agentMCPEnv(); env != s.env {
+		log.Info("🔌 The backend's env vars changed the MCP setup's environment, setting it up again")
+		s.env = env
+		s.client.UseAgentMCPGateway("")
+		err = s.run()
+	}
+	if err != nil {
+		return agentMCPSetup{}, fmt.Errorf("failed to fetch and store artifacts: %w", err)
+	}
+	return s.setup, nil
+}
+
+// startupStep runs one step of the start beside the others.
+type startupStep struct {
+	done chan struct{}
+	err  error
+}
+
+func startStartupStep(run func() error) *startupStep {
+	step := &startupStep{done: make(chan struct{})}
+	go func() {
+		defer close(step.done)
+		step.err = run()
+	}()
+	return step
+}
+
+// wait returns the step's error once it is done, as often as it is called.
+func (s *startupStep) wait() error {
+	<-s.done
+	return s.err
+}
+
+// fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports
+// whether the backend said nothing changed since the last full download, whose files it keeps.
+func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) (bool, error) {
 	log.Info("📦 Fetching agent artifacts from API...")
+
+	cacheKey := artifactsCacheKey(agentsApiClient, mcpSetup)
+	response, err := agentsApiClient.FetchArtifacts(utils.ArtifactsETag(cacheKey))
+	if err != nil {
+		return false, fmt.Errorf("failed to fetch artifacts: %w", err)
+	}
+	if response.NotModified {
+		log.Info("📦 Agent artifacts unchanged since the last download (ETag %s), keeping their files", response.ETag)
+		return true, nil
+	}
+
+	// Before the folders change, so a download that stops halfway never lets a later start skip one.
+	if err := utils.ForgetArtifactsETag(); err != nil {
+		return false, err
+	}
 
 	// Clean up existing rules, MCP configs, and skills before downloading new ones
 	// This ensures stale items deleted on the server are removed locally
 	if err := utils.CleanEksecdRulesDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd rules directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd rules directory: %w", err)
 	}
 
 	if err := utils.CleanEksecdMCPDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd MCP directory: %w", err)
 	}
 
 	if err := utils.CleanEksecdSkillsDir(); err != nil {
-		return fmt.Errorf("failed to clean eksecd skills directory: %w", err)
+		return false, fmt.Errorf("failed to clean eksecd skills directory: %w", err)
 	}
 
-	artifacts, err := agentsApiClient.FetchArtifacts()
-	if err != nil {
-		return fmt.Errorf("failed to fetch artifacts: %w", err)
-	}
+	artifacts := response.Artifacts
 
 	// Handle empty artifacts list
 	if len(artifacts) == 0 {
 		log.Info("📦 No artifacts configured for this agent")
-		return nil
+		rememberArtifactsETag(cacheKey, response.ETag, nil)
+		return false, nil
 	}
 
 	log.Info("📦 Found %d artifact(s) to download", len(artifacts))
 
 	// Download and store each artifact file
+	var locations []string
 	for _, artifact := range artifacts {
 		log.Info("📦 Processing %s artifact: %s (%s)", artifact.Type, artifact.Title, artifact.Description)
 
@@ -218,15 +309,35 @@ func fetchAndStoreArtifacts(agentsApiClient *clients.AgentsApiClient, mcpSetup a
 			log.Info("📥 Downloading artifact file to: %s", file.Location)
 
 			if err := utils.FetchAndStoreArtifact(agentsApiClient, file.AttachmentID, file.Location, mcpSetup.stdioOnly); err != nil {
-				return fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
+				return false, fmt.Errorf("failed to download artifact file %s: %w", file.Location, err)
 			}
+			locations = append(locations, file.Location)
 
 			log.Info("✅ Successfully saved artifact file: %s", file.Location)
 		}
 	}
 
 	log.Info("✅ Successfully downloaded all artifacts")
-	return nil
+	rememberArtifactsETag(cacheKey, response.ETag, locations)
+	return false, nil
+}
+
+// artifactsCacheKey is what shapes the downloaded files besides the backend's list: who asks, how
+// MCP configs are asked for and filtered, and the nairid version doing it.
+func artifactsCacheKey(agentsApiClient *clients.AgentsApiClient, mcpSetup agentMCPSetup) string {
+	return fmt.Sprintf("nairid=%s %s gateway=%t stdio_only=%t",
+		core.GetVersion(), agentsApiClient.Identity(), agentsApiClient.UsesAgentMCPGateway(), mcpSetup.stdioOnly)
+}
+
+// rememberArtifactsETag records a full download so a later start can skip it, unless the backend
+// sent no ETag. Failing to record costs only that skip.
+func rememberArtifactsETag(cacheKey, etag string, locations []string) {
+	if etag == "" {
+		return
+	}
+	if err := utils.RememberArtifactsETag(cacheKey, etag, locations); err != nil {
+		log.Warn("📦 Failed to record the artifacts' ETag, the next start downloads them again: %v", err)
+	}
 }
 
 // agentMCPRetryDelays are the waits between attempts at the MCP key fetch or gateway probe.
@@ -401,7 +512,7 @@ func (c *agentMCPConfig) current() agentMCPSetup {
 func (c *agentMCPConfig) fetchArtifacts() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
+	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
 	return nil
@@ -464,7 +575,7 @@ func (c *agentMCPConfig) moveToGateway() {
 	defer c.mu.Unlock()
 	// Failing closed already made the API client ask for MCP configs without remote servers.
 	gateway := agentMCPSetup{nairi: nairiMCPEntry(c.apiBaseURL, c.agentID, key), stdioOnly: true}
-	err = fetchAndStoreArtifacts(c.client, gateway)
+	_, err = fetchAndStoreArtifacts(c.client, gateway)
 	if err == nil {
 		err = processMCPConfigs(c.agentType, c.workDir, c.targetHomeDir, gateway)
 	}
@@ -514,7 +625,7 @@ func (c *agentMCPConfig) refresh() error {
 	if c.setup == (agentMCPSetup{}) {
 		c.setup = fresh
 	}
-	if err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
+	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
 		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
 	}
 	if err := processAgentRules(c.agentType, c.workDir, c.targetHomeDir); err != nil {
@@ -847,6 +958,7 @@ func inSecureMode(agentType, permissionMode string) bool {
 
 func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (*CmdRunner, error) {
 	log.Info("📋 Starting to initialize CmdRunner with agent: %s", agentType)
+	initStarted := time.Now()
 	repoPath := homeRepoFlag(repoFlags)
 
 	// Validate model compatibility with agent
@@ -901,6 +1013,13 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, err
 	}
 
+	// The MCP setup and the artifact download ask the backend for other things than the env vars, so
+	// they run beside them.
+	mcpStart := startAgentMCPAndArtifacts(agentsApiClient, apiBaseURL, agentIDForAPI)
+	// A start that fails leaves no download writing.
+	defer func() { _ = mcpStart.step.wait() }()
+
+	envStarted := time.Now()
 	// Fetch and set Anthropic token BEFORE initializing anything else
 	if err := fetchAndSetToken(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and set token: %w", err)
@@ -910,6 +1029,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	if err := fetchAndApplyEnvVars(agentsApiClient, envManager); err != nil {
 		return nil, fmt.Errorf("failed to fetch and apply env vars: %w", err)
 	}
+	envTook := time.Since(envStarted)
 
 	// After the .env file and the backend's variables are in, so NAIRI_LOG_FILES set in either counts.
 	logDir := sessionLogDir(configDir)
@@ -930,17 +1050,48 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		log.Info("🏠 Agent exec user configured: %s, deploying artifacts to %s", execUser, targetHomeDir)
 	}
 
-	// Before the artifact download: how the agent reaches MCP servers decides which MCP configs
-	// nairid gets.
-	mcpConfig := &agentMCPConfig{
-		setup:  setupAgentMCP(agentsApiClient, apiBaseURL, agentIDForAPI),
-		client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentIDForAPI,
-		agentType: agentType, workDir: workDir, targetHomeDir: targetHomeDir,
+	gitClient := clients.NewGitClient()
+
+	// Handle repository path and create repository context.
+	// This must happen before namespace resolution so we can derive the repo identifier.
+	repoContext, err := resolveRepositoryContext(repoPath, gitClient)
+	if err != nil {
+		return nil, err
 	}
 
-	// Fetch and store agent artifacts (rules, guidelines, instructions)
-	if err := mcpConfig.fetchArtifacts(); err != nil {
+	// If in repo mode, configure gitClient so we can fetch the repo identifier for namespacing
+	if repoContext.IsRepoMode {
+		gitClient.SetRepoPathProvider(func() string {
+			return repoContext.RepoPath
+		})
+	}
+
+	// Resolve per-instance namespace for path isolation.
+	// Prevents multiple nairid instances from corrupting each other's worktrees and state.
+	// See: https://github.com/nairiai/nairid/issues/201
+	var repoIdentifier string
+	if repoContext.IsRepoMode {
+		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
+	}
+	var agentRepos []usecases.RepoName
+	var reposTook time.Duration
+	backendRepos := startStartupStep(func() error {
+		started := time.Now()
+		agentRepos = resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+		reposTook = time.Since(started)
+		return nil
+	})
+	defer func() { _ = backendRepos.wait() }()
+
+	mcpSetup, err := mcpStart.wait()
+	if err != nil {
 		return nil, err
+	}
+
+	mcpConfig := &agentMCPConfig{
+		setup:  mcpSetup,
+		client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentIDForAPI,
+		agentType: agentType, workDir: workDir, targetHomeDir: targetHomeDir,
 	}
 
 	// Process rules based on agent type
@@ -977,30 +1128,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		// Don't exit - this is not critical for agent operation
 	}
 
-	gitClient := clients.NewGitClient()
-
-	// Handle repository path and create repository context.
-	// This must happen before namespace resolution so we can derive the repo identifier.
-	repoContext, err := resolveRepositoryContext(repoPath, gitClient)
-	if err != nil {
-		return nil, err
-	}
-
-	// If in repo mode, configure gitClient so we can fetch the repo identifier for namespacing
-	if repoContext.IsRepoMode {
-		gitClient.SetRepoPathProvider(func() string {
-			return repoContext.RepoPath
-		})
-	}
-
-	// Resolve per-instance namespace for path isolation.
-	// Prevents multiple nairid instances from corrupting each other's worktrees and state.
-	// See: https://github.com/nairiai/nairid/issues/201
-	var repoIdentifier string
-	if repoContext.IsRepoMode {
-		repoIdentifier, _ = gitClient.GetRepositoryIdentifier()
-	}
-	agentRepos := resolveAgentRepos(agentsApiClient, repoPath, repoIdentifier)
+	_ = backendRepos.wait()
 	if repoFolders != nil {
 		agentRepos = repoFolderNames(repoFolders)
 	}
@@ -1063,6 +1191,10 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		instanceNamespace: instanceNamespace,
 		woke:              make(chan struct{}, 1),
 	}
+	cr.startup.env = envTook
+	cr.startup.mcp, cr.startup.artifacts = mcpStart.mcpTook, mcpStart.artifactsTook
+	cr.startup.artifactsCached = mcpStart.artifactsCached
+	cr.startup.repos = reposTook
 
 	// Initialize dual worker pools that persist for the app lifetime
 	// MAX_CONCURRENCY controls how many concurrent jobs can be processed
@@ -1110,6 +1242,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Initialize worktree pool if concurrency enabled and in repo mode
 	// Note: repoContext is already set above, we just refresh it here
 	var worktreePool *usecases.WorktreePool
+	reclaimedFull := false
 	repoContext = appState.GetRepositoryContext()
 	if gitUseCase.ShouldUseWorktrees() && repoContext.IsRepoMode {
 		// Get pool size from environment, default to MAX_CONCURRENCY
@@ -1156,7 +1289,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		}
 
 		// Start the pool replenisher
-		worktreePool.Start(cr.poolCtx)
+		reclaimedFull = worktreePool.Start(cr.poolCtx)
 		log.Info("🏊 Worktree pool initialized (target size: %d)", poolSize)
 	}
 
@@ -1167,8 +1300,14 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Wait for the pool's first worktree before recovering jobs. This prevents the pool's
 	// resetMainRepoToDefaultBranch() (git reset --hard) from racing job recovery's
 	// SwitchToJobBranch() for .git/index.lock; the rest of the fill only runs git worktree add.
-	if worktreePool != nil {
+	// Worktrees reclaimed from disk that fill the pool need no reset, only a refresh that jobs wait for.
+	if reclaimedFull {
+		log.Info("🏊 Worktree pool: worktrees from the last run fill it, starting without waiting for their refresh")
+	}
+	if worktreePool != nil && !reclaimedFull {
+		poolStarted := time.Now()
 		worktreePool.WaitForInitialFill()
+		cr.startup.pool = time.Since(poolStarted)
 	}
 
 	extraClones := startExtraRepoClones(agentsApiClient, messageHandler.SetOnNewJob, repoContext.RepoPath, agentRepos)
@@ -1182,6 +1321,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Started last: it downloads the artifacts again, which the rules and skills above read.
 	go mcpConfig.reprobeGateway(context.Background())
 
+	cr.startup.init = time.Since(initStarted)
 	log.Info("📋 Completed successfully - initialized CmdRunner with %s agent", agentType)
 	return cr, nil
 }
@@ -1392,6 +1532,7 @@ func main() {
 		}
 	}
 
+	checksStarted := time.Now()
 	// Validate Git environment and cleanup stale branches/worktrees (only if in repo mode)
 	if repoCtx.IsRepoMode {
 		// Apply the latest GitHub token to the git remote URL before validation.
@@ -1437,6 +1578,8 @@ func main() {
 			}
 		}
 	}
+
+	cmdRunner.startup.gitChecks = time.Since(checksStarted)
 
 	log.Info("🌐 WebSocket URL: %s", cmdRunner.wsURL)
 	log.Info("🔑 Agent ID: %s", cmdRunner.agentID)
@@ -1583,6 +1726,7 @@ func (cr *CmdRunner) startSocketIOClientWithRetry(ctx context.Context, serverURL
 	expBackoff.MaxElapsedTime = 0 // No time limit
 	expBackoff.Reset()            // the constructor already took the default initial interval
 
+	cr.startup.socketConnecting()
 	for attempt := 1; ; attempt++ {
 		log.Info("🔄 Connection attempt %d", attempt)
 		err := cr.startSocketIOClient(ctx, serverURLStr, apiKey)
@@ -1682,6 +1826,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		log.Info("✅ Connected to Socket.IO server, socket ID: %s", socketClient.Id())
 		cr.connectionState.SetConnected(true)
 		cr.idleReporter.Connected(socketClient)
+		cr.startup.socketConnected()
 		connected <- true
 	})
 	utils.AssertInvariant(err == nil, fmt.Sprintf("Failed to set up connect handler: %v", err))

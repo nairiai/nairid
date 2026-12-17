@@ -105,7 +105,7 @@ func TestNewCmdRunner_ChecksTheRepoFoldersFirstAndSetsTheirJobFoldersBeforeRecov
 	positions := callPositions(t, "NewCmdRunner")
 	checkCallOrder(t, "NewCmdRunner", positions, "homeRepoFlag", "resolveRepositoryContext")
 	checkCallOrder(t, "NewCmdRunner", positions, "checkRepoFolders",
-		"fetchAndSetToken", "fetchAndApplyEnvVars", "fetchArtifacts", "processAgentRules", "writeMCPConfigs",
+		"fetchAndSetToken", "fetchAndApplyEnvVars", "startAgentMCPAndArtifacts", "processAgentRules", "writeMCPConfigs",
 		"processSkills", "processPermissions", "resolveRepositoryContext")
 	checkCallOrder(t, "NewCmdRunner", positions, "startJobFoldersInRepoFolders", "recoverJobs")
 	if positions["RecoverJobs"].IsValid() {
