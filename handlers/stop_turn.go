@@ -267,7 +267,7 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 	if err != nil && IsShuttingDown() {
 		// A planned stop, not a failure: recovery reruns the turn after the restart.
 		if errors.Is(err, clients.ErrStoppedForShutdown) {
-			log.Info("🛑 Turn for job %s stopped for shutdown; it resumes after restart", jobID)
+			log.Info("🛑 Turn for job %s stopped for shutdown; it runs again after restart", jobID)
 			return
 		}
 		log.Info("🔌 Turn of job %s ended during shutdown (%v), leaving it for recovery", jobID, err)

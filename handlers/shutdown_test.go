@@ -127,7 +127,7 @@ func TestAFollowUpStoppedByShutdownRunsAgainAfterTheRestart(t *testing.T) {
 	shuttingDown.Store(false)
 
 	// A planned stop: one line at Info, nothing that reads as a failure.
-	stopLine := `level=INFO msg="🛑 Turn for job j1 stopped for shutdown; it resumes after restart"`
+	stopLine := `level=INFO msg="🛑 Turn for job j1 stopped for shutdown; it runs again after restart"`
 	if got := strings.Count(logged.String(), stopLine); got != 1 {
 		t.Errorf("logged the stop %d times, want once:\n%s", got, logged.String())
 	}

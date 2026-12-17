@@ -140,7 +140,7 @@ func TestSIGTERMStopsALongTurnAndLeavesItForRecovery(t *testing.T) {
 		"⏳ Shutdown: waiting up to 500ms for 1 running turn(s)",
 		"⏰ Shutdown: 1 turn(s) still running after 500ms, stopping their agent CLIs",
 		"🛑 Shutdown: sent SIGTERM to 1 agent CLI process group(s), SIGKILL to 1 still running after 2s",
-		"🛑 Turn for job job_e2e stopped for shutdown; it resumes after restart",
+		"🛑 Turn for job job_e2e stopped for shutdown; it runs again after restart",
 		"👋 Shutdown complete in",
 	} {
 		if !strings.Contains(out, want) {
