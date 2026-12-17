@@ -3,6 +3,7 @@
 package clients
 
 import (
+	"os"
 	"os/exec"
 	"strconv"
 	"time"
@@ -18,6 +19,18 @@ func configureProcessGroup(cmd *exec.Cmd) {
 		return nil
 	}
 	cmd.WaitDelay = WaitDelayAfterCancel
+}
+
+// Windows has no SIGTERM for a console process tree, so a shutdown ends it at once.
+func terminateProcessTree(process *os.Process) error {
+	return killProcessTree(process)
+}
+
+func killProcessTree(process *os.Process) error {
+	if err := exec.Command("taskkill", "/T", "/F", "/PID", strconv.Itoa(process.Pid)).Run(); err != nil {
+		return process.Kill()
+	}
+	return nil
 }
 
 // A hung fetch has no state to save, so cancel kills its whole tree immediately. WaitDelay

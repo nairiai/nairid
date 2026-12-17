@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"nairid/clients"
 	"nairid/core"
 	"nairid/models"
 )
@@ -96,6 +97,12 @@ type CLIAgent interface {
 	// AgentName returns the identifier for the concrete agent implementation
 	// (e.g., "claude" or "cursor") so callers can adapt behavior per agent
 	AgentName() string
+}
+
+// StoppedForShutdown reports whether the agent CLI was stopped because nairid is shutting down. The stop is planned:
+// it is no failure to log, and the CLI's partial output is no reply, since the turn runs again after the restart.
+func StoppedForShutdown(err error) bool {
+	return errors.Is(err, clients.ErrStoppedForShutdown)
 }
 
 // Claude exits 0 after SIGINT and Codex exits 1, so the context, not the exit code, says a run

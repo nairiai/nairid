@@ -34,7 +34,8 @@ func RunCommandStreaming(ctx context.Context, cmd *exec.Cmd, onLine ProgressCall
 	}
 	cmd.Stderr = cmd.Stdout
 
-	if err := cmd.Start(); err != nil {
+	finish, err := startAgentProcess(cmd)
+	if err != nil {
 		return "", fmt.Errorf("failed to start command: %w", err)
 	}
 
@@ -54,7 +55,7 @@ func RunCommandStreaming(ctx context.Context, cmd *exec.Cmd, onLine ProgressCall
 		}
 	}
 
-	if err := cmd.Wait(); err != nil {
+	if err := finish(cmd.Wait()); err != nil {
 		return "", &CommandError{
 			Err:    err,
 			Output: fullOutput.String(),

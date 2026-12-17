@@ -151,6 +151,9 @@ func (c *CodexService) StartNewConversationWithOptions(
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
 	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to start new Codex session: %w", err)
+	}
 	if err != nil {
 		log.Error("Failed to start new Codex session: %v", err)
 		return nil, c.handleCodexClientError(err, "failed to start new Codex session")
@@ -281,6 +284,9 @@ func (c *CodexService) ContinueConversationWithOptions(
 	rawOutput, err := c.codexClient.ContinueSession(ctx, sessionID, prompt, finalOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
+	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to continue Codex session: %w", err)
 	}
 	if err != nil {
 		log.Error("Failed to continue Codex session: %v", err)

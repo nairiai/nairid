@@ -163,6 +163,9 @@ func (c *ClaudeService) StartNewConversationWithOptions(
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
 	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to start new Claude session: %w", err)
+	}
 	if err != nil {
 		log.Error("Failed to start new Claude session: %v", err)
 		handledErr := c.handleClaudeClientError(err, "failed to start new Claude session")
@@ -300,6 +303,9 @@ func (c *ClaudeService) ContinueConversationWithOptions(
 	rawOutput, err := c.claudeClient.ContinueSession(ctx, sessionID, prompt, mergedOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
 		return nil, stopped
+	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to continue Claude session: %w", err)
 	}
 	if err != nil {
 		log.Error("Failed to continue Claude session: %v", err)

@@ -162,6 +162,9 @@ func (o *OpenCodeService) StartNewConversationWithOptions(
 	if stopped, ok := services.TurnStoppedError(ctx, err, o.sessionIDFromOutput); ok {
 		return nil, stopped
 	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to start new OpenCode session: %w", err)
+	}
 	if err != nil {
 		log.Error("Failed to start new OpenCode session: %v", err)
 		return nil, o.handleOpenCodeClientError(err, "failed to start new OpenCode session")
@@ -292,6 +295,9 @@ func (o *OpenCodeService) ContinueConversationWithOptions(
 	rawOutput, err := o.openCodeClient.ContinueSession(ctx, sessionID, prompt, finalOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, o.sessionIDFromOutput); ok {
 		return nil, stopped
+	}
+	if services.StoppedForShutdown(err) {
+		return nil, fmt.Errorf("failed to continue OpenCode session: %w", err)
 	}
 	if err != nil {
 		log.Error("Failed to continue OpenCode session: %v", err)

@@ -1597,18 +1597,13 @@ func main() {
 
 	// Set up deferred cleanup
 	defer func() {
-		// Stop worktree pool first (before worker pools to ensure no new acquisitions)
-		if cmdRunner.poolCancel != nil {
-			cmdRunner.poolCancel()
-		}
+		// First, while the turns can still finish and the log file is open. The worker pools are not stopped
+		// after it: their processors wait on job channels, and the process exits anyway.
+		cmdRunner.shutDown()
+
 		if cmdRunner.gitUseCase.GetWorktreePool() != nil {
 			cmdRunner.gitUseCase.GetWorktreePool().Stop()
 			log.Info("🏊 Worktree pool stopped")
-		}
-
-		// Stop message poller
-		if cmdRunner.messagePoller != nil {
-			cmdRunner.messagePoller.Stop()
 		}
 
 		// Stop environment manager periodic refresh
@@ -1629,14 +1624,6 @@ func main() {
 				"\n📝 App execution finished, logs for this session are in %s\n",
 				cmdRunner.rotatingWriter.GetCurrentLogPath(),
 			)
-		}
-
-		// Stop persistent worker pools on shutdown
-		if cmdRunner.blockingWorkerPool != nil {
-			cmdRunner.blockingWorkerPool.StopWait()
-		}
-		if cmdRunner.instantWorkerPool != nil {
-			cmdRunner.instantWorkerPool.StopWait()
 		}
 	}()
 

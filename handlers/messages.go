@@ -91,11 +91,6 @@ func (mh *MessageHandler) SetIdleReporter(r *IdleReporter) {
 	mh.idleReporter = r
 }
 
-// RunningTurns counts the turns running now.
-func (mh *MessageHandler) RunningTurns() int {
-	return mh.turns.Count()
-}
-
 // SetJobEvictor sets the job evictor for the message handler.
 // This must be called after both the MessageHandler and JobDispatcher are created.
 func (mh *MessageHandler) SetJobEvictor(evictor JobEvictor) {
@@ -545,13 +540,14 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	if err != nil {
-		// runTurn posts the returned error to the thread; posting it here too showed it twice.
-		log.Info("❌ Error starting %s session: %v", mh.claudeService.AgentName(), err)
-
 		// The CLI most likely died with us. Stay in progress so the restart runs the first message again.
+		// runTurn logs how the turn ended.
 		if IsShuttingDown() {
 			return fmt.Errorf("error starting %s session: %w", mh.claudeService.AgentName(), err)
 		}
+
+		// runTurn posts the returned error to the thread; posting it here too showed it twice.
+		log.Info("❌ Error starting %s session: %v", mh.claudeService.AgentName(), err)
 
 		// Mark job as failed so the processor goroutine can exit and free up a worker slot
 		failedJob := models.JobData{
@@ -957,6 +953,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		return mh.finishStoppedTurn(stoppedJob, claudeResult, err)
 	}
 	if err != nil {
+		// The CLI was stopped for the shutdown. Stay in progress so the restart runs this message again.
+		// runTurn logs how the turn ended.
+		if IsShuttingDown() {
+			return fmt.Errorf("error continuing %s session: %w", mh.claudeService.AgentName(), err)
+		}
+
 		// runTurn posts the returned error to the thread; posting it here too showed it twice.
 		log.Info("❌ Error continuing %s session: %v", mh.claudeService.AgentName(), err)
 

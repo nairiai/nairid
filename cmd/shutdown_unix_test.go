@@ -4,11 +4,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,12 +80,141 @@ func TestSIGTERMExitsDuringReconnectBackoff(t *testing.T) {
 	}
 }
 
+// A fake claude that ignores SIGTERM, as its tool processes do, and records its own pid and its child's.
+const stubbornClaude = `#!/bin/sh
+case "$*" in *--version*) echo "2.1.100 (Claude Code)"; exit 0;; esac
+trap '' TERM
+echo '{"type":"system","subtype":"init","session_id":"session-e2e"}'
+sleep 60 &
+echo "$$ $!" > "$CLI_PIDS_FILE.tmp" && mv "$CLI_PIDS_FILE.tmp" "$CLI_PIDS_FILE"
+wait
+`
+
+// A turn still running when the drain ends has its CLI stopped, and stays in progress and unacked for the
+// next start.
+func TestSIGTERMStopsALongTurnAndLeavesItForRecovery(t *testing.T) {
+	fakeBin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(fakeBin, "claude"), []byte(stubbornClaude), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pidsFile := filepath.Join(t.TempDir(), "cli-pids")
+	backend := newShutdownBackend(t, true)
+	backend.onConnect = func(client *ioserver.Socket) {
+		_ = client.Emit("cc_message", map[string]any{
+			"id":   "msg_e2e",
+			"type": "start_conversation_v1",
+			"payload": map[string]any{
+				"job_id": "job_e2e", "message": "a long task", "processed_message_id": "cmsg_e2e", "mode": "ask",
+			},
+		})
+	}
+	daemon := startNairid(t, backend.srv.URL,
+		"PATH="+fakeBin+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"CLI_PIDS_FILE="+pidsFile,
+		"NAIRI_SHUTDOWN_DRAIN_MS=500",
+	)
+
+	var pids []int
+	deadline := time.Now().Add(30 * time.Second)
+	for len(pids) != 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the fake claude never started:\n%s", daemon.output())
+		}
+		time.Sleep(50 * time.Millisecond)
+		raw, _ := os.ReadFile(pidsFile)
+		pids = pids[:0]
+		for _, field := range strings.Fields(string(raw)) {
+			if pid, err := strconv.Atoi(field); err == nil {
+				pids = append(pids, pid)
+			}
+		}
+	}
+
+	started := time.Now()
+	daemon.terminateAndWait(t)
+	if took := time.Since(started); took > 10*time.Second {
+		t.Errorf("nairid took %s to exit", took)
+	}
+	out := daemon.output()
+	for _, want := range []string{
+		"⏳ Shutdown: waiting up to 500ms for 1 running turn(s)",
+		"⏰ Shutdown: 1 turn(s) still running after 500ms, stopping their agent CLIs",
+		"🛑 Shutdown: sent SIGTERM to 1 agent CLI process group(s), SIGKILL to 1 still running after 2s",
+		"🛑 Turn for job job_e2e stopped for shutdown; it runs again after restart",
+		"👋 Shutdown complete in",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	_, shuttingDown, _ := strings.Cut(out, "⏳ Shutdown:")
+	if strings.Contains(shuttingDown, "level=ERROR") || strings.Contains(shuttingDown, "❌") {
+		t.Errorf("the planned stop was logged as a failure:\n%s", shuttingDown)
+	}
+	for _, pid := range pids {
+		if syscall.Kill(pid, 0) == nil {
+			t.Errorf("process %d of the fake claude outlived nairid", pid)
+		}
+	}
+	for _, request := range backend.messageRequests() {
+		if strings.Contains(request, "cmsg_e2e/ack") || strings.Contains(request, "assistant_message_v1") ||
+			strings.Contains(request, "system_message_v1") {
+			t.Errorf("the stopped turn reached the backend: %s", request)
+		}
+	}
+
+	job := stateJob(t, daemon.home, "job_e2e")
+	if job.Status != "in_progress" || job.ProcessedMessageID != "cmsg_e2e" {
+		t.Errorf("state.json holds the job as %+v, want it in progress on cmsg_e2e", job)
+	}
+}
+
+type savedJob struct {
+	Status             string `json:"status"`
+	ProcessedMessageID string `json:"processed_message_id"`
+}
+
+// stateJob reads the job from the one state.json under home.
+func stateJob(t *testing.T, home, jobID string) savedJob {
+	t.Helper()
+	var paths []string
+	_ = filepath.WalkDir(home, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && entry.Name() == "state.json" {
+			paths = append(paths, path)
+		}
+		return nil
+	})
+	if len(paths) != 1 {
+		t.Fatalf("found state files %v, want one", paths)
+	}
+	raw, err := os.ReadFile(paths[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state struct {
+		Jobs map[string]savedJob `json:"jobs"`
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatalf("state.json does not parse: %v\n%s", err, raw)
+	}
+	return state.Jobs[jobID]
+}
+
 type shutdownBackend struct {
 	srv           *httptest.Server
 	attempts      atomic.Int32
 	artifactCalls atomic.Int32
 	connected     chan struct{}
 	onConnect     func(*ioserver.Socket) // set before nairid starts
+
+	mu       sync.Mutex
+	messages []string // each request to the messages API: method, path and body
+}
+
+func (b *shutdownBackend) messageRequests() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.messages...)
 }
 
 // newShutdownBackend answers the startup API calls. With acceptSocket false, every socket.io
@@ -112,6 +245,8 @@ func newShutdownBackend(t *testing.T, acceptSocket bool) *shutdownBackend {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
 	})
+	mux.HandleFunc("/api/agents/messages", b.recordMessageRequest)
+	mux.HandleFunc("/api/agents/messages/", b.recordMessageRequest)
 	mux.HandleFunc("/socket.io/", func(w http.ResponseWriter, r *http.Request) {
 		// A new engine.io session has no sid yet; later polls and the upgrade carry one.
 		if r.URL.Query().Get("sid") == "" {
@@ -129,6 +264,13 @@ func newShutdownBackend(t *testing.T, acceptSocket bool) *shutdownBackend {
 		b.srv.Close()
 	})
 	return b
+}
+
+func (b *shutdownBackend) recordMessageRequest(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	b.mu.Lock()
+	b.messages = append(b.messages, r.Method+" "+r.URL.Path+" "+string(body))
+	b.mu.Unlock()
 }
 
 var (
@@ -170,9 +312,10 @@ type nairidProcess struct {
 	cmd  *exec.Cmd
 	out  *syncBuffer
 	done chan error
+	home string
 }
 
-func startNairid(t *testing.T, backendURL string) *nairidProcess {
+func startNairid(t *testing.T, backendURL string, extraEnv ...string) *nairidProcess {
 	t.Helper()
 	bin := buildNairid(t)
 	home := t.TempDir()
@@ -190,11 +333,12 @@ func startNairid(t *testing.T, backendURL string) *nairidProcess {
 		"NAIRI_AGENT_ID=shutdown-test",
 		"NAIRI_WS_API_URL=" + backendURL,
 	}
+	cmd.Env = append(cmd.Env, extraEnv...)
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("failed to start nairid: %v", err)
 	}
 
-	p := &nairidProcess{cmd: cmd, out: out, done: make(chan error, 1)}
+	p := &nairidProcess{cmd: cmd, out: out, done: make(chan error, 1), home: home}
 	go func() { p.done <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()

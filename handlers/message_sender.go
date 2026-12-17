@@ -177,7 +177,10 @@ func (ms *MessageSender) runOutboxRetrier() {
 
 func (ms *MessageSender) send(msg OutgoingMessage) {
 	if ms.isWSMessage(msg) {
-		ms.connectionState.WaitForConnection()
+		if !ms.connectionState.WaitForConnection() {
+			log.Info("🔌 MessageSender: Socket closed for shutdown, dropping message on event '%s'", msg.Event)
+			return
+		}
 		ms.sendWSWithRetry(msg)
 		return
 	}
@@ -509,7 +512,10 @@ func (ms *MessageSender) submitHTTPOnce(msg OutgoingMessage) error {
 // sendWSFallback attempts to deliver a message via WebSocket after HTTP delivery has failed.
 // It waits for an active WebSocket connection and retries with exponential backoff.
 func (ms *MessageSender) sendWSFallback(msg OutgoingMessage) {
-	ms.connectionState.WaitForConnection()
+	if !ms.connectionState.WaitForConnection() {
+		log.Warn("⚠️ MessageSender: Socket closed for shutdown, dropping message on event '%s'", msg.Event)
+		return
+	}
 	ms.sendWSWithRetry(msg)
 }
 
@@ -528,6 +534,29 @@ func (ms *MessageSender) QueueProgressMessage(event string, data any) {
 	default:
 		log.Warn("⚠️ MessageSender: Progress queue full, dropping message")
 	}
+}
+
+// FlushOutbox makes one more attempt at every undelivered reply, past its backoff, for up to timeout. It
+// returns how many are left; they stay on disk for the next start.
+func (ms *MessageSender) FlushOutbox(timeout time.Duration) (left int) {
+	if ms.outbox == nil {
+		return 0
+	}
+	ms.pendingMu.Lock()
+	clear(ms.retryAt)
+	ms.pendingMu.Unlock()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ms.resendOutbox()
+	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	}
+	return len(ms.outbox.GetAllOutboxMessages())
 }
 
 // QueueMessage adds a message to the send queue.
