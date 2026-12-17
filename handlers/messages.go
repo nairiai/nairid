@@ -91,11 +91,6 @@ func (mh *MessageHandler) SetIdleReporter(r *IdleReporter) {
 	mh.idleReporter = r
 }
 
-// RunningTurns counts the turns running now.
-func (mh *MessageHandler) RunningTurns() int {
-	return mh.turns.Count()
-}
-
 // SetJobEvictor sets the job evictor for the message handler.
 // This must be called after both the MessageHandler and JobDispatcher are created.
 func (mh *MessageHandler) SetJobEvictor(evictor JobEvictor) {

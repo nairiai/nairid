@@ -163,12 +163,6 @@ func (r *turnRegistry) AnyRunning() bool {
 	return len(r.turns) > 0
 }
 
-func (r *turnRegistry) Count() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.turns)
-}
-
 func (r *turnRegistry) IsRunning(jobID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
