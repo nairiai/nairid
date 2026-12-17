@@ -172,6 +172,9 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		data := base64.StdEncoding.EncodeToString([]byte(b.rule))
 		_, _ = w.Write([]byte(`{"id":"att_rule","data":"` + data + `"}`))
+	case "/api/agents/attachments/att_message":
+		// A message's attachment, which touches nothing a concurrent request writes.
+		_, _ = w.Write([]byte(`{"id":"att_message","data":"aGk="}`))
 	case "/api/agents/env":
 		_, _ = w.Write([]byte(`{"env_vars":` + cmp.Or(b.envVars, "[]") + `}`))
 	default:

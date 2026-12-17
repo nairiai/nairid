@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -315,6 +317,74 @@ func TestRefresh_AFileThatFailsToMovePutsBackTheLastDownload(t *testing.T) {
 	backend.etag = `"etag_1"`
 	if _, kept := restartAgent(t, cfg); !kept {
 		t.Error("expected a restart to keep the put-back download, its record restored")
+	}
+}
+
+// When putting back the last download fails too, its copy stays in the staging folder the error names.
+func TestRefresh_AFailedPutBackKeepsTheLastDownloadOnDisk(t *testing.T) {
+	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
+	cfg := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+	backend.etag = `"etag_2"`
+	backend.ruleLocation = "~/.config/eksecd/mcp/servers.json/style.md"
+	renameArtifactPath = func(from, to string) error {
+		if strings.HasPrefix(filepath.Base(from), "replaced-") {
+			return errors.New("read-only file system")
+		}
+		return os.Rename(from, to)
+	}
+	t.Cleanup(func() { renameArtifactPath = os.Rename })
+
+	err := cfg.refresh()
+
+	kept := artifactsStaged(t, "*")
+	if err == nil || len(kept) != 1 || !strings.Contains(err.Error(), "recover it from "+kept[0]) {
+		t.Fatalf("refresh = %v, staging folders %v; want an error naming the one kept", err, kept)
+	}
+	content, readErr := os.ReadFile(filepath.Join(kept[0], "replaced-1", "style.md"))
+	if readErr != nil || string(content) != "Use tabs.\n" {
+		t.Errorf("the last download's rule in %s = %q, %v; want it kept", kept[0], content, readErr)
+	}
+}
+
+// The message handler shares the start's client and fetches attachments while a refresh runs. The refresh
+// publishes a client of its own instead of changing that one, which the race detector would catch.
+func TestRefresh_LeavesTheHandlersClientAsItWas(t *testing.T) {
+	backend := &fakeBackend{}
+	keyReplies := []reply{unknownAgent, selfHostedKeyReply}
+	cfg := agentRun{agentType: "claude", keyReplies: keyReplies, backend: backend}.start(t)
+	handlerClient := cfg.client
+	var fetches atomic.Int64
+	stop, stopped := make(chan struct{}), make(chan error, 1)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				stopped <- nil
+				return
+			default:
+			}
+			if _, err := handlerClient.FetchAttachment("att_message"); err != nil {
+				stopped <- err
+				return
+			}
+			fetches.Add(1)
+		}
+	}()
+
+	err := cfg.refresh()
+	// A few fetches after the refresh, so one reads the client after anything the refresh wrote.
+	for after := fetches.Load() + 3; fetches.Load() < after; {
+		time.Sleep(time.Millisecond)
+	}
+	close(stop)
+
+	if fetchErr := <-stopped; err != nil || fetchErr != nil {
+		t.Fatalf("refresh = %v, attachment fetch = %v", err, fetchErr)
+	}
+	if cfg.client == handlerClient || handlerClient.UsesAgentMCPGateway() || !cfg.client.UsesAgentMCPGateway() {
+		t.Errorf("refresh onto the gateway: new client %v, handler's on the gateway %v, refresh's %v; "+
+			"want true, false, true", cfg.client != handlerClient, handlerClient.UsesAgentMCPGateway(),
+			cfg.client.UsesAgentMCPGateway())
 	}
 }
 

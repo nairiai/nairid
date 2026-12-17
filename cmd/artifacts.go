@@ -32,6 +32,7 @@ var (
 	// artifactsRetryInterval is how often a start that kept the last download tries again.
 	artifactsRetryInterval = time.Minute
 	artifactsRetryWait     = waitUnlessDone
+	renameArtifactPath     = os.Rename
 )
 
 // equalJitter is a wait between half of d and d, so agents one failure hit together don't retry together.
@@ -223,16 +224,15 @@ func (d *artifactsDownload) store() error {
 	if d.unchanged {
 		return nil
 	}
-	defer d.discard()
 	replaced, err := d.setAside()
 	if err != nil {
-		return err
+		return d.rollBack(replaced, err)
 	}
 	locations, err := d.install()
 	if err != nil {
-		restoreArtifacts(replaced)
-		return err
+		return d.rollBack(replaced, err)
 	}
+	d.discard()
 	log.Info("✅ Successfully downloaded all artifacts")
 
 	// Failing to record costs only the skip of an unchanged download, or the copy to keep after a failed one.
@@ -249,7 +249,8 @@ type replacedArtifact struct {
 }
 
 // setAside moves the record and the artifact folders into the staging folder. The record goes first,
-// so a store that stops halfway never lets a later start skip or keep a download.
+// so a store that stops halfway never lets a later start skip or keep a download. On failure it returns
+// what it already set aside.
 func (d *artifactsDownload) setAside() ([]replacedArtifact, error) {
 	var replaced []replacedArtifact
 	for i, pathOf := range []func() (string, error){
@@ -257,22 +258,30 @@ func (d *artifactsDownload) setAside() ([]replacedArtifact, error) {
 	} {
 		path, err := pathOf()
 		if err != nil {
-			restoreArtifacts(replaced)
-			return nil, err
+			return replaced, err
 		}
 		item := replacedArtifact{path: path, aside: filepath.Join(d.dir, "replaced-"+strconv.Itoa(i))}
-		err = os.Rename(path, item.aside)
+		err = renameArtifactPath(path, item.aside)
 		if errors.Is(err, os.ErrNotExist) {
 			item.aside = ""
 			err = nil
 		}
 		if err != nil {
-			restoreArtifacts(replaced)
-			return nil, fmt.Errorf("failed to set aside %s: %w", path, err)
+			return replaced, fmt.Errorf("failed to set aside %s: %w", path, err)
 		}
 		replaced = append(replaced, item)
 	}
 	return replaced, nil
+}
+
+// rollBack puts back what a failed store set aside. Anything that can't go back stays in the staging
+// folder, which is kept and named in the error, so the last intact download is never deleted.
+func (d *artifactsDownload) rollBack(replaced []replacedArtifact, err error) error {
+	if restoreErr := restoreArtifacts(replaced); restoreErr != nil {
+		return fmt.Errorf("%w; putting back the last download failed, recover it from %s: %w", err, d.dir, restoreErr)
+	}
+	d.discard()
+	return err
 }
 
 func (d *artifactsDownload) install() ([]string, error) {
@@ -288,19 +297,27 @@ func (d *artifactsDownload) install() ([]string, error) {
 }
 
 // restoreArtifacts drops what a failed store wrote and puts back what it set aside.
-func restoreArtifacts(replaced []replacedArtifact) {
+func restoreArtifacts(replaced []replacedArtifact) error {
+	var errs []error
 	for _, item := range replaced {
-		if err := os.RemoveAll(item.path); err != nil {
-			log.Error("❌ Failed to remove %s after a failed artifacts store: %v", item.path, err)
-			continue
-		}
-		if item.aside == "" {
-			continue
-		}
-		if err := os.Rename(item.aside, item.path); err != nil {
-			log.Error("❌ Failed to put back %s after a failed artifacts store: %v", item.path, err)
+		if err := restoreArtifact(item); err != nil {
+			errs = append(errs, err)
 		}
 	}
+	return errors.Join(errs...)
+}
+
+func restoreArtifact(item replacedArtifact) error {
+	if err := os.RemoveAll(item.path); err != nil {
+		return fmt.Errorf("failed to remove %s: %w", item.path, err)
+	}
+	if item.aside == "" {
+		return nil
+	}
+	if err := renameArtifactPath(item.aside, item.path); err != nil {
+		return fmt.Errorf("failed to put back %s: %w", item.path, err)
+	}
+	return nil
 }
 
 // fetchAndStoreArtifacts fetches agent artifacts from API and stores them locally. It reports

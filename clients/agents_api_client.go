@@ -102,11 +102,6 @@ func (c *AgentsApiClient) Copy() *AgentsApiClient {
 	return &copied
 }
 
-// UseAgentMCPGatewayOf makes this client use the gateway as other does.
-func (c *AgentsApiClient) UseAgentMCPGatewayOf(other *AgentsApiClient) {
-	c.agentMCPGateway = other.agentMCPGateway
-}
-
 // Identity names the backend, agent and API key the client asks as, without the key itself.
 func (c *AgentsApiClient) Identity() string {
 	keyHash := sha256.Sum256([]byte(c.apiKey))

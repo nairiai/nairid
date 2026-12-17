@@ -413,9 +413,10 @@ var agentMCPReprobeInterval = 5 * time.Minute
 // agentMCPConfig holds the agent CLI's MCP setup and writes it. Writes hold mu, so a re-probe
 // never races another write or writes back a setup that is no longer current.
 type agentMCPConfig struct {
-	mu            sync.Mutex
-	refreshMu     sync.Mutex // one refresh or gateway move at a time; they set up and download outside mu
-	setup         agentMCPSetup
+	mu        sync.Mutex
+	refreshMu sync.Mutex // one refresh or gateway move at a time; they set up and download outside mu
+	setup     agentMCPSetup
+	// Replaced under refreshMu and mu, never changed: the message handler shares the start's client.
 	client        *clients.AgentsApiClient
 	apiBaseURL    string
 	agentID       string
@@ -544,7 +545,7 @@ func (c *agentMCPConfig) refresh() error {
 	defer c.refreshMu.Unlock()
 	// A self-hosted agent's first boot can beat its registration, get a 400 from the mcp-key route
 	// and stay off the gateway. Try it again before the download, which depends on the answer. On a
-	// copy of the client, so a setup that never gets installed leaves the client's gateway use alone.
+	// copy of the client, published only with the setup it was made for.
 	client := c.client.Copy()
 	setup := c.current()
 	if setup == (agentMCPSetup{}) {
@@ -570,7 +571,7 @@ func (c *agentMCPConfig) refresh() error {
 	}
 	// Only now, so a launch never allows a server the agent CLI's config doesn't have yet.
 	c.setup = setup
-	c.client.UseAgentMCPGatewayOf(client)
+	c.client = client
 	if err := processSkills(c.agentType, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process skills: %w", err)
 	}
