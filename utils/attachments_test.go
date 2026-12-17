@@ -3,6 +3,7 @@ package utils
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -541,6 +542,66 @@ func TestExpandHomeDir_TildeOnly(t *testing.T) {
 
 // Test artifact fetching and storage
 
+// fetchAndStoreArtifact downloads and saves an artifact the way nairid does, minus the retries.
+func fetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID, location string, stdioOnly bool) error {
+	content, err := FetchArtifact(client, attachmentID, location, stdioOnly)
+	if err != nil {
+		return err
+	}
+	return StoreArtifact(location, content)
+}
+
+func TestMoveStagedArtifact_Renames(t *testing.T) {
+	staged := stageArtifact(t)
+
+	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMovedArtifact(t)
+	if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the staged file is still there after a rename: %v", err)
+	}
+}
+
+// A location on another filesystem than the staging folder can't be renamed to, so it gets a copy.
+func TestMoveStagedArtifact_CopiesWhenARenameFails(t *testing.T) {
+	staged := stageArtifact(t)
+	failRenames(t)
+
+	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	assertMovedArtifact(t)
+}
+
+func stageArtifact(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	staged := filepath.Join(t.TempDir(), "0")
+	if err := os.WriteFile(staged, []byte("Use tabs.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	return staged
+}
+
+func failRenames(t *testing.T) {
+	t.Helper()
+	renameStagedArtifact = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errors.New("invalid cross-device link")}
+	}
+	t.Cleanup(func() { renameStagedArtifact = os.Rename })
+}
+
+func assertMovedArtifact(t *testing.T) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	if err != nil || string(content) != "Use tabs.\n" {
+		t.Errorf("moved artifact = %q, %v; want the staged file", content, err)
+	}
+}
+
 func TestFetchAndStoreArtifact_Success(t *testing.T) {
 	// Create mock API server
 	markdownContent := "# Test Artifact\nThis is a test rule."
@@ -574,7 +635,7 @@ func TestFetchAndStoreArtifact_Success(t *testing.T) {
 	location := filepath.Join(tempDir, "test-rule.md")
 
 	// Fetch and store artifact
-	err := FetchAndStoreArtifact(client, "test-attachment-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-attachment-id", location, false)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -619,7 +680,7 @@ func TestFetchAndStoreArtifact_WithTilde(t *testing.T) {
 	location := "~/eksec_test_artifact.md"
 
 	// Fetch and store artifact
-	err := FetchAndStoreArtifact(client, "test-attachment-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-attachment-id", location, false)
 
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
@@ -649,7 +710,7 @@ func TestFetchAndStoreArtifact_APIError(t *testing.T) {
 
 	location := filepath.Join(tempDir, "test-rule.md")
 
-	err := FetchAndStoreArtifact(client, "nonexistent-id", location, false)
+	err := fetchAndStoreArtifact(client, "nonexistent-id", location, false)
 
 	if err == nil {
 		t.Error("Expected error for API failure, got nil")
@@ -675,7 +736,7 @@ func TestFetchAndStoreArtifact_EmptyContent(t *testing.T) {
 
 	location := filepath.Join(tempDir, "test-rule.md")
 
-	err := FetchAndStoreArtifact(client, "test-id", location, false)
+	err := fetchAndStoreArtifact(client, "test-id", location, false)
 
 	if err == nil {
 		t.Error("Expected error for empty content, got nil")

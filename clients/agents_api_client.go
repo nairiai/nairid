@@ -12,6 +12,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -93,6 +94,12 @@ func (c *AgentsApiClient) UseAgentMCPGateway(nairidVersion string) {
 // UsesAgentMCPGateway reports whether MCP config downloads leave out the servers the gateway serves.
 func (c *AgentsApiClient) UsesAgentMCPGateway() bool {
 	return c.agentMCPGateway != ""
+}
+
+// Copy asks as this client does, and changes to the copy's gateway use leave this one as it is.
+func (c *AgentsApiClient) Copy() *AgentsApiClient {
+	copied := *c
+	return &copied
 }
 
 // Identity names the backend, agent and API key the client asks as, without the key itself.
@@ -251,20 +258,17 @@ func (c *AgentsApiClient) FetchAttachment(attachmentID string) (*AttachmentRespo
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	// Check for successful response
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, statusError(resp)
 	}
 
-	// Parse response
 	var attachmentResp AttachmentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&attachmentResp); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := readJSON(resp, &attachmentResp); err != nil {
+		return nil, err
 	}
 
 	return &attachmentResp, nil
@@ -504,7 +508,7 @@ func (c *AgentsApiClient) FetchArtifacts(ifNoneMatch string) (*ArtifactsResponse
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
@@ -512,19 +516,63 @@ func (c *AgentsApiClient) FetchArtifacts(ifNoneMatch string) (*ArtifactsResponse
 		return &ArtifactsResponse{ETag: ifNoneMatch, NotModified: true}, nil
 	}
 
-	// Check for successful response
 	if resp.StatusCode != http.StatusOK {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, statusError(resp)
 	}
 
-	// Parse response
 	var artifacts []Artifact
-	if err := json.NewDecoder(resp.Body).Decode(&artifacts); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := readJSON(resp, &artifacts); err != nil {
+		return nil, err
 	}
 
 	return &ArtifactsResponse{Artifacts: artifacts, ETag: resp.Header.Get("ETag")}, nil
+}
+
+// ErrRequestFailed is a request that got no answer, or lost it halfway: a network error or a timeout.
+var ErrRequestFailed = errors.New("failed to execute request")
+
+// maxStatusErrorBody caps what a StatusError keeps of the body. An edge's error page is many times this.
+const maxStatusErrorBody = 1024
+
+func statusError(resp *http.Response) *StatusError {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxStatusErrorBody))
+	return &StatusError{
+		Code: resp.StatusCode, Body: string(body),
+		RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), time.Now()),
+	}
+}
+
+// readJSON decodes the body into v. A body cut off on the way is ErrRequestFailed; one that arrived whole but
+// is not the expected JSON is not.
+func readJSON(resp *http.Response, v any) error {
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("%w: reading the response: %w", ErrRequestFailed, err)
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("failed to decode response: %w", err)
+	}
+	return nil
+}
+
+// maxRetryAfter bounds a Retry-After, so a huge one can't overflow.
+const maxRetryAfter = 24 * time.Hour
+
+// parseRetryAfter is the wait a Retry-After header asks for, in seconds or as an HTTP date. 0 when there is
+// none or it can't be read.
+func parseRetryAfter(value string, now time.Time) time.Duration {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return 0
+	}
+	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil {
+		return time.Duration(min(max(seconds, 0), int64(maxRetryAfter/time.Second))) * time.Second
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0
+	}
+	return min(max(when.Sub(now), 0), maxRetryAfter)
 }
 
 // AgentJobsResponse represents the response from GET /api/agents/jobs
@@ -657,12 +705,18 @@ func (c *AgentsApiClient) SubmitMessage(msg models.BaseMessage) error {
 
 // StatusError is a non-200 answer from the backend.
 type StatusError struct {
-	Code int
-	Body string
+	Code       int
+	Body       string
+	RetryAfter time.Duration // what its Retry-After header asks for, 0 without one
 }
 
 func (e *StatusError) Error() string {
 	return fmt.Sprintf("API returned status %d: %s", e.Code, e.Body)
+}
+
+// Transient reports whether the answer can change on its own: a 429 or a 5xx.
+func (e *StatusError) Transient() bool {
+	return e.Code == http.StatusTooManyRequests || e.Code >= http.StatusInternalServerError
 }
 
 // Permanent reports whether resending the same request can never succeed.

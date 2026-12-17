@@ -656,7 +656,7 @@ func TestFetchAndStoreArtifact_StdioOnlyFiltersMCPConfigs(t *testing.T) {
 	client := clients.NewAgentsApiClient("test-api-key", ts.URL, "ag_123")
 
 	for _, location := range []string{"~/.config/eksecd/mcp/servers.json", "~/notes/servers.json"} {
-		if err := FetchAndStoreArtifact(client, "att_1", location, true); err != nil {
+		if err := fetchAndStoreArtifact(client, "att_1", location, true); err != nil {
 			t.Fatal(err)
 		}
 	}

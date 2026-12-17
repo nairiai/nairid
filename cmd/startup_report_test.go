@@ -24,6 +24,10 @@ func TestStartupReport_Line(t *testing.T) {
 	if got := report.line(0); !strings.Contains(got, "artifacts 35 ms downloaded") {
 		t.Errorf("line() = %s, want the artifacts downloaded", got)
 	}
+	report.artifactsKept = true
+	if got := report.line(0); !strings.Contains(got, "artifacts 35 ms kept after a failed download") {
+		t.Errorf("line() = %s, want the artifacts kept", got)
+	}
 }
 
 // Logged on the first connection only; reconnects log nothing more.

@@ -67,6 +67,9 @@ var (
 	unknownAgent = reply{http.StatusBadRequest, `{"error":"agent not found, send X-AGENT-ID"}` + "\n"}
 	// No answer: the backend closes the connection.
 	dropped = reply{}
+	// An answer lost halfway: its body stops short of its Content-Length. Unlike a dropped connection,
+	// Go's HTTP client never sends the request again on its own.
+	cutOff = reply{http.StatusOK, `{"id":`}
 )
 
 func (rep reply) write(w http.ResponseWriter) {
@@ -92,12 +95,35 @@ type fakeBackend struct {
 	mcpDownloads   int
 	stripAsked     bool
 	rule           string // a rule artifact's content, none when empty
+	ruleLocation   string // where the rule goes, defaults to the rules folder
 	noMCP          bool   // the agent has no MCP servers configured
 	envVars        string // the /api/agents/env list, [] when empty
 	etag           string // the artifacts list's ETag, none when empty
 	ifNoneMatch    string // the If-None-Match of the last artifacts list request
+	listCalls      int
 	ruleDownloads  int
-	ruleFails      bool // the rule's download fails
+	listFailures   []reply // what the next artifacts list requests get, before the list
+	ruleFailures   []reply // what the next rule downloads get, before the rule
+	retryAfter     string  // the Retry-After sent with each failure, none when empty
+	onList         func()  // runs as each artifacts list request arrives
+}
+
+// fail answers with the first of failures and drops it, if any is left. Dropped before the answer,
+// which lets the client send its next request.
+func (b *fakeBackend) fail(w http.ResponseWriter, failures *[]reply) bool {
+	if len(*failures) == 0 {
+		return false
+	}
+	failure := (*failures)[0]
+	*failures = (*failures)[1:]
+	if b.retryAfter != "" {
+		w.Header().Set("Retry-After", b.retryAfter)
+	}
+	if failure == cutOff {
+		w.Header().Set("Content-Length", "1000")
+	}
+	failure.write(w)
+	return true
 }
 
 func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
@@ -113,6 +139,13 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		reply.write(w)
 	case "/api/agents/artifacts":
+		b.listCalls++
+		if b.onList != nil {
+			b.onList()
+		}
+		if b.fail(w, &b.listFailures) {
+			return
+		}
 		b.ifNoneMatch = r.Header.Get("If-None-Match")
 		if b.etag != "" {
 			w.Header().Set("ETag", b.etag)
@@ -127,18 +160,21 @@ func (b *fakeBackend) handle(w http.ResponseWriter, r *http.Request) {
 				`"files":[{"location":"~/.config/eksecd/mcp/servers.json","attachmentId":"att_mcp"}]}`)
 		}
 		if b.rule != "" {
+			location := cmp.Or(b.ruleLocation, "~/.config/eksecd/rules/style.md")
 			artifacts = append(artifacts, `{"title":"Style","type":"rule",`+
-				`"files":[{"location":"~/.config/eksecd/rules/style.md","attachmentId":"att_rule"}]}`)
+				`"files":[{"location":"`+location+`","attachmentId":"att_rule"}]}`)
 		}
 		_, _ = w.Write([]byte("[" + strings.Join(artifacts, ",") + "]"))
 	case "/api/agents/attachments/att_rule":
 		b.ruleDownloads++
-		if b.ruleFails {
-			w.WriteHeader(http.StatusInternalServerError)
+		if b.fail(w, &b.ruleFailures) {
 			return
 		}
 		data := base64.StdEncoding.EncodeToString([]byte(b.rule))
 		_, _ = w.Write([]byte(`{"id":"att_rule","data":"` + data + `"}`))
+	case "/api/agents/attachments/att_message":
+		// A message's attachment, which touches nothing a concurrent request writes.
+		_, _ = w.Write([]byte(`{"id":"att_message","data":"aGk="}`))
 	case "/api/agents/env":
 		_, _ = w.Write([]byte(`{"env_vars":` + cmp.Or(b.envVars, "[]") + `}`))
 	default:
@@ -184,6 +220,30 @@ func recordRetrySleeps(t *testing.T) *[]time.Duration {
 	agentMCPRetrySleep = func(d time.Duration) { slept = append(slept, d) }
 	t.Cleanup(func() { agentMCPRetrySleep = time.Sleep })
 	return &slept
+}
+
+// recordArtifactRetrySleeps makes artifact retries instant and their waits the longest the jitter
+// allows, and returns the waits.
+func recordArtifactRetrySleeps(t *testing.T) *[]time.Duration {
+	t.Helper()
+	slept := []time.Duration{}
+	artifactRetrySleep = func(d time.Duration) { slept = append(slept, d) }
+	artifactRetryJitter = func(d time.Duration) time.Duration { return d }
+	t.Cleanup(func() { artifactRetrySleep, artifactRetryJitter = time.Sleep, equalJitter })
+	return &slept
+}
+
+// recordKeptArtifactsWaits makes the waits between refreshes of a kept download instant and returns
+// them, to the second.
+func recordKeptArtifactsWaits(t *testing.T) *[]time.Duration {
+	t.Helper()
+	waits := []time.Duration{}
+	artifactsRetryWait = func(ctx context.Context, d time.Duration) bool {
+		waits = append(waits, d.Round(time.Second))
+		return ctx.Err() == nil
+	}
+	t.Cleanup(func() { artifactsRetryWait = waitUnlessDone })
+	return &waits
 }
 
 type setupAgentMCPCase struct {

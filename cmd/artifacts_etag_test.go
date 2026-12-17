@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"nairid/clients"
 )
@@ -102,24 +105,36 @@ func TestRestart_DownloadsAgain(t *testing.T) {
 	}
 }
 
-// A download that stops halfway leaves no record, so the next start downloads in full even if the
-// backend is back to the list of the last full download.
-func TestRestart_AfterAHalfFinishedDownloadDownloadsEverything(t *testing.T) {
+// A refresh whose download fails writes nothing: the last full download and its record stay, so the
+// next start skips the download once the backend is back to that list.
+func TestRestart_AfterAFailedDownloadKeepsTheLastOne(t *testing.T) {
 	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
 	first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+	recordArtifactRetrySleeps(t)
 
-	backend.etag, backend.ruleFails = `"etag_2"`, true
+	backend.etag, backend.rule = `"etag_2"`, "Use spaces.\n"
+	backend.ruleFailures = slices.Repeat([]reply{unavailable}, artifactRetryAttempts)
 	if err := first.refresh(); err == nil {
 		t.Fatal("expected the refresh to fail on the rule's download")
 	}
+	assertRuleContent(t, "Use tabs.\n")
 
-	backend.etag, backend.ruleFails = `"etag_1"`, false
+	backend.etag, backend.rule = `"etag_1"`, "Use tabs.\n"
 	again, kept := restartAgent(t, first)
-	if kept || backend.ifNoneMatch != "" {
-		t.Errorf("restart after a failed download: kept %v, If-None-Match %q; want a full download",
+	if !kept || backend.ifNoneMatch != `"etag_1"` {
+		t.Errorf("restart after a failed download: kept %v, If-None-Match %q; want the last download kept",
 			kept, backend.ifNoneMatch)
 	}
 	assertRuleDeployed(t, again)
+}
+
+// assertRuleContent checks the rule nairid downloaded into its own home.
+func assertRuleContent(t *testing.T, want string) {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	if err != nil || string(content) != want {
+		t.Errorf("the downloaded rule = %q, %v; want %q", content, err, want)
+	}
 }
 
 // A turn can edit a downloaded file. As when every start downloaded everything, the next start
@@ -140,5 +155,49 @@ func TestRestart_AnEditedFileIsDownloadedAgain(t *testing.T) {
 	}
 	if content, err := os.ReadFile(rule); err != nil || string(content) != "Use tabs.\n" {
 		t.Errorf("the rule after a restart = %q, %v; want the backend's", content, err)
+	}
+}
+
+// An edit while a retry waits, or while a list request is on its way, would get a 304 for files the
+// download no longer matches. The list is asked for whole instead.
+func TestRestart_AFileEditedDuringTheListRequestIsDownloadedAgain(t *testing.T) {
+	rule := func() string { return filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md") }
+	edit := func() { _ = os.WriteFile(rule(), []byte("Use spaces.\n"), 0644) }
+	tests := []struct {
+		name          string
+		listFailures  []reply
+		editInWait    bool
+		editInRequest bool
+		wantLists     int
+	}{
+		{name: "while a retry waits", listFailures: []reply{badGateway}, editInWait: true, wantLists: 2},
+		{name: "while the request is on its way", editInRequest: true, wantLists: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
+			first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
+			recordArtifactRetrySleeps(t)
+			if tt.editInWait {
+				artifactRetrySleep = func(time.Duration) { edit() }
+			}
+			if tt.editInRequest {
+				backend.onList = sync.OnceFunc(edit)
+			}
+			backend.listFailures = tt.listFailures
+			listsBefore, downloadsBefore := backend.listCalls, backend.ruleDownloads
+
+			start, err := startAgain(t, first)
+
+			if err != nil || start.artifactsCached {
+				t.Fatalf("start = %v, cached %v; want the files downloaded again", err, start.artifactsCached)
+			}
+			lists, downloads := backend.listCalls-listsBefore, backend.ruleDownloads-downloadsBefore
+			if lists != tt.wantLists || backend.ifNoneMatch != "" || downloads != 1 {
+				t.Errorf("%d list request(s), the last with If-None-Match %q, %d rule download(s); want %d, none, 1",
+					lists, backend.ifNoneMatch, downloads, tt.wantLists)
+			}
+			assertRuleContent(t, "Use tabs.\n")
+		})
 	}
 }

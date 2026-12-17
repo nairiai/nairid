@@ -486,42 +486,52 @@ func ExpandHomeDir(path string) (string, error) {
 	return path, nil
 }
 
-// FetchAndStoreArtifact saves the attachment at location, expanding ~ to the user's home.
-// With stdioOnly, it filters MCP downloads before remote credentials reach disk.
-func FetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID string, location string, stdioOnly bool) error {
-	// Expand ~ in location path
+// FetchArtifact downloads the attachment to be saved at location. With stdioOnly, it filters MCP
+// downloads before remote credentials reach disk.
+func FetchArtifact(
+	client *clients.AgentsApiClient, attachmentID string, location string, stdioOnly bool,
+) ([]byte, error) {
 	expandedPath, err := ExpandHomeDir(location)
 	if err != nil {
-		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+		return nil, fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
 	}
 
 	// Fetch attachment using existing mechanism (returns base64-encoded content)
 	attachmentResp, err := client.FetchAttachment(attachmentID)
 	if err != nil {
-		return fmt.Errorf("failed to fetch artifact attachment %s: %w", attachmentID, err)
+		return nil, fmt.Errorf("failed to fetch artifact attachment %s: %w", attachmentID, err)
 	}
 
 	// Validate base64 data is not empty
 	if attachmentResp.Data == "" {
-		return fmt.Errorf("artifact attachment data is empty for ID %s", attachmentID)
+		return nil, fmt.Errorf("artifact attachment data is empty for ID %s", attachmentID)
 	}
 
 	// Decode base64 content
 	content, err := base64.StdEncoding.DecodeString(attachmentResp.Data)
 	if err != nil {
-		return fmt.Errorf("invalid base64 content in artifact attachment %s: %w", attachmentID, err)
+		return nil, fmt.Errorf("invalid base64 content in artifact attachment %s: %w", attachmentID, err)
 	}
 
 	// Check decoded content is not empty
 	if len(content) == 0 {
-		return fmt.Errorf("decoded artifact content is empty for ID %s", attachmentID)
+		return nil, fmt.Errorf("decoded artifact content is empty for ID %s", attachmentID)
 	}
 
 	if stdioOnly && isMCPConfigPath(expandedPath) {
 		content, err = stdioOnlyMCPConfig(content)
 		if err != nil {
-			return fmt.Errorf("failed to drop remote servers from MCP config %s: %w", location, err)
+			return nil, fmt.Errorf("failed to drop remote servers from MCP config %s: %w", location, err)
 		}
+	}
+	return content, nil
+}
+
+// StoreArtifact saves a downloaded artifact at location, expanding ~ to the user's home.
+func StoreArtifact(location string, content []byte) error {
+	expandedPath, err := ExpandHomeDir(location)
+	if err != nil {
+		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
 	}
 
 	// Create parent directory if it doesn't exist
@@ -536,4 +546,28 @@ func FetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID string,
 	}
 
 	return nil
+}
+
+// Swapped out in tests: a privileged run can rename what mode bits forbid.
+var renameStagedArtifact = os.Rename
+
+// MoveStagedArtifact moves a downloaded artifact from staged to location, expanding ~ to the user's home.
+func MoveStagedArtifact(staged, location string) error {
+	expandedPath, err := ExpandHomeDir(location)
+	if err != nil {
+		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+	}
+	dir := filepath.Dir(expandedPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("failed to create directory %s: %w", dir, err)
+	}
+	if err := renameStagedArtifact(staged, expandedPath); err == nil {
+		return nil
+	}
+	// A location on another filesystem than the staging folder gets a copy.
+	content, err := os.ReadFile(staged)
+	if err != nil {
+		return fmt.Errorf("failed to read staged artifact %s: %w", staged, err)
+	}
+	return StoreArtifact(location, content)
 }

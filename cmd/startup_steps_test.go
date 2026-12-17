@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"nairid/clients"
@@ -67,11 +68,20 @@ func TestAgentMCPStart_SetsUpAgainWhenTheEnvVarsChangeWhatItRead(t *testing.T) {
 	assertRuleDownloadedTo(t, movedHome)
 }
 
+// With no earlier download to go on with, a download that fails through its retries fails the start.
 func TestAgentMCPStart_AFailedDownloadFailsTheStart(t *testing.T) {
-	backend := &fakeBackend{rule: "Use tabs.\n", ruleFails: true, keyReplies: []reply{notEnabled}}
+	slept := recordArtifactRetrySleeps(t)
+	backend := &fakeBackend{
+		rule: "Use tabs.\n", keyReplies: []reply{notEnabled},
+		ruleFailures: slices.Repeat([]reply{unavailable}, artifactRetryAttempts),
+	}
 	start, _ := startMCPBesideEnvVars(t, backend)
 
 	if _, err := start.wait(); err == nil {
 		t.Fatal("expected the failed rule download to fail the start")
+	}
+	if backend.ruleDownloads != artifactRetryAttempts || len(*slept) != artifactRetryAttempts-1 || start.artifactsKept {
+		t.Errorf("%d rule download(s), %d wait(s), kept %v; want %d, %d, false",
+			backend.ruleDownloads, len(*slept), start.artifactsKept, artifactRetryAttempts, artifactRetryAttempts-1)
 	}
 }

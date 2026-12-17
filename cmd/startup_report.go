@@ -19,6 +19,7 @@ type startupReport struct {
 	mcp             time.Duration
 	artifacts       time.Duration
 	artifactsCached bool
+	artifactsKept   bool
 	repos           time.Duration
 	pool            time.Duration
 	init            time.Duration
@@ -53,6 +54,9 @@ func (r *startupReport) line(total time.Duration) string {
 	artifacts := "downloaded"
 	if r.artifactsCached {
 		artifacts = "cached"
+	}
+	if r.artifactsKept {
+		artifacts = "kept after a failed download"
 	}
 	return fmt.Sprintf("🚀 nairid ready in %d ms (env %d ms, mcp %d ms, artifacts %d ms %s, repos %d ms, pool %d ms, "+
 		"init %d ms, git checks %d ms, socket %d ms)",
