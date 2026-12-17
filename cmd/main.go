@@ -1083,7 +1083,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	)
 	log.Info("🔀 Initialized job dispatcher for per-job message sequencing")
 
-	// Initialize message poller for HTTP redundancy (polls every 30s)
+	// Initialize message poller for HTTP redundancy (polls every 30s and right after each connect)
 	cr.messagePoller = handlers.NewMessagePoller(
 		cr.agentsApiClient,
 		cr.dispatcher,
@@ -1758,6 +1758,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 	select {
 	case <-connected:
 		log.Info("✅ Successfully authenticated with Socket.IO server")
+		cr.messagePoller.PollAfterConnect()
 	case err := <-connectionError:
 		socketClient.Disconnect()
 		return err
