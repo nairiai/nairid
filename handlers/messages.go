@@ -401,20 +401,23 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	startedAt := time.Now()
-	var pullRequests []models.JobPullRequest
+	var pullRequests, mergeRequests []models.JobPullRequest
 	earlier, _ := mh.appState.GetJobData(payload.JobID)
 	if earlier != nil {
 		if !earlier.StartedAt.IsZero() {
 			startedAt = earlier.StartedAt
 		}
 		pullRequests = earlier.PullRequests
+		mergeRequests = earlier.MergeRequests
 	}
 	rules := TurnRules(TurnRulesInput{
 		Mode:          payload.Mode,
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
-		OpenPRURL:     openPullRequestURL(earlier),
+		OpenPRURL:     openRequestURL(earlier, mh.gitUseCase.HomeRepo()),
 		Repos:         jobRepos,
+		RepoRules:     mh.repoRules(),
+		HomeRepo:      mh.gitUseCase.HomeRepo(),
 	})
 	sessionHasRules := rulesInNewSessionPrompt(mh.claudeService.AgentName(), rules)
 
@@ -443,6 +446,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		MergeRequests:      mergeRequests,
 		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
@@ -538,6 +542,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.OutsideFilesTold = outsideFilesTold
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
+		stoppedJob.MergeRequests = mergeRequests
 		stoppedJob.Repos = jobRepos
 		stoppedJob.UnsavedWork = workMayBeUnsaved(payload.Mode, repoContext)
 		stoppedJob.LastTurnAt = time.Now()
@@ -575,6 +580,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			UpdatedAt:          time.Now(),
 			StartedAt:          startedAt,
 			PullRequests:       pullRequests,
+			MergeRequests:      mergeRequests,
 			Repos:              jobRepos,
 			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 			LastTurnAt:         time.Now(),
@@ -648,6 +654,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		UpdatedAt:          time.Now(),
 		StartedAt:          startedAt,
 		PullRequests:       pullRequests,
+		MergeRequests:      mergeRequests,
 		Repos:              jobRepos,
 		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
 		LastTurnAt:         time.Now(),
@@ -856,6 +863,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		OutsideFilesTold:   jobData.OutsideFilesTold,
 		ClaudeSessionID:    jobData.ClaudeSessionID,
 		PullRequestID:      jobData.PullRequestID,
+		MergeRequestID:     jobData.MergeRequestID,
 		LastMessage:        payload.Message,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
@@ -867,6 +875,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		MergeRequests:      jobData.MergeRequests,
 		Repos:              jobData.Repos,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 		LastTurnAt:         time.Now(),
@@ -913,9 +922,11 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		Mode:          jobData.Mode,
 		HasRepository: repoContext.IsRepoMode,
 		MessageLink:   payload.MessageLink,
-		OpenPRURL:     openPullRequestURL(jobData),
+		OpenPRURL:     openRequestURL(jobData, mh.gitUseCase.HomeRepo()),
 		FreshBranch:   freshBranch,
 		Repos:         jobData.Repos,
+		RepoRules:     mh.repoRules(),
+		HomeRepo:      mh.gitUseCase.HomeRepo(),
 	})
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
@@ -972,6 +983,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			OutsideFilesTold:   jobData.OutsideFilesTold,
 			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
 			PullRequestID:      jobData.PullRequestID,
+			MergeRequestID:     jobData.MergeRequestID,
 			ProcessedMessageID: payload.ProcessedMessageID,
 			MessageLink:        payload.MessageLink,
 			Status:             models.JobStatusFailed,
@@ -982,6 +994,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			UpdatedAt:          time.Now(),
 			StartedAt:          jobData.StartedAt,
 			PullRequests:       jobData.PullRequests,
+			MergeRequests:      jobData.MergeRequests,
 			Repos:              jobData.Repos,
 			UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 			LastTurnAt:         time.Now(),
@@ -1047,12 +1060,14 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		SessionTimeoutMs:   sessionTimeoutMs,
 		ClaudeSessionID:    claudeResult.SessionID,
 		PullRequestID:      jobData.PullRequestID,
+		MergeRequestID:     jobData.MergeRequestID,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusCompleted,
 		UpdatedAt:          time.Now(),
 		StartedAt:          jobData.StartedAt,
 		PullRequests:       jobData.PullRequests,
+		MergeRequests:      jobData.MergeRequests,
 		Repos:              jobData.Repos,
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 		LastTurnAt:         time.Now(),
@@ -1197,6 +1212,7 @@ func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {
 }
 
 func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string) error {
+	message = clients.LinksWithoutLogin(message)
 	payload := models.SystemMessagePayload{
 		Message:            message,
 		ProcessedMessageID: slackMessageID,
@@ -1320,6 +1336,9 @@ func (mh *MessageHandler) sendGitActivitySystemMessage(
 ) error {
 	if commitResult == nil {
 		return nil
+	}
+	if home := mh.gitUseCase.HomeRepo(); isGitLab(home) {
+		return mh.sendGitLabActivity(commitResult, home, slackMessageID, jobID)
 	}
 
 	if commitResult.JustCreatedPR && commitResult.PullRequestLink != "" {

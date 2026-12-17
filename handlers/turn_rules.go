@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"nairid/clients"
 	"nairid/core/log"
 	"nairid/models"
 )
@@ -44,12 +45,17 @@ type TurnRulesInput struct {
 	HasRepository bool
 	MessageLink   string // "" for a job with no thread, such as one from the public API or the dashboard
 	OpenPRURL     string
-	FreshBranch   string           // the note of a turn that starts on a fresh branch
-	Repos         []models.JobRepo // the repos of a job laid out in a job folder
+	FreshBranch   string              // the note of a turn that starts on a fresh branch
+	Repos         []models.JobRepo    // the repos of a job laid out in a job folder
+	RepoRules     RepoRules           // GitHubRules, the zero value, for every host that is not GitLab
+	HomeRepo      clients.RepoAddress // as read at start, for GitLab's link to open a merge request
 }
 
 // TurnRules is the fixed text the tool gets with every turn.
 func TurnRules(in TurnRulesInput) string {
+	if in.RepoRules != GitHubRules {
+		return gitLabTurnRules(in)
+	}
 	switch {
 	case in.Mode == models.AgentModeAsk:
 		return lookOnlyRule

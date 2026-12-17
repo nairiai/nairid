@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"nairid/clients"
+	"nairid/models"
 )
 
 // MaxAgentRepos is how many repos one agent may have.
@@ -28,6 +31,21 @@ func (n RepoName) Owner() string { return n.owner }
 func (n RepoName) Repo() string { return n.repo }
 
 func (n RepoName) String() string { return n.owner + "/" + n.repo }
+
+// Address is where the repo lives, as kept from the start: every RepoName is on github.com.
+func (n RepoName) Address() clients.RepoAddress {
+	return clients.RepoAddress{Kind: clients.RepoKindOther, Host: "github.com", Path: n.String()}
+}
+
+// JobRepoAddress is where a repo of a job laid out in a job folder lives: the Address of its name, as in acme/api.
+// A name that does not pass the check gives the zero RepoAddress, of RepoKindOther.
+func JobRepoAddress(repo models.JobRepo) clients.RepoAddress {
+	name, err := ParseRepoName("github.com/" + repo.Repo)
+	if err != nil {
+		return clients.RepoAddress{}
+	}
+	return name.Address()
+}
 
 // ParseRepoName is the one name check for both sources of a repo: the remote of a --repo folder and the
 // backend's list. Both name it github.com/acme/api, the remote maybe with .git at the end. An error says which

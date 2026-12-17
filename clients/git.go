@@ -679,6 +679,10 @@ func (g *GitClient) GetRepositoryIdentifier() (string, error) {
 
 	// Extract the repository identifier from the URL (e.g., "github.com/owner/repo")
 	if !strings.HasPrefix(remoteURL, "https://") {
+		if gitLab, ok := ReadRepoAddress(remoteURL); ok && gitLab.Kind == RepoKindGitLab {
+			log.Info("✅ Repository identifier: %s", gitLab)
+			return gitLab.String(), nil
+		}
 		log.Error("❌ Unsupported remote URL format: %s", RedactURLCredentials(remoteURL))
 		return "", fmt.Errorf("unsupported remote URL format: %s", RedactURLCredentials(remoteURL))
 	}
@@ -1689,6 +1693,12 @@ func (g *GitClient) GetRemoteURLInWorktree(worktreePath string) (string, error) 
 // executeWithRetryInDir runs a GitHub CLI command in workDir with exponential backoff for recoverable
 // errors. Rate limit errors use a longer backoff (up to 10 minutes) since GitHub rate limits reset on longer windows.
 func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName string) ([]byte, error) {
+	return g.executeWithRetryInDirRunning(cmd, workDir, operationName, (*exec.Cmd).CombinedOutput)
+}
+
+// executeWithRetryInDirRunning is executeWithRetryInDir with run in place of CombinedOutput: what run gives is what
+// the retry check reads, and what is returned.
+func (g *GitClient) executeWithRetryInDirRunning(cmd *exec.Cmd, workDir, operationName string, run func(*exec.Cmd) ([]byte, error)) ([]byte, error) {
 	var output []byte
 	var err error
 	var rateLimitDetected bool
@@ -1700,7 +1710,7 @@ func (g *GitClient) executeWithRetryInDir(cmd *exec.Cmd, workDir, operationName 
 	retryBackoff.Multiplier = 2
 
 	retryOperation := func() error {
-		output, err = cmd.CombinedOutput()
+		output, err = run(cmd)
 
 		if err != nil && isRecoverableGHError(err, string(output)) {
 			// On first rate limit detection, extend the backoff parameters

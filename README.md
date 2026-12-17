@@ -41,7 +41,7 @@ The compiled binary will be available at `bin/nairid`.
 ### Prerequisites
 
 - Git
-- GitHub CLI (`gh`) - [Install here](https://cli.github.com/)
+- GitHub CLI (`gh`) - [Install here](https://cli.github.com/). A repository on gitlab.com does not need it: see [GitLab Repositories](#gitlab-repositories)
 - Nairi account (sign up [here](https://nairi.ai))
 
 ### Basic Usage
@@ -73,6 +73,20 @@ Before running nairid, ensure you have:
 You can use nairid with:
 - **Your personal GitHub account**: nairid will create PRs on your behalf
 - **Dedicated bot account**: Create a separate GitHub account for nairid to use (recommended for teams)
+
+#### GitLab Repositories
+
+nairid also works in a repository on gitlab.com, cloned with an https or an SSH address. There it does not need the GitHub CLI. Install the GitLab CLI (`glab`) and log in once:
+
+```bash
+# Login to GitLab
+glab auth login
+
+# Verify authentication
+glab auth status --hostname gitlab.com
+```
+
+The agent then opens its merge request with `glab`. Without `glab`, or when it is not logged in, nairid still starts and says so in its log. The agent then opens the merge request with git push options, and the Slack thread shows no link to it.
 
 #### Environment Setup
 
