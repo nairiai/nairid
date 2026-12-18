@@ -115,6 +115,10 @@ func (mh *MessageHandler) endJobFolderJob(jobID string) error {
 }
 
 func (mh *MessageHandler) endJob(jobID, reason string) error {
+	if mh.turns.isReleased(jobID) {
+		log.Info("🔁 Job %s is another agent's now; it is not ended here", jobID)
+		return nil
+	}
 	if err := mh.sendJobCompleteMessage(jobID, reason); err != nil {
 		return err
 	}

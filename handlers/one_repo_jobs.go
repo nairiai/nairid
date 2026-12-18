@@ -51,6 +51,9 @@ func (mh *MessageHandler) folderOfAnotherRepoIsInTheWay(job *models.JobData) boo
 func (mh *MessageHandler) endOneRepoJob(job models.JobData, processedMessageID string) error {
 	log.Warn("⚠️ Job %s cannot go on, this agent no longer works where the job began; ending it", job.JobID)
 	job.ProcessedMessageID = processedMessageID
+	if mh.turns.isReleased(job.JobID) {
+		return nil
+	}
 	mh.keepWorkOfEndingOneRepoJob(context.Background(), job, mh.sendNotice)
 	return mh.endJob(job.JobID, oneRepoJobEndsText)
 }
@@ -73,7 +76,7 @@ func (mh *MessageHandler) keepWorkOfEndingOneRepoJob(ctx context.Context, job mo
 		work, err := mh.gitUseCase.FolderWork(job.WorktreePath)
 		left = err != nil || work.Unsaved()
 	}
-	if !left {
+	if !left || mh.turns.isReleased(job.JobID) {
 		return
 	}
 	mh.setAsideBeforeRemoval(job, job.JobID)

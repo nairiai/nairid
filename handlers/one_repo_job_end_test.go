@@ -261,6 +261,36 @@ func TestAJobWithOneRepoKeepsItsWorkWhenItEnds(t *testing.T) {
 	}
 }
 
+// A job that went to another agent is that agent's: it is not ended here, and nothing of it is pushed or told.
+func TestAJobWithOneRepoThatWentToAnotherAgentIsNotEndedHere(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "2", agent)
+	r.start("j1", "cmsg_1", models.AgentModeExecute)
+	leaveCutShortTurn(t, r, false, r.job("j1").UpdatedAt)
+	branch := r.job("j1").BranchName
+	r.workInAnotherRepo()
+	r.handler.turns.mu.Lock()
+	r.handler.turns.released["j1"] = true
+	r.handler.turns.mu.Unlock()
+
+	if err := r.handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2")); err != nil {
+		t.Fatalf("the message failed: %v", err)
+	}
+
+	if got := endReasons(r); len(got) != 0 {
+		t.Errorf("the job ended here with %q", got)
+	}
+	if r.remoteHas(branch, "cut-commit.txt") {
+		t.Error("its work was pushed")
+	}
+	if told := noticesForJob(r, "j1"); len(told) != 0 {
+		t.Errorf("the thread got %q", told)
+	}
+	if agent.done != 1 {
+		t.Errorf("%d turns ran, want 1", agent.done)
+	}
+}
+
 // A start after the agent's repo changed drops a job whose turn was cut short. Its work is saved first.
 func TestAStartAfterTheAgentsRepoChangedSavesTheWorkOfACutTurn(t *testing.T) {
 	agent := &turnScriptAgent{}
