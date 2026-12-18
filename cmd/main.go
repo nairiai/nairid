@@ -273,20 +273,23 @@ var agentMCPRetrySleep = time.Sleep
 type agentMCPSetup struct {
 	nairi     *utils.NairiMCP // the Nairi agent MCP gateway entry
 	stdioOnly bool            // managed agents keep only stdio servers, plus nairi on the gateway
-	reprobe   bool            // off the gateway behind a secret proxy, so the gateway may come back
+	reprobe   bool            // a managed agent off the gateway, which may come back
 }
 
 // setupAgentMCP picks how the agent CLI reaches remote MCP servers. Only once it picks the
 // gateway does the API client ask for MCP configs without the servers the gateway serves.
 func setupAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) agentMCPSetup {
 	proxyURL := clients.AgentHTTPProxy()
-	if proxyURL == "" && !agentsApiClient.IsSelfHosted() {
-		return failClosedAgentMCP(agentsApiClient, errManagedWithoutProxy)
-	}
-	if proxyURL == "" {
+	if proxyURL == "" && agentsApiClient.IsSelfHosted() {
 		return setupSelfHostedAgentMCP(agentsApiClient, apiBaseURL, agentID)
 	}
+	return setupManagedAgentMCP(agentsApiClient, apiBaseURL, agentID, proxyURL)
+}
 
+// setupManagedAgentMCP puts a managed agent on the gateway, or fails closed and re-probes. With no
+// AGENT_HTTP_PROXY it probes directly: a transparent egress proxy, such as a Shard sandbox's,
+// fills in the key on the way out.
+func setupManagedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID, proxyURL string) agentMCPSetup {
 	key, err := managedMCPKey(agentsApiClient, proxyURL)
 	if err == nil {
 		// Stdio only too: a backend that fails to strip must not leave credentials on disk.
@@ -300,8 +303,6 @@ func setupAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID
 	return setup
 }
 
-var errManagedWithoutProxy = errors.New("managed agent without a secret proxy: AGENT_HTTP_PROXY is not set")
-
 // failClosedAgentMCP keeps only the stdio servers of a managed agent off the gateway.
 func failClosedAgentMCP(agentsApiClient *clients.AgentsApiClient, err error) agentMCPSetup {
 	log.Error("🔌 Nairi agent MCP gateway unavailable, keeping only stdio MCP servers: %v", err)
@@ -311,12 +312,12 @@ func failClosedAgentMCP(agentsApiClient *clients.AgentsApiClient, err error) age
 }
 
 // setupSelfHostedAgentMCP uses the gateway when the backend has one, and otherwise keeps remote
-// MCP servers in the agent's own config. A managed row with a self-hosted API key and no secret
-// proxy gets a managed answer to the key fetch, and fails closed.
+// MCP servers in the agent's own config. A managed row with a self-hosted API key gets a managed
+// answer to the key fetch, and goes the managed way.
 func setupSelfHostedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) agentMCPSetup {
 	key, err := agentsApiClient.FetchMCPKey()
 	if clients.IsManagedAgentMCPKey(key, err) {
-		return failClosedAgentMCP(agentsApiClient, errManagedWithoutProxy)
+		return setupManagedAgentMCP(agentsApiClient, apiBaseURL, agentID, "")
 	}
 	if err != nil {
 		log.Info("🔌 Nairi agent MCP gateway unavailable, keeping remote MCP servers local: %v", err)
@@ -339,8 +340,8 @@ func setupSelfHostedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseUR
 }
 
 // managedMCPKey fetches the placeholder the secret proxy fills, then pings the gateway through
-// that proxy, as the agent CLI will: a proxy that does not send the pod's id fills in another
-// agent's key, which the gateway refuses.
+// that proxy ("" for a transparent one), as the agent CLI will: a proxy that does not send the
+// pod's id fills in another agent's key, which the gateway refuses.
 func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (string, error) {
 	var key string
 	err := retryAgentMCP("Fetching the MCP key", isRetryableAgentMCPError, func() error {
@@ -350,6 +351,10 @@ func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (s
 	})
 	if err != nil {
 		return "", err
+	}
+	// A usable key would pass the probe and land in the agent CLI's config on disk.
+	if !clients.IsManagedAgentMCPKey(key, nil) {
+		return "", errUsableManagedMCPKey
 	}
 	// A 401 can be a secret proxy that does not have this agent's MCP key to fill in yet.
 	isRetryableProbeError := func(err error) bool {
@@ -362,6 +367,8 @@ func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (s
 	}
 	return key, nil
 }
+
+var errUsableManagedMCPKey = errors.New("the backend sent a managed agent a usable MCP key, not a secret proxy placeholder")
 
 // isRetryableAgentMCPError is a network error, a 409 for an MCP key not ready yet, or a 5xx other
 // than 501, the backend's answer when the gateway is turned off.
@@ -423,6 +430,9 @@ type agentMCPConfig struct {
 	agentType     string
 	workDir       string
 	targetHomeDir string
+	// Under mu: the re-probe worker's lifetime, nil until startup hands it over, and whether it runs.
+	reprobeCtx     context.Context
+	reprobeRunning bool
 }
 
 func (c *agentMCPConfig) current() agentMCPSetup {
@@ -462,6 +472,24 @@ func (c *agentMCPConfig) claudeAllowRules() []string {
 		return nil
 	}
 	return rules
+}
+
+// startReprobe runs reprobeGateway until ctx ends: now if the agent is off the gateway, or once a
+// refresh first finds it so, as for a managed agent whose key fetch failed at startup.
+func (c *agentMCPConfig) startReprobe(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reprobeCtx = ctx
+	c.startReprobeLocked()
+}
+
+// startReprobeLocked holds mu.
+func (c *agentMCPConfig) startReprobeLocked() {
+	if c.reprobeCtx == nil || c.reprobeRunning || !c.setup.reprobe {
+		return
+	}
+	c.reprobeRunning = true
+	go c.reprobeGateway(c.reprobeCtx)
 }
 
 // reprobeGateway tries the gateway again every agentMCPReprobeInterval until ctx ends. Without it,
@@ -572,6 +600,7 @@ func (c *agentMCPConfig) refresh() error {
 	// Only now, so a launch never allows a server the agent CLI's config doesn't have yet.
 	c.setup = setup
 	c.client = client
+	c.startReprobeLocked()
 	if err := processSkills(c.agentType, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process skills: %w", err)
 	}
@@ -1257,7 +1286,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	cr.recoverJobs(false)
 
 	// Started last: they download the artifacts again, which the rules and skills above read.
-	go mcpConfig.reprobeGateway(context.Background())
+	mcpConfig.startReprobe(context.Background())
 	if mcpStart.artifactsKept {
 		go mcpConfig.retryKeptArtifacts(context.Background(), mcpStart.artifactsRetryAt)
 	}
