@@ -250,10 +250,12 @@ type setupAgentMCPCase struct {
 	name           string
 	apiKey         string
 	managed        bool
+	withoutProxy   bool // a managed agent whose env lacks AGENT_HTTP_PROXY
 	keyReplies     []reply
 	probeReplies   []reply
 	wantKey        string // set when the gateway is used
 	wantStdioOnly  bool
+	wantReprobe    bool
 	wantKeyCalls   int
 	wantProbeCalls int
 	wantSleeps     []time.Duration
@@ -314,25 +316,61 @@ func TestSetupAgentMCP_SelfHosted(t *testing.T) {
 			keyReplies:   []reply{unknownAgent},
 			wantKeyCalls: 1,
 		},
-		{
-			name:          "a managed agent without a secret proxy on an older backend keeps only stdio servers",
-			keyReplies:    []reply{managedKeyRefusal},
-			wantStdioOnly: true, wantKeyCalls: 1,
-		},
-		{
-			name:       "a managed agent without a secret proxy keeps only stdio servers, unprobed",
-			keyReplies: []reply{placeholderKeyReply}, probeReplies: []reply{pong},
-			wantStdioOnly: true, wantKeyCalls: 1,
-		},
-		{
-			name:   "a managed API key without a secret proxy keeps only stdio servers, unasked",
-			apiKey: managedAPIKey, keyReplies: []reply{selfHostedKeyReply}, probeReplies: []reply{pong},
-			wantStdioOnly: true,
-		},
 	}
 	for _, tt := range tests {
 		if tt.apiKey == "" {
 			tt.apiKey = selfHostedAPIKey
+		}
+		t.Run(tt.name, func(t *testing.T) { runSetupAgentMCPCase(t, tt) })
+	}
+}
+
+// A managed agent with no AGENT_HTTP_PROXY, as in a Shard sandbox, probes the gateway directly:
+// a transparent egress proxy fills in its key, or the probe gets a 401 and it fails closed.
+func TestSetupAgentMCP_ManagedWithoutSecretProxy(t *testing.T) {
+	keyOK := []reply{placeholderKeyReply}
+	tests := []setupAgentMCPCase{
+		{
+			name:       "the gateway answers directly",
+			keyReplies: keyOK, probeReplies: []reply{pong},
+			wantKey: placeholderKey, wantKeyCalls: 1, wantProbeCalls: 1,
+		},
+		{
+			name:       "retries a probe 401 while the egress proxy gets the key, then uses the gateway",
+			keyReplies: keyOK, probeReplies: []reply{unauthorized, pong},
+			wantKey: placeholderKey, wantKeyCalls: 1, wantProbeCalls: 2, wantSleeps: allRetries[:1],
+		},
+		{
+			name:       "a key the egress proxy does not have keeps only stdio servers",
+			keyReplies: keyOK, probeReplies: []reply{unauthorized},
+			wantKeyCalls: 1, wantProbeCalls: 4, wantSleeps: allRetries,
+		},
+		{
+			name:       "another agent's key keeps only stdio servers",
+			keyReplies: keyOK, probeReplies: []reply{agentMismatch},
+			wantKeyCalls: 1, wantProbeCalls: 1,
+		},
+		{
+			name:         "gateway turned off keeps only stdio servers",
+			keyReplies:   []reply{notEnabled},
+			wantKeyCalls: 1,
+		},
+		{
+			name:   "a managed row with a self-hosted API key probes directly",
+			apiKey: selfHostedAPIKey, keyReplies: keyOK, probeReplies: []reply{pong},
+			wantKey: placeholderKey, wantKeyCalls: 2, wantProbeCalls: 1,
+		},
+		{
+			name:   "a managed row with a self-hosted API key on an older backend keeps only stdio servers",
+			apiKey: selfHostedAPIKey, keyReplies: []reply{managedKeyRefusal},
+			wantKeyCalls: 2,
+		},
+	}
+	for _, tt := range tests {
+		tt.managed, tt.withoutProxy, tt.wantStdioOnly = true, true, true
+		tt.wantReprobe = tt.wantKey == ""
+		if tt.apiKey == "" {
+			tt.apiKey = managedAPIKey
 		}
 		t.Run(tt.name, func(t *testing.T) { runSetupAgentMCPCase(t, tt) })
 	}
@@ -414,6 +452,7 @@ func TestSetupAgentMCP_Managed(t *testing.T) {
 	}
 	for _, tt := range tests {
 		tt.managed, tt.wantStdioOnly = true, true
+		tt.wantReprobe = tt.wantKey == ""
 		if tt.apiKey == "" {
 			tt.apiKey = managedAPIKey
 		}
@@ -426,7 +465,8 @@ func runSetupAgentMCPCase(t *testing.T, tt setupAgentMCPCase) {
 	slept := recordRetrySleeps(t)
 	backend := &fakeBackend{keyReplies: tt.keyReplies, probeReplies: tt.probeReplies}
 	ts := backend.serve(t)
-	if tt.managed {
+	behindProxy := tt.managed && !tt.withoutProxy
+	if behindProxy {
 		backend.secretProxy(t)
 	}
 	client := clients.NewAgentsApiClient(tt.apiKey, ts.URL, "ag_123")
@@ -438,7 +478,7 @@ func runSetupAgentMCPCase(t *testing.T, tt setupAgentMCPCase) {
 			backend.keyCalls, backend.probeCalls, tt.wantKeyCalls, tt.wantProbeCalls)
 	}
 	wantProxied := 0
-	if tt.managed {
+	if behindProxy {
 		wantProxied = backend.probeCalls
 	}
 	if backend.proxiedProbes != wantProxied || backend.sessionProbes != 0 {
@@ -448,8 +488,8 @@ func runSetupAgentMCPCase(t *testing.T, tt setupAgentMCPCase) {
 	if !reflect.DeepEqual(*slept, append([]time.Duration{}, tt.wantSleeps...)) {
 		t.Errorf("retry waits = %v, want %v", *slept, tt.wantSleeps)
 	}
-	if got.stdioOnly != tt.wantStdioOnly {
-		t.Errorf("stdio only = %v, want %v", got.stdioOnly, tt.wantStdioOnly)
+	if got.stdioOnly != tt.wantStdioOnly || got.reprobe != tt.wantReprobe {
+		t.Errorf("stdio only = %v, re-probe = %v; want %v, %v", got.stdioOnly, got.reprobe, tt.wantStdioOnly, tt.wantReprobe)
 	}
 	if _, err := client.FetchAttachment("att_mcp"); err != nil {
 		t.Fatal(err)
@@ -728,7 +768,7 @@ func failClosedCases() []failClosedCase {
 			probeReplies: []reply{unauthorized}, ignoresVersion: true, wantServers: []string{"fs"},
 		},
 		{
-			name: "no secret proxy", withoutProxy: true, keyReply: placeholderKeyReply,
+			name: "no secret proxy, MCP key not provisioned", withoutProxy: true, keyReply: placeholderKeyReply,
 			probeReplies: []reply{unauthorized}, strippedConfig: strippedMCPConfig, wantServers: []string{"fs"},
 		},
 		{
@@ -736,8 +776,9 @@ func failClosedCases() []failClosedCase {
 			keyReply: managedKeyRefusal, ignoresVersion: true, wantServers: []string{"fs"},
 		},
 		{
-			name: "no secret proxy, self-hosted API key", withoutProxy: true, selfHostedAPIKey: true,
-			keyReply: placeholderKeyReply, strippedConfig: strippedMCPConfig, wantServers: []string{"fs"},
+			name: "no secret proxy, self-hosted API key, MCP key not provisioned", withoutProxy: true, selfHostedAPIKey: true,
+			keyReply: placeholderKeyReply, probeReplies: []reply{unauthorized}, strippedConfig: strippedMCPConfig,
+			wantServers: []string{"fs"},
 		},
 	}
 	var cases []failClosedCase
@@ -836,13 +877,18 @@ func fastReprobe(t *testing.T) {
 	t.Cleanup(func() { agentMCPReprobeInterval = interval })
 }
 
-// A managed agent that failed closed behind its secret proxy moves to the gateway once it answers.
+// A managed agent that failed closed moves to the gateway once it answers, with or without a
+// secret proxy.
 func TestAgentMCPReprobe_MovesToGateway(t *testing.T) {
 	refusedOnce := []reply{notEnabled, placeholderKeyReply}
+	// No AGENT_HTTP_PROXY: probes 401 until the egress proxy holds the key.
+	notProvisioned := []reply{unauthorized, unauthorized, unauthorized, unauthorized, pong}
 	tests := []struct {
 		agentType    string
 		name         string
+		withoutProxy bool
 		keyReplies   []reply
+		probeReplies []reply
 		wantKeyCalls int
 	}{
 		{agentType: "claude", name: "first tick", keyReplies: refusedOnce, wantKeyCalls: 2},
@@ -852,12 +898,30 @@ func TestAgentMCPReprobe_MovesToGateway(t *testing.T) {
 			agentType: "claude", name: "refused on the first tick too",
 			keyReplies: []reply{notEnabled, notEnabled, placeholderKeyReply}, wantKeyCalls: 3,
 		},
+		{
+			agentType: "claude", name: "without a secret proxy, once the key is provisioned", withoutProxy: true,
+			keyReplies: []reply{placeholderKeyReply}, probeReplies: notProvisioned, wantKeyCalls: 2,
+		},
+		{
+			agentType: "codex", name: "without a secret proxy, once the key is provisioned", withoutProxy: true,
+			keyReplies: []reply{placeholderKeyReply}, probeReplies: notProvisioned, wantKeyCalls: 2,
+		},
+		{
+			agentType: "opencode", name: "without a secret proxy, once the key is provisioned", withoutProxy: true,
+			keyReplies: []reply{placeholderKeyReply}, probeReplies: notProvisioned, wantKeyCalls: 2,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.agentType+"/"+tt.name, func(t *testing.T) {
 			backend := &fakeBackend{}
-			cfg := agentRun{agentType: tt.agentType, managed: true, keyReplies: tt.keyReplies, backend: backend}.start(t)
+			cfg := agentRun{
+				agentType: tt.agentType, managed: true, withoutProxy: tt.withoutProxy,
+				keyReplies: tt.keyReplies, probeReplies: tt.probeReplies, backend: backend,
+			}.start(t)
 			assertStdioOnlyConfig(t, tt.agentType, cfg.targetHomeDir, []string{"fs"})
+			if !cfg.current().reprobe {
+				t.Fatal("expected a failed-closed agent to re-probe")
+			}
 			fastReprobe(t)
 
 			stop := startReprobe(t, cfg)
@@ -870,6 +934,9 @@ func TestAgentMCPReprobe_MovesToGateway(t *testing.T) {
 			if backend.keyCalls != tt.wantKeyCalls || backend.mcpDownloads != 2 || !backend.stripAsked {
 				t.Errorf("key calls = %d, MCP config downloads = %d, last with %s: %v; want %d, 2 with it",
 					backend.keyCalls, backend.mcpDownloads, clients.NairidVersionHeader, backend.stripAsked, tt.wantKeyCalls)
+			}
+			if tt.withoutProxy && backend.proxiedProbes != 0 {
+				t.Errorf("%d probes went through a secret proxy, want none", backend.proxiedProbes)
 			}
 			_, servers := readAgentMCPServers(t, tt.agentType, cfg.targetHomeDir)
 			if got := serverNames(servers); !reflect.DeepEqual(got, []string{"fs", "nairi"}) {
@@ -972,7 +1039,7 @@ func cliWritesBack(t *testing.T, path string, content []byte) {
 	}
 }
 
-// Agents that did not fail closed behind a secret proxy do not re-probe, even with a gateway that
+// Agents that did not fail closed do not re-probe, even with a gateway that
 // would answer.
 func TestAgentMCPReprobe_OnlyAfterFailingClosed(t *testing.T) {
 	tests := []struct {
@@ -980,10 +1047,6 @@ func TestAgentMCPReprobe_OnlyAfterFailingClosed(t *testing.T) {
 		run  agentRun
 	}{
 		{name: "gateway at startup", run: agentRun{managed: true, keyReplies: []reply{placeholderKeyReply}}},
-		{
-			name: "managed without a secret proxy",
-			run:  agentRun{managed: true, withoutProxy: true, keyReplies: []reply{managedKeyRefusal, placeholderKeyReply}},
-		},
 		{name: "self-hosted off the gateway", run: agentRun{keyReplies: []reply{notEnabled, selfHostedKeyReply}}},
 	}
 	for _, tt := range tests {

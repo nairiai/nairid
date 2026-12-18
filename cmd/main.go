@@ -273,20 +273,23 @@ var agentMCPRetrySleep = time.Sleep
 type agentMCPSetup struct {
 	nairi     *utils.NairiMCP // the Nairi agent MCP gateway entry
 	stdioOnly bool            // managed agents keep only stdio servers, plus nairi on the gateway
-	reprobe   bool            // off the gateway behind a secret proxy, so the gateway may come back
+	reprobe   bool            // a managed agent off the gateway, which may come back
 }
 
 // setupAgentMCP picks how the agent CLI reaches remote MCP servers. Only once it picks the
 // gateway does the API client ask for MCP configs without the servers the gateway serves.
 func setupAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) agentMCPSetup {
 	proxyURL := clients.AgentHTTPProxy()
-	if proxyURL == "" && !agentsApiClient.IsSelfHosted() {
-		return failClosedAgentMCP(agentsApiClient, errManagedWithoutProxy)
-	}
-	if proxyURL == "" {
+	if proxyURL == "" && agentsApiClient.IsSelfHosted() {
 		return setupSelfHostedAgentMCP(agentsApiClient, apiBaseURL, agentID)
 	}
+	return setupManagedAgentMCP(agentsApiClient, apiBaseURL, agentID, proxyURL)
+}
 
+// setupManagedAgentMCP puts a managed agent on the gateway, or fails closed and re-probes. With no
+// AGENT_HTTP_PROXY it probes directly: a transparent egress proxy, such as a Shard sandbox's,
+// fills in the key on the way out.
+func setupManagedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID, proxyURL string) agentMCPSetup {
 	key, err := managedMCPKey(agentsApiClient, proxyURL)
 	if err == nil {
 		// Stdio only too: a backend that fails to strip must not leave credentials on disk.
@@ -300,8 +303,6 @@ func setupAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID
 	return setup
 }
 
-var errManagedWithoutProxy = errors.New("managed agent without a secret proxy: AGENT_HTTP_PROXY is not set")
-
 // failClosedAgentMCP keeps only the stdio servers of a managed agent off the gateway.
 func failClosedAgentMCP(agentsApiClient *clients.AgentsApiClient, err error) agentMCPSetup {
 	log.Error("🔌 Nairi agent MCP gateway unavailable, keeping only stdio MCP servers: %v", err)
@@ -311,12 +312,12 @@ func failClosedAgentMCP(agentsApiClient *clients.AgentsApiClient, err error) age
 }
 
 // setupSelfHostedAgentMCP uses the gateway when the backend has one, and otherwise keeps remote
-// MCP servers in the agent's own config. A managed row with a self-hosted API key and no secret
-// proxy gets a managed answer to the key fetch, and fails closed.
+// MCP servers in the agent's own config. A managed row with a self-hosted API key gets a managed
+// answer to the key fetch, and goes the managed way.
 func setupSelfHostedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) agentMCPSetup {
 	key, err := agentsApiClient.FetchMCPKey()
 	if clients.IsManagedAgentMCPKey(key, err) {
-		return failClosedAgentMCP(agentsApiClient, errManagedWithoutProxy)
+		return setupManagedAgentMCP(agentsApiClient, apiBaseURL, agentID, "")
 	}
 	if err != nil {
 		log.Info("🔌 Nairi agent MCP gateway unavailable, keeping remote MCP servers local: %v", err)
@@ -339,8 +340,8 @@ func setupSelfHostedAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseUR
 }
 
 // managedMCPKey fetches the placeholder the secret proxy fills, then pings the gateway through
-// that proxy, as the agent CLI will: a proxy that does not send the pod's id fills in another
-// agent's key, which the gateway refuses.
+// that proxy ("" for a transparent one), as the agent CLI will: a proxy that does not send the
+// pod's id fills in another agent's key, which the gateway refuses.
 func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (string, error) {
 	var key string
 	err := retryAgentMCP("Fetching the MCP key", isRetryableAgentMCPError, func() error {
