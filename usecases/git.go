@@ -159,6 +159,9 @@ func (g *GitUseCase) PullLatestChanges() error {
 	return nil
 }
 
+// ErrJobBranchGone: neither the agent's repository nor its origin has the job's branch.
+var ErrJobBranchGone = errors.New("the job's branch is gone")
+
 func (g *GitUseCase) SwitchToJobBranch(branchName string) error {
 	log.Info("📋 Starting to switch to job branch: %s", branchName)
 
@@ -247,7 +250,7 @@ func (g *GitUseCase) SwitchToJobBranch(branchName string) error {
 
 		if !remoteExists {
 			log.Error("❌ Branch %s not found locally or on remote", branchName)
-			return fmt.Errorf("branch %s not found locally or on remote", branchName)
+			return fmt.Errorf("%w: branch %s not found locally or on remote", ErrJobBranchGone, branchName)
 		}
 
 		// Branch exists on remote, fetch and checkout
@@ -1037,4 +1040,9 @@ func (g *GitUseCase) CleanupOrphanedWorktrees() error {
 // WorktreeExists checks if a worktree exists at the given path
 func (g *GitUseCase) WorktreeExists(worktreePath string) bool {
 	return g.gitClient.WorktreeExists(worktreePath)
+}
+
+// HasWorktree is WorktreeExists that also says when git could not tell.
+func (g *GitUseCase) HasWorktree(worktreePath string) (bool, error) {
+	return g.gitClient.HasWorktree(worktreePath)
 }
