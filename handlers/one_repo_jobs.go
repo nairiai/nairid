@@ -21,16 +21,31 @@ func (mh *MessageHandler) oneRepoJobCanGoOn(job *models.JobData) bool {
 	if usesJobFolder(job) {
 		return true
 	}
+	if job.ClaudeSessionID == "" {
+		return !mh.folderOfAnotherRepoIsInTheWay(job)
+	}
 	repoMode := mh.appState.GetRepositoryContext().IsRepoMode
 	if beganInRepo := job.BranchName != ""; beganInRepo != repoMode {
-		startsOver := job.ClaudeSessionID == ""
-		return startsOver
+		return false
 	}
 	if !repoMode || job.WorktreePath == "" {
 		return true
 	}
 	exists, err := mh.gitUseCase.HasWorktree(job.WorktreePath)
 	return err != nil || exists
+}
+
+// folderOfAnotherRepoIsInTheWay says whether a job that starts over cannot get its worktree: the folder it
+// would be made in is still there, and it is of a repository this agent no longer works in.
+func (mh *MessageHandler) folderOfAnotherRepoIsInTheWay(job *models.JobData) bool {
+	if job.WorktreePath == "" || !mh.appState.GetRepositoryContext().IsRepoMode || !mh.gitUseCase.ShouldUseWorktrees() {
+		return false
+	}
+	if _, err := os.Lstat(job.WorktreePath); err != nil {
+		return false
+	}
+	exists, err := mh.gitUseCase.HasWorktree(job.WorktreePath)
+	return err == nil && !exists
 }
 
 func (mh *MessageHandler) endOneRepoJob(job models.JobData, processedMessageID string) error {

@@ -189,6 +189,39 @@ func TestAJobWithoutASessionEndsWhenItsFolderIsOfAnotherRepo(t *testing.T) {
 	requireJobEnded(t, r, agent, 1)
 }
 
+// A job without a session whose folder is gone has nothing in its way, so it starts over as before.
+func TestAJobWithoutASessionStartsOverWhenItsFolderIsGone(t *testing.T) {
+	for name, change := range map[string]func(*safetyNetRepo){
+		"another repo":  (*safetyNetRepo).workInAnotherRepo,
+		"the same repo": func(*safetyNetRepo) {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, "2", agent)
+			r.start("j1", "cmsg_1", models.AgentModeExecute)
+			if _, err := r.handler.appState.ChangeJob("j1", func(job *models.JobData) { job.ClaudeSessionID = "" }); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.RemoveAll(r.job("j1").WorktreePath); err != nil {
+				t.Fatal(err)
+			}
+			r.git(r.repo, "worktree", "prune")
+			change(r)
+
+			if err := r.handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2")); err != nil {
+				t.Fatalf("the message failed: %v", err)
+			}
+
+			if got := endReasons(r); len(got) != 0 {
+				t.Errorf("the job ended with %q, want it to start over", got)
+			}
+			if agent.done != 2 {
+				t.Errorf("%d turns ran, want 2", agent.done)
+			}
+		})
+	}
+}
+
 // Work that is not on GitHub when the agent's repo changes is pushed to the job's own repo, or kept in its
 // clone with the thread told: a later start removes the folder of a job that ended.
 func TestAJobWithOneRepoKeepsItsWorkWhenItEnds(t *testing.T) {
