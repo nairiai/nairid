@@ -18,12 +18,13 @@ const oneRepoJobEndsText = "This job ended: the agent's repository changed, or t
 // in a repository or in none, and with several jobs at a time in the repository the job's worktree is of. A job
 // goes on when git cannot tell. With one job at a time, the switch to the job's branch tells.
 func (mh *MessageHandler) oneRepoJobCanGoOn(job *models.JobData) bool {
-	if usesJobFolder(job) || job.ClaudeSessionID == "" {
+	if usesJobFolder(job) {
 		return true
 	}
 	repoMode := mh.appState.GetRepositoryContext().IsRepoMode
 	if beganInRepo := job.BranchName != ""; beganInRepo != repoMode {
-		return false
+		startsOver := job.ClaudeSessionID == ""
+		return startsOver
 	}
 	if !repoMode || job.WorktreePath == "" {
 		return true
@@ -46,6 +47,9 @@ func (mh *MessageHandler) keepWorkOfEndingOneRepoJob(ctx context.Context, job mo
 	if usesJobFolder(&job) || job.WorktreePath == "" {
 		return
 	}
+	if _, err := os.Lstat(job.WorktreePath); errors.Is(err, fs.ErrNotExist) {
+		return
+	}
 	left := false
 	if mh.appState.GetRepositoryContext().IsRepoMode {
 		left = mh.jobsWorkBeforeItEnds(job) &&
@@ -57,11 +61,7 @@ func (mh *MessageHandler) keepWorkOfEndingOneRepoJob(ctx context.Context, job mo
 	if !left {
 		return
 	}
-	text := jobEndedUnsavedText
-	if _, err := os.Lstat(job.WorktreePath); errors.Is(err, fs.ErrNotExist) {
-		text = jobEndedFolderGoneText
-	}
 	mh.setAsideBeforeRemoval(job, job.JobID)
 	log.Warn("⚠️ Job %s ends with work that is not on GitHub; it stays in its repository's clone", job.JobID)
-	post(fmt.Sprintf(text, branchPhrase(job.BranchName)), job.ProcessedMessageID, job.JobID)
+	post(fmt.Sprintf(jobEndedUnsavedText, branchPhrase(job.BranchName)), job.ProcessedMessageID, job.JobID)
 }

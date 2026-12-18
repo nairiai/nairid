@@ -142,9 +142,38 @@ func TestAJobWithOneRepoIsNotEndedWhenGitCannotTell(t *testing.T) {
 	}
 }
 
-// A first turn that never got a session has nothing to go on with, so its next message starts it over in the
-// repo the agent has now, as before.
-func TestAJobWithoutASessionStartsOverInTheAgentsNewRepo(t *testing.T) {
+// A first turn that never got a session has nothing to go on with, so its next message starts it over where
+// the agent works now, as before.
+func TestAJobWithoutASessionStartsOverWhereTheAgentWorksNow(t *testing.T) {
+	for name, change := range map[string]func(*safetyNetRepo){
+		"another repo": (*safetyNetRepo).workInAnotherRepo,
+		"no repo":      (*safetyNetRepo).workWithoutRepo,
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent := &turnScriptAgent{}
+			r := newSafetyNetRepo(t, "1", agent)
+			r.start("j1", "cmsg_1", models.AgentModeExecute)
+			if _, err := r.handler.appState.ChangeJob("j1", func(job *models.JobData) { job.ClaudeSessionID = "" }); err != nil {
+				t.Fatal(err)
+			}
+			change(r)
+
+			if err := r.handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2")); err != nil {
+				t.Fatalf("the message failed: %v", err)
+			}
+
+			if got := endReasons(r); len(got) != 0 {
+				t.Errorf("the job ended with %q, want it to start over", got)
+			}
+			if agent.done != 2 {
+				t.Errorf("%d turns ran, want 2", agent.done)
+			}
+		})
+	}
+}
+
+// With several jobs at a time such a job cannot start over: its folder of the other repo is in the way.
+func TestAJobWithoutASessionEndsWhenItsFolderIsOfAnotherRepo(t *testing.T) {
 	agent := &turnScriptAgent{}
 	r := newSafetyNetRepo(t, "2", agent)
 	r.start("j1", "cmsg_1", models.AgentModeExecute)
@@ -153,11 +182,11 @@ func TestAJobWithoutASessionStartsOverInTheAgentsNewRepo(t *testing.T) {
 	}
 	r.workInAnotherRepo()
 
-	_ = r.handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2"))
-
-	if got := endReasons(r); len(got) != 0 {
-		t.Errorf("the job ended with %q, want it to start over", got)
+	if err := r.handler.handleUserMessage(context.Background(), followUpTo("j1", "cmsg_2")); err != nil {
+		t.Fatalf("the message failed: %v", err)
 	}
+
+	requireJobEnded(t, r, agent, 1)
 }
 
 // Work that is not on GitHub when the agent's repo changes is pushed to the job's own repo, or kept in its
@@ -220,5 +249,27 @@ func TestAStartAfterTheAgentsRepoChangedSavesTheWorkOfACutTurn(t *testing.T) {
 	}
 	if told := noticesForJob(r, "j1"); !slices.Contains(told, notResumedText) {
 		t.Errorf("the thread got %q, want %q in it", told, notResumedText)
+	}
+}
+
+// A start that finds the job's folder gone has nothing left to keep, so the thread is not told of kept work.
+func TestAStartThatFindsTheJobsFolderGoneTellsOfNoKeptWork(t *testing.T) {
+	agent := &turnScriptAgent{}
+	r := newSafetyNetRepo(t, "2", agent)
+	r.start("j1", "cmsg_1", models.AgentModeExecute)
+	job := r.job("j1")
+	leaveCutShortTurn(t, r, false, job.UpdatedAt)
+	if err := os.RemoveAll(job.WorktreePath); err != nil {
+		t.Fatal(err)
+	}
+	r.workInAnotherRepo()
+
+	recoverAtStart(t, r)
+
+	if _, exists := r.handler.appState.GetJobData("j1"); exists {
+		t.Error("the job is still saved")
+	}
+	if told := noticesForJob(r, "j1"); !slices.Equal(told, []string{notResumedText}) {
+		t.Errorf("the thread got %q, want only %q", told, notResumedText)
 	}
 }
