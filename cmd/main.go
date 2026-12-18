@@ -352,6 +352,10 @@ func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (s
 	if err != nil {
 		return "", err
 	}
+	// A usable key would pass the probe and land in the agent CLI's config on disk.
+	if !clients.IsManagedAgentMCPKey(key, nil) {
+		return "", errUsableManagedMCPKey
+	}
 	// A 401 can be a secret proxy that does not have this agent's MCP key to fill in yet.
 	isRetryableProbeError := func(err error) bool {
 		return isRetryableAgentMCPError(err) || clients.AgentMCPStatus(err) == http.StatusUnauthorized
@@ -363,6 +367,8 @@ func managedMCPKey(agentsApiClient *clients.AgentsApiClient, proxyURL string) (s
 	}
 	return key, nil
 }
+
+var errUsableManagedMCPKey = errors.New("the backend sent a managed agent a usable MCP key, not a secret proxy placeholder")
 
 // isRetryableAgentMCPError is a network error, a 409 for an MCP key not ready yet, or a 5xx other
 // than 501, the backend's answer when the gateway is turned off.
@@ -424,6 +430,9 @@ type agentMCPConfig struct {
 	agentType     string
 	workDir       string
 	targetHomeDir string
+	// Under mu: the re-probe worker's lifetime, nil until startup hands it over, and whether it runs.
+	reprobeCtx     context.Context
+	reprobeRunning bool
 }
 
 func (c *agentMCPConfig) current() agentMCPSetup {
@@ -463,6 +472,24 @@ func (c *agentMCPConfig) claudeAllowRules() []string {
 		return nil
 	}
 	return rules
+}
+
+// startReprobe runs reprobeGateway until ctx ends: now if the agent is off the gateway, or once a
+// refresh first finds it so, as for a managed agent whose key fetch failed at startup.
+func (c *agentMCPConfig) startReprobe(ctx context.Context) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reprobeCtx = ctx
+	c.startReprobeLocked()
+}
+
+// startReprobeLocked holds mu.
+func (c *agentMCPConfig) startReprobeLocked() {
+	if c.reprobeCtx == nil || c.reprobeRunning || !c.setup.reprobe {
+		return
+	}
+	c.reprobeRunning = true
+	go c.reprobeGateway(c.reprobeCtx)
 }
 
 // reprobeGateway tries the gateway again every agentMCPReprobeInterval until ctx ends. Without it,
@@ -573,6 +600,7 @@ func (c *agentMCPConfig) refresh() error {
 	// Only now, so a launch never allows a server the agent CLI's config doesn't have yet.
 	c.setup = setup
 	c.client = client
+	c.startReprobeLocked()
 	if err := processSkills(c.agentType, c.targetHomeDir); err != nil {
 		return fmt.Errorf("failed to process skills: %w", err)
 	}
@@ -1258,7 +1286,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	cr.recoverJobs(false)
 
 	// Started last: they download the artifacts again, which the rules and skills above read.
-	go mcpConfig.reprobeGateway(context.Background())
+	mcpConfig.startReprobe(context.Background())
 	if mcpStart.artifactsKept {
 		go mcpConfig.retryKeptArtifacts(context.Background(), mcpStart.artifactsRetryAt)
 	}

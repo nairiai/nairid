@@ -356,6 +356,12 @@ func TestSetupAgentMCP_ManagedWithoutSecretProxy(t *testing.T) {
 			wantKeyCalls: 1,
 		},
 		{
+			// The probe would pass and the key would land in the agent CLI's config on disk.
+			name:       "a usable key from the backend keeps only stdio servers, unprobed",
+			keyReplies: []reply{selfHostedKeyReply}, probeReplies: []reply{pong},
+			wantKeyCalls: 1,
+		},
+		{
 			name:   "a managed row with a self-hosted API key probes directly",
 			apiKey: selfHostedAPIKey, keyReplies: keyOK, probeReplies: []reply{pong},
 			wantKey: placeholderKey, wantKeyCalls: 2, wantProbeCalls: 1,
@@ -438,6 +444,11 @@ func TestSetupAgentMCP_Managed(t *testing.T) {
 			name:       "a probe 401 that does not clear keeps only stdio servers",
 			keyReplies: keyOK, probeReplies: []reply{unauthorized},
 			wantKeyCalls: 1, wantProbeCalls: 4, wantSleeps: allRetries,
+		},
+		{
+			name:       "a usable key from the backend keeps only stdio servers, unprobed",
+			keyReplies: []reply{selfHostedKeyReply}, probeReplies: []reply{pong},
+			wantKeyCalls: 1,
 		},
 		{
 			name:       "a rolled back backend keeps only stdio servers, not the local ones",
@@ -739,6 +750,7 @@ func TestManagedAgentMCPConfig_FailClosed(t *testing.T) {
 					backend.mcpDownloads, clients.NairidVersionHeader, backend.stripAsked)
 			}
 			assertStdioOnlyConfig(t, tt.agentType, agentHome, tt.wantServers)
+			assertNoFileContains(t, agentHome, selfHostedKey)
 		})
 	}
 }
@@ -770,6 +782,14 @@ func failClosedCases() []failClosedCase {
 		{
 			name: "no secret proxy, MCP key not provisioned", withoutProxy: true, keyReply: placeholderKeyReply,
 			probeReplies: []reply{unauthorized}, strippedConfig: strippedMCPConfig, wantServers: []string{"fs"},
+		},
+		{
+			name: "usable key from the backend", keyReply: selfHostedKeyReply, probeReplies: []reply{pong},
+			strippedConfig: strippedMCPConfig, wantServers: []string{"fs"},
+		},
+		{
+			name: "no secret proxy, usable key from the backend", withoutProxy: true, keyReply: selfHostedKeyReply,
+			probeReplies: []reply{pong}, strippedConfig: strippedMCPConfig, wantServers: []string{"fs"},
 		},
 		{
 			name: "no secret proxy, self-hosted API key, older backend", withoutProxy: true, selfHostedAPIKey: true,

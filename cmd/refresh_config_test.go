@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -82,6 +83,39 @@ func TestAgentMCPConfigRefresh_ManagedKeepsItsSetup(t *testing.T) {
 			keyCalls, backend.keyCalls, before, cfg.current())
 	}
 	assertStdioOnlyConfig(t, "claude", cfg.targetHomeDir, []string{"fs"})
+}
+
+// A managed row with a self-hosted API key whose startup key fetch failed has no re-probe worker.
+// The refresh that first finds it off the gateway starts one, which moves it once the key works.
+func TestAgentMCPConfigRefresh_StartsTheReprobeOnFirstFailingClosed(t *testing.T) {
+	backend := &fakeBackend{}
+	cfg := agentRun{
+		agentType: "claude", keyReplies: []reply{unavailable, placeholderKeyReply},
+		probeReplies: []reply{unauthorized, unauthorized, unauthorized, unauthorized, pong}, backend: backend,
+	}.start(t)
+	if cfg.current() != (agentMCPSetup{}) {
+		t.Fatalf("startup setup = %+v, want the zero setup", cfg.current())
+	}
+	fastReprobe(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	cfg.startReprobe(ctx)
+
+	if err := cfg.refresh(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the move to the gateway", func() bool { return cfg.current().nairi != nil })
+	cancel()
+	// Lets the worker see the cancel before the test's temp dirs go.
+	time.Sleep(20 * time.Millisecond)
+
+	if setup := cfg.current(); !setup.stdioOnly || setup.reprobe {
+		t.Fatalf("re-probe ended with %+v; want the gateway", setup)
+	}
+	_, servers := readAgentMCPServers(t, "claude", cfg.targetHomeDir)
+	if got := serverNames(servers); !reflect.DeepEqual(got, []string{"fs", "nairi"}) {
+		t.Errorf("MCP servers = %v, want [fs nairi]", got)
+	}
 }
 
 var deployedRules = map[string]string{
