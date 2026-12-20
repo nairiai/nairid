@@ -1,3 +1,13 @@
+## [v0.0.149] - 2026-12-20
+
+### Features
+
+- A managed agent with no `AGENT_HTTP_PROXY`, as in a Shard sandbox, now probes the Nairi MCP gateway directly with its `CCASECRET_` placeholder, which the sandbox's egress proxy swaps for the real key. If the probe fails it keeps only stdio servers and re-probes, as before ([#327](https://github.com/nairiai/nairid/pull/327)). The key reaches the sandbox with claudecontrol#1290
+
+### Bugfixes
+
+- nairid retries artifact downloads at start and on refresh (no answer, 429 and 5xx; 5 attempts over 30 to 60 s) and keeps the last full download when the backend keeps failing, instead of exiting at start ([#324](https://github.com/nairiai/nairid/pull/324))
+
 ## [v0.0.148] - 2026-12-17
 
 ### Features
