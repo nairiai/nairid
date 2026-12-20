@@ -273,20 +273,18 @@ var agentMCPRetrySleep = time.Sleep
 type agentMCPSetup struct {
 	nairi     *utils.NairiMCP // the Nairi agent MCP gateway entry
 	stdioOnly bool            // managed agents keep only stdio servers, plus nairi on the gateway
-	reprobe   bool            // off the gateway behind a secret proxy, so the gateway may come back
+	reprobe   bool            // a managed agent off the gateway, which may come back
 }
 
 // setupAgentMCP picks how the agent CLI reaches remote MCP servers. Only once it picks the
 // gateway does the API client ask for MCP configs without the servers the gateway serves.
 func setupAgentMCP(agentsApiClient *clients.AgentsApiClient, apiBaseURL, agentID string) agentMCPSetup {
 	proxyURL := clients.AgentHTTPProxy()
-	if proxyURL == "" && !agentsApiClient.IsSelfHosted() {
-		return failClosedAgentMCP(agentsApiClient, errManagedWithoutProxy)
-	}
-	if proxyURL == "" {
+	if proxyURL == "" && agentsApiClient.IsSelfHosted() {
 		return setupSelfHostedAgentMCP(agentsApiClient, apiBaseURL, agentID)
 	}
-
+	// A managed agent with no AGENT_HTTP_PROXY, as in a Shard sandbox, probes directly: its
+	// egress proxy fills in the key on the way out.
 	key, err := managedMCPKey(agentsApiClient, proxyURL)
 	if err == nil {
 		// Stdio only too: a backend that fails to strip must not leave credentials on disk.
