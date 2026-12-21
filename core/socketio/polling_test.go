@@ -1,11 +1,15 @@
 package socketio
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,6 +93,56 @@ func (f *fakeEngine) open(t *testing.T, ctor engine.TransportCtor) engine.Socket
 	return sock
 }
 
+// TestPollsThroughAProxy reaches a server whose name only the proxy resolves.
+func TestPollsThroughAProxy(t *testing.T) {
+	f := newFakeEngine(t, false)
+	target, err := url.Parse(f.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts sync.Map
+	proxy := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		hosts.Store(r.In.URL.Host, true)
+		r.SetURL(target)
+	}})
+	t.Cleanup(func() {
+		proxy.CloseClientConnections()
+		proxy.Close()
+	})
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := engine.DefaultSocketOptions()
+	opts.SetTransports(types.NewSet[engine.TransportCtor](
+		&pollingCtor{pauseTimeout: defaultPauseTimeout, proxy: http.ProxyURL(proxyURL)}))
+	sock := engine.NewSocket("http://backend.invalid", opts)
+	t.Cleanup(func() { sock.Close() })
+
+	eventually(t, "first poll held", func() bool { return f.polls.Load() == 1 })
+	if _, ok := hosts.Load("backend.invalid"); !ok {
+		t.Fatal("the proxy was not asked for the server's host")
+	}
+}
+
+// TestAProxyErrorFailsTheConnection never falls back to a direct connection.
+func TestAProxyErrorFailsTheConnection(t *testing.T) {
+	f := newFakeEngine(t, false)
+	opts := engine.DefaultSocketOptions()
+	opts.SetTransports(types.NewSet[engine.TransportCtor](&pollingCtor{
+		pauseTimeout: defaultPauseTimeout,
+		proxy:        func(*http.Request) (*url.URL, error) { return nil, errors.New("invalid proxy address") },
+	}))
+	sock := engine.NewSocket(f.srv.URL, opts)
+	t.Cleanup(func() { sock.Close() })
+
+	eventually(t, "socket closed", func() bool { return sock.ReadyState() == engine.SocketStateClosed })
+	if polls := f.polls.Load(); polls != 0 {
+		t.Fatalf("%d polls reached the server directly", polls)
+	}
+}
+
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	if !waitFor(5*time.Second, cond) {
@@ -166,7 +220,7 @@ func TestPauseWaitsForWrite(t *testing.T) {
 
 func TestStuckPauseClosesSocket(t *testing.T) {
 	f := newFakeEngine(t, false)
-	sock := f.open(t, pollingCtor{pauseTimeout: 50 * time.Millisecond})
+	sock := f.open(t, &pollingCtor{pauseTimeout: 50 * time.Millisecond, proxy: http.ProxyFromEnvironment})
 	closed := make(chan struct{})
 	if err := sock.Once("close", func(...any) { close(closed) }); err != nil {
 		t.Fatal(err)

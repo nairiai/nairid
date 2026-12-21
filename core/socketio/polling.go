@@ -26,16 +26,18 @@ const defaultPauseTimeout = 10 * time.Second
 var pollingLog = log.NewLog("engine.io-client:polling")
 
 // Polling is the transport constructor to pass to SetTransports in place of the library's.
-var Polling engine.TransportCtor = pollingCtor{pauseTimeout: defaultPauseTimeout}
+var Polling engine.TransportCtor = &pollingCtor{pauseTimeout: defaultPauseTimeout, proxy: http.ProxyFromEnvironment}
 
+// pollingCtor is used by pointer: the library hashes transports, and a function field can't be hashed.
 type pollingCtor struct {
 	pauseTimeout time.Duration
+	proxy        func(*http.Request) (*url.URL, error)
 }
 
-func (pollingCtor) Name() string { return pollingName }
+func (*pollingCtor) Name() string { return pollingName }
 
-func (c pollingCtor) New(socket engine.Socket, opts engine.SocketOptionsInterface) engine.Transport {
-	p := &polling{Transport: engine.MakeTransport(), pauseTimeout: c.pauseTimeout}
+func (c *pollingCtor) New(socket engine.Socket, opts engine.SocketOptionsInterface) engine.Transport {
+	p := &polling{Transport: engine.MakeTransport(), pauseTimeout: c.pauseTimeout, proxy: c.proxy}
 	p.Prototype(p)
 	p.Construct(socket, opts)
 	return p
@@ -46,6 +48,7 @@ type polling struct {
 
 	client       *request.HTTPClient
 	pauseTimeout time.Duration
+	proxy        func(*http.Request) (*url.URL, error)
 
 	mu      sync.Mutex
 	polling bool
@@ -61,8 +64,18 @@ func (p *polling) Construct(socket engine.Socket, opts engine.SocketOptionsInter
 		request.WithLogger(engine.NewLog("HTTPClient")),
 		request.WithTimeout(p.Opts().RequestTimeout()),
 		request.WithCookieJar(p.Socket().CookieJar()),
-		request.WithTransport(request.NewTransport(p.Opts().TLSClientConfig(), p.Opts().QUICConfig())),
+		request.WithTransport(p.roundTripper()),
 	)
+}
+
+// roundTripper goes through the environment's proxy, as the WebSocket transport does. The library's has
+// no proxy setting, so it serves only a server that needs none.
+func (p *polling) roundTripper() http.RoundTripper {
+	proxyURL, err := p.proxy(&http.Request{URL: p.uri()})
+	if proxyURL == nil && err == nil {
+		return request.NewTransport(p.Opts().TLSClientConfig(), p.Opts().QUICConfig())
+	}
+	return &http.Transport{Proxy: p.proxy, TLSClientConfig: p.Opts().TLSClientConfig()}
 }
 
 func (p *polling) DoOpen() {
