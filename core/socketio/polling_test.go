@@ -167,6 +167,7 @@ func TestAMalformedProxyAddressIsAnError(t *testing.T) {
 		"https":            {"https://api.test", []string{"HTTPS_PROXY=" + malformed}, "err=the proxy address set for https requests is invalid"},
 		"lower case":       {"https://api.test", []string{"https_proxy=" + malformed}, "err=the proxy address set for https requests is invalid"},
 		"http":             {"http://api.test", []string{"HTTP_PROXY=" + malformed}, "err=the proxy address set for http requests is invalid"},
+		"http in CGI":      {"http://api.test", []string{"HTTP_PROXY=" + malformed, "REQUEST_METHOD=GET"}, "err=the proxy address set for http requests is invalid"},
 		"the other scheme": {"https://api.test", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},
 		"NO_PROXY":         {"https://api.test", []string{"HTTPS_PROXY=" + malformed, "NO_PROXY=api.test"}, "proxy=<nil> err=<nil>"},
 		"this machine":     {"http://127.0.0.1:80", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},

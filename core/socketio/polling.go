@@ -98,6 +98,7 @@ func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
 			*address = "http://proxy.invalid"
 		}
 	}
+	env.CGI = false // its refusal of HTTP_PROXY would read as direct
 	if standIn, _ := env.ProxyFunc()(req.URL); standIn == nil {
 		return nil, nil
 	}
