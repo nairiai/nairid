@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"os/exec"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,6 +142,49 @@ func TestAProxyErrorFailsTheConnection(t *testing.T) {
 	eventually(t, "socket closed", func() bool { return sock.ReadyState() == engine.SocketStateClosed })
 	if polls := f.polls.Load(); polls != 0 {
 		t.Fatalf("%d polls reached the server directly", polls)
+	}
+}
+
+// TestAMalformedProxyAddressIsAnError runs each case in a fresh process, as net/http reads the
+// environment only once.
+func TestAMalformedProxyAddressIsAnError(t *testing.T) {
+	if target := os.Getenv("TEST_PROXY_TARGET"); target != "" {
+		targetURL, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxyURL, err := Polling.(*pollingCtor).proxy(&http.Request{URL: targetURL})
+		fmt.Printf("proxy=%v err=%v\n", proxyURL, err)
+		return
+	}
+
+	const malformed = "bad user:secret@proxy:8080"
+	cases := map[string]struct {
+		target string
+		env    []string
+		want   string
+	}{
+		"https":            {"https://api.test", []string{"HTTPS_PROXY=" + malformed}, "err=the proxy address set for https requests is invalid"},
+		"lower case":       {"https://api.test", []string{"https_proxy=" + malformed}, "err=the proxy address set for https requests is invalid"},
+		"http":             {"http://api.test", []string{"HTTP_PROXY=" + malformed}, "err=the proxy address set for http requests is invalid"},
+		"the other scheme": {"https://api.test", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},
+		"NO_PROXY":         {"https://api.test", []string{"HTTPS_PROXY=" + malformed, "NO_PROXY=api.test"}, "proxy=<nil> err=<nil>"},
+		"this machine":     {"http://127.0.0.1:80", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},
+		"valid":            {"https://api.test", []string{"HTTPS_PROXY=proxy.test:8080"}, "proxy=http://proxy.test:8080 err=<nil>"},
+		"none":             {"https://api.test", nil, "proxy=<nil> err=<nil>"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			child := exec.Command(os.Args[0], "-test.run=^TestAMalformedProxyAddressIsAnError$")
+			child.Env = append([]string{"TEST_PROXY_TARGET=" + c.target}, c.env...)
+			out, err := child.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if !strings.Contains(string(out), c.want) || strings.Contains(string(out), "secret") {
+				t.Fatalf("got %s, want %s", out, c.want)
+			}
+		})
 	}
 }
 

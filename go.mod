@@ -17,6 +17,7 @@ require (
 	github.com/zishang520/socket.io/parsers/engine/v3 v3.0.0-rc.11
 	github.com/zishang520/socket.io/servers/socket/v3 v3.0.0-rc.11
 	github.com/zishang520/socket.io/v3 v3.0.0-rc.11
+	golang.org/x/net v0.55.0
 )
 
 require (
@@ -35,7 +36,6 @@ require (
 	github.com/zishang520/socket.io/parsers/socket/v3 v3.0.0-rc.11 // indirect
 	github.com/zishang520/socket.io/servers/engine/v3 v3.0.0-rc.11 // indirect
 	golang.org/x/crypto v0.52.0 // indirect
-	golang.org/x/net v0.55.0 // indirect
 	golang.org/x/sys v0.45.0 // indirect
 	golang.org/x/text v0.37.0 // indirect
 	resty.dev/v3 v3.0.0-beta.6 // indirect
