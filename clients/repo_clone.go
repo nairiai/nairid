@@ -32,14 +32,15 @@ const gitHubLoginHelper = `!f() { if [ "$1" = get ] && [ -n "$GH_TOKEN" ]; then 
 
 // cloneScript runs as the agent user. $1 is a folder with no link in its path, $2 the name the clone is made
 // under, $3 the repo's folder name, $4 the address, $5 gitHubLoginHelper, $6 the seconds the clone may take and
-// $7 the disk's used percent at which it stops. The login comes as the first line of stdin and goes into git's
-// env only. A watch stops the clone and all it started at either limit, and the clone under $2 is removed. The
-// watch ends by itself a second after the clone. bash reports a job a signal ended, with its text: that report
-// is dropped.
+// $7 the disk's used percent at which it stops. Stdin holds the login, which goes into git's env only, then
+// cloneNetworkEnv entries, one a line, up to an empty line, so a proxy's password is in no command line. A
+// watch stops the clone and all it started at either limit, and the clone under $2 is removed. The watch ends
+// by itself a second after the clone. bash reports a job a signal ended, with its text: that report is dropped.
 // $3 is taken only by a whole clone, never over anything that is there, and must hold the clone afterwards.
 const cloneScript = `cd -P -- "$1" || exit 1
 if [ "$(pwd -P)" != "$1" ]; then echo "$1 is now reached through a link" >&2; exit 1; fi
 IFS= read -r login
+while IFS= read -r entry && [ -n "$entry" ]; do export "$entry"; done
 rm -rf -- "./$2" || exit 1
 GH_TOKEN="$login" git -c core.hooksPath=/dev/null clone --quiet \
   --config credential.helper= --config "credential.https://github.com.helper=$5" -- "$4" "./$2" &
@@ -99,20 +100,26 @@ var cloneNetworkEnv = []string{
 	"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE",
 }
 
-// newCloneCommand runs name as the agent user with no env but PATH, cloneNetworkEnv and what every repo command
-// gets: HOME, the proxy, prompts off, safe.directory and nairid's identity. So no login is in its command line.
+// newCloneCommand runs name as the agent user with no env but PATH and what every repo command gets: HOME, the
+// proxy, prompts off, safe.directory and nairid's identity. So no login is in its command line.
 func newCloneCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	execUser := AgentExecUser()
 	if execUser == "" {
 		return nil, errors.New("nairid clones a repo only as the agent user, and none is set")
 	}
-	environ := []string{"PATH=" + os.Getenv("PATH")}
+	return newAgentUserCommand(ctx, execUser, []string{"PATH=" + os.Getenv("PATH")}, nil, name, args...), nil
+}
+
+// cloneNetworkInput is the cloneNetworkEnv part of nairid's env as cloneScript reads it from stdin. A value
+// that spans lines can't be sent that way, and no proxy or certificate path does.
+func cloneNetworkInput() string {
+	var input strings.Builder
 	for _, key := range cloneNetworkEnv {
-		if value, set := os.LookupEnv(key); set {
-			environ = append(environ, key+"="+value)
+		if value, set := os.LookupEnv(key); set && !strings.Contains(value, "\n") {
+			input.WriteString(key + "=" + value + "\n")
 		}
 	}
-	return newAgentUserCommand(ctx, execUser, environ, nil, name, args...), nil
+	return input.String() + "\n"
 }
 
 // checkNamesIn refuses a dir that is not clean and absolute, and a name that is not one name in it.
@@ -146,7 +153,7 @@ func CloneRepoAsAgentUser(dir, tempName, name, address string, diskFullPercent i
 		return err
 	}
 	login := os.Getenv("GH_TOKEN")
-	cmd.Stdin = strings.NewReader(login + "\n")
+	cmd.Stdin = strings.NewReader(login + "\n" + cloneNetworkInput())
 	output, err := runWithOutputEnd(cmd, login)
 	if ctx.Err() == context.DeadlineExceeded {
 		return fmt.Errorf("the clone did not end within %s", RepoCloneTimeout+RepoCloneGrace)

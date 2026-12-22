@@ -86,36 +86,44 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 }
 
 // In a sandbox whose proxy fills in the login, git must reach GitHub through that proxy and trust its
-// certificate, so the clone keeps those settings of nairid's env, and nothing else of it.
+// certificate, so the clone keeps those settings of nairid's env, and nothing else of it. They come over stdin,
+// since a proxy's password in sudo's command line is in every process list.
 func TestCloneRepoAsAgentUser_KeepsTheProxyAndCertificateOfNairidsEnv(t *testing.T) {
 	ownerDir, fake := hostedCloneSetup(t)
-	t.Setenv("HTTPS_PROXY", "http://proxy.test:3128")
+	const proxy = "http://agent:proxy-secret-7Q@proxy.test:3128"
+	t.Setenv("HTTPS_PROXY", proxy)
 	t.Setenv("no_proxy", "localhost")
 	t.Setenv("GIT_SSL_CAINFO", "/etc/proxy-test/ca.crt")
 	t.Setenv("SSL_CERT_FILE", "/etc/proxy-test/ca.crt")
 	t.Setenv("NAIRI_TEST_SETTING", "nairid-only")
+	cloneEnv := filepath.Join(t.TempDir(), "clone-env")
+	bin := t.TempDir()
+	testsupport.WriteScript(t, filepath.Join(bin, "git"), "#!/bin/sh\ncase \" $* \" in *\" clone \"*) env > "+
+		strconv.Quote(cloneEnv)+";; esac\nexec "+strconv.Quote(fake.GitPath())+" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
 		t.Fatalf("CloneRepoAsAgentUser: %v", err)
 	}
 
-	// A call's script spans lines, and the env comes before the git command in it.
-	calls := fake.SudoCalls()
-	end := strings.Index(calls, "clone --quiet")
-	if end < 0 {
-		t.Fatalf("no clone ran:\n%s", calls)
+	data, err := os.ReadFile(cloneEnv)
+	if err != nil {
+		t.Fatalf("no clone ran: %v\n%s", err, fake.SudoCalls())
 	}
-	clone := calls[strings.LastIndex(calls[:end], "-u agentrunner"):end]
+	env := strings.Split(string(data), "\n")
 	for _, want := range []string{
-		"'HTTPS_PROXY=http://proxy.test:3128'", "'no_proxy=localhost'",
-		"'GIT_SSL_CAINFO=/etc/proxy-test/ca.crt'", "'SSL_CERT_FILE=/etc/proxy-test/ca.crt'",
+		"HTTPS_PROXY=" + proxy, "no_proxy=localhost",
+		"GIT_SSL_CAINFO=/etc/proxy-test/ca.crt", "SSL_CERT_FILE=/etc/proxy-test/ca.crt",
 	} {
-		if !strings.Contains(clone, want) {
-			t.Errorf("the clone ran without %s:\n%s", want, clone)
+		if !slices.Contains(env, want) {
+			t.Errorf("the clone ran without %s:\n%s", want, data)
 		}
 	}
-	if strings.Contains(clone, "NAIRI_TEST_SETTING") {
-		t.Errorf("the clone got more of nairid's env than its proxy and certificate:\n%s", clone)
+	if strings.Contains(string(data), "NAIRI_TEST_SETTING") {
+		t.Errorf("the clone got more of nairid's env than its proxy and certificate:\n%s", data)
+	}
+	if calls := fake.SudoCalls(); strings.Contains(calls, "proxy-secret-7Q") || strings.Contains(calls, "HTTPS_PROXY") {
+		t.Errorf("the proxy is in sudo's command line, which every process list shows:\n%s", calls)
 	}
 }
 
