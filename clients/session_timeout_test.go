@@ -48,8 +48,6 @@ func TestRunTimeout(t *testing.T) {
 		{"Codex options with a timeout", (&CodexOptions{SessionTimeout: 2 * time.Hour}).RunTimeout(), 2 * time.Hour},
 		{"nil OpenCode options", (*OpenCodeOptions)(nil).RunTimeout(), 30 * time.Minute},
 		{"OpenCode options with a timeout", (&OpenCodeOptions{SessionTimeout: 2 * time.Hour}).RunTimeout(), 2 * time.Hour},
-		{"nil Cursor options", (*CursorOptions)(nil).RunTimeout(), 30 * time.Minute},
-		{"Cursor options with a timeout", (&CursorOptions{SessionTimeout: 2 * time.Hour}).RunTimeout(), 2 * time.Hour},
 	}
 	for _, tt := range tests {
 		if tt.got != tt.want {

@@ -863,12 +863,3 @@ func TestCodexRulesProcessor_WithTargetHomeDir(t *testing.T) {
 		t.Errorf("Expected AGENTS.md to be created at target home dir")
 	}
 }
-
-// Test NoOpRulesProcessor
-
-func TestNoOpRulesProcessor(t *testing.T) {
-	processor := NewNoOpRulesProcessor()
-	if err := processor.ProcessRules(""); err != nil {
-		t.Fatalf("Expected no error from NoOp processor, got: %v", err)
-	}
-}

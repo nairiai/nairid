@@ -26,7 +26,7 @@ const agreedLookOnlyRule = "This job is look only. Do not change, create or dele
 var mayChangeCodeModes = []models.AgentMode{models.AgentModeExecute, "code", ""}
 
 // The tools that read a leading slash in the message as text. Claude Code runs it as a command.
-var toolsWithoutSlashCommands = []string{"opencode", "codex", "cursor"}
+var toolsWithoutSlashCommands = []string{"opencode", "codex"}
 
 var platforms = []string{"linux", "windows"}
 
@@ -119,7 +119,7 @@ func runTwoTurns(t *testing.T, handler *MessageHandler, mode models.AgentMode, a
 
 // What the tool got as its system prompt before the turn rules, on the turns of runTwoTurns. A
 // follow-up gets the attachments text only, not the agent's own prompt.
-func systemPromptsBeforeTurnRules(t *testing.T, handler *MessageHandler, tool string, mode models.AgentMode, agentsOwnPrompt string) []string {
+func systemPromptsBeforeTurnRules(t *testing.T, handler *MessageHandler, mode models.AgentMode, agentsOwnPrompt string) []string {
 	t.Helper()
 	job, _ := handler.appState.GetJobData("j1")
 	attachments, err := env.GetOutboundAttachmentsDir("j1")
@@ -127,14 +127,9 @@ func systemPromptsBeforeTurnRules(t *testing.T, handler *MessageHandler, tool st
 		t.Fatal(err)
 	}
 	repoContext := handler.appState.GetRepositoryContext()
-	var first string
-	switch {
-	case agentsOwnPrompt != "":
+	first := AppendOutboundAttachmentInstructions(GetClaudeSystemPrompt(mode, repoContext, job.WorktreePath, nil), attachments)
+	if agentsOwnPrompt != "" {
 		first = AppendModeInstructions(AppendOutboundAttachmentInstructions(AppendRepoContext(agentsOwnPrompt, repoContext, job.WorktreePath, nil), attachments), mode)
-	case tool == "cursor":
-		first = AppendOutboundAttachmentInstructions(GetCursorSystemPrompt(mode, repoContext, job.WorktreePath, nil), attachments)
-	default:
-		first = AppendOutboundAttachmentInstructions(GetClaudeSystemPrompt(mode, repoContext, job.WorktreePath, nil), attachments)
 	}
 	return []string{first, BuildOutboundAttachmentSystemPrompt(attachments)}
 }
@@ -213,11 +208,10 @@ func TestAnAgentWithNoRepositoryGetsOneLine(t *testing.T) {
 func TestTheOldPromptLinesAreGone(t *testing.T) {
 	for _, mode := range append(slices.Clone(mayChangeCodeModes), models.AgentModeAsk) {
 		for _, repo := range []*models.RepositoryContext{{IsRepoMode: true, RepoPath: "/srv/api"}, {}} {
-			for _, prompt := range []string{GetClaudeSystemPrompt(mode, repo, "", nil), GetCursorSystemPrompt(mode, repo, "", nil)} {
-				if strings.Contains(prompt, "Never create git commits or pull requests unless explicitly asked") ||
-					strings.Contains(prompt, "The system adds it automatically") {
-					t.Errorf("mode %q: a built-in prompt still has an old line:\n%s", mode, prompt)
-				}
+			prompt := GetClaudeSystemPrompt(mode, repo, "", nil)
+			if strings.Contains(prompt, "Never create git commits or pull requests unless explicitly asked") ||
+				strings.Contains(prompt, "The system adds it automatically") {
+				t.Errorf("mode %q: a built-in prompt still has an old line:\n%s", mode, prompt)
 			}
 		}
 	}
@@ -315,7 +309,7 @@ func TestALookOnlyClaudeCodeJobOnWindowsGetsTheRuleInFrontOfEveryMessage(t *test
 				if len(prompts) != 2 {
 					t.Fatalf("ran %d turns, want 2", len(prompts))
 				}
-				before := systemPromptsBeforeTurnRules(t, handler, "claude", models.AgentModeAsk, own.prompt)
+				before := systemPromptsBeforeTurnRules(t, handler, models.AgentModeAsk, own.prompt)
 				for i := range prompts {
 					if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[i]; prompts[i] != want {
 						t.Errorf("turn %d message is\n%q\nwant\n%q", i+1, prompts[i], want)
@@ -343,7 +337,7 @@ func TestALookOnlyClaudeCodeJobGetsTheRuleLastInItsSystemPromptOnEveryTurn(t *te
 				if len(prompts) != 2 {
 					t.Fatalf("ran %d turns, want 2", len(prompts))
 				}
-				before := systemPromptsBeforeTurnRules(t, handler, "claude", models.AgentModeAsk, own.prompt)
+				before := systemPromptsBeforeTurnRules(t, handler, models.AgentModeAsk, own.prompt)
 				for i := range prompts {
 					if prompts[i] != messagesBeforeTurnRules[i] {
 						t.Errorf("turn %d message is\n%q\nwant it as before\n%q", i+1, prompts[i], messagesBeforeTurnRules[i])
@@ -420,7 +414,7 @@ func TestAJobThatMayChangeCodeGetsItsRuleOnEveryTurn(t *testing.T) {
 							if setup.noRepository {
 								rules = agreedNoRepoRule
 							}
-							before := systemPromptsBeforeTurnRules(t, handler, tool, mode, own.prompt)
+							before := systemPromptsBeforeTurnRules(t, handler, mode, own.prompt)
 							for i := range prompts {
 								wantPrompt, wantSystemPrompt := rules+"\n\n"+messagesBeforeTurnRules[i], before[i]
 								if tool == "claude" && platform != "windows" {

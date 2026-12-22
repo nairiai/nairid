@@ -67,7 +67,7 @@ func (a *folderRecordingAgent) ContinueConversationInDir(_, _, workDir string) (
 func (a *folderRecordingAgent) Model() string     { return "" }
 func (a *folderRecordingAgent) AgentName() string { return a.name }
 
-var everyTool = []string{"claude", "opencode", "codex", "cursor"}
+var everyTool = []string{"claude", "opencode", "codex"}
 
 type folderTestSetup struct {
 	name           string
@@ -153,7 +153,7 @@ func TestEveryToolStartsANewJobInTheJobsFolder(t *testing.T) {
 }
 
 // A job an older version began has no session_in_job_folder. Its Claude Code or OpenCode session is kept
-// where that version started the tool, so the job stays there. Codex and Cursor move to the job's folder.
+// where that version started the tool, so the job stays there. Codex moves to the job's folder.
 func TestAJobFromTheOlderVersionKeepsTheFolderItsSessionBeganIn(t *testing.T) {
 	for _, setup := range everyJobMode[:2] {
 		for _, tool := range everyTool {

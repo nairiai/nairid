@@ -12,7 +12,7 @@ import (
 // should attach to the command before launching it.
 //
 // On Windows the prompt is delivered via stdin instead of as a CLI
-// argument. Agent CLIs (claude, codex, opencode, cursor-agent) are
+// argument. Agent CLIs (claude, codex, opencode) are
 // typically installed as .cmd batch shims via npm. cmd.exe truncates
 // arguments at embedded newlines when expanding %* inside the shim, so
 // a multi-line prompt (e.g. one carrying the "[Sender: ...]\n\n<msg>"

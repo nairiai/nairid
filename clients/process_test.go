@@ -341,7 +341,7 @@ func TestBuildAgentCommandWithContext_EveryManagedToolGetsGitConfig(t *testing.T
 	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
-	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+	for _, name := range []string{"claude", "codex", "opencode"} {
 		script := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi").Args[5]
 		for _, entry := range []string{"'GIT_CONFIG_COUNT=3'", "'GIT_CONFIG_KEY_0=safe.directory'", "'GIT_CONFIG_VALUE_1=nairi-ai'", "'GIT_CONFIG_VALUE_2=agent@nairi.ai'"} {
 			if !strings.Contains(script, entry) {
@@ -370,7 +370,7 @@ func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
-	for _, name := range []string{"codex", "cursor-agent", "opencode"} {
+	for _, name := range []string{"codex", "opencode"} {
 		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
 		want := append(InjectProxyEnv(FilterEnvForAgent(os.Environ())), PushGuardVariable+"=1")
 		if !slices.Equal(cmd.Env, want) {
@@ -382,7 +382,7 @@ func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 func TestBuildAgentCommandWithContext_EveryToolOfAnAgentWithARepoGetsThePushGuardVariable(t *testing.T) {
 	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
-	tools := []string{"claude", "codex", "cursor-agent", "opencode"}
+	tools := []string{"claude", "codex", "opencode"}
 
 	t.Setenv("AGENT_EXEC_USER", "")
 	for _, name := range tools {
@@ -425,7 +425,7 @@ func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t
 	setRepoMode(t, false)
 	t.Setenv("AGENT_EXEC_USER", "")
 
-	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+	for _, name := range []string{"claude", "codex", "opencode"} {
 		for _, entry := range BuildAgentCommandWithContext(context.Background(), name, "-p", "hi").Env {
 			if strings.HasPrefix(entry, PushGuardVariable+"=") {
 				t.Errorf("%s: an agent with no repo got %s", name, entry)
@@ -439,7 +439,7 @@ func TestBuildAgentCommandWithContext_ManagedWithoutRepoGetsTheEnvItHadBefore(t 
 	setRepoMode(t, false)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
 
-	for _, name := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+	for _, name := range []string{"claude", "codex", "opencode"} {
 		env := InjectProxyEnv(FilterEnvForAgent(os.Environ()))
 		if name == "claude" {
 			env = append(env, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
@@ -612,7 +612,7 @@ func TestBuildAgentCommandWithContext_OtherAgentsDoNotGetClaudeAIVar(t *testing.
 	defer func() { _ = os.Setenv("AGENT_EXEC_USER", original) }()
 	_ = os.Unsetenv("AGENT_EXEC_USER")
 
-	for _, name := range []string{"codex", "cursor-agent", "opencode"} {
+	for _, name := range []string{"codex", "opencode"} {
 		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
 		if slices.Contains(cmd.Env, "ENABLE_CLAUDEAI_MCP_SERVERS=false") {
 			t.Errorf("%s should not get the claude-only ENABLE_CLAUDEAI_MCP_SERVERS var, got: %v", name, cmd.Env)

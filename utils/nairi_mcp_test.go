@@ -610,7 +610,6 @@ func TestHasNairiMCPEntry(t *testing.T) {
 		{name: "opencode", agentType: "opencode", config: `{"mcp":{"nairi":{"type":"remote","url":"https://gw.example.com/mcp"}}}`, want: true},
 		{name: "codex", agentType: "codex", config: "[mcp_servers.nairi]\nurl = \"https://gw.example.com/mcp\"\n", want: true},
 		{name: "codex customer server under the name", agentType: "codex", config: "[mcp_servers.nairi]\ncommand = \"npx\"\n"},
-		{name: "cursor has no MCP config", agentType: "cursor", want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

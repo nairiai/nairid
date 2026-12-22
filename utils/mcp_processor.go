@@ -726,22 +726,6 @@ func NewStdioOnlyMCPProcessor(agentType string, nairi *NairiMCP) (MCPProcessor, 
 		return &OpenCodeMCPProcessor{nairi: nairi, stdioOnly: true}, nil
 	case "codex":
 		return &CodexMCPProcessor{nairi: nairi, stdioOnly: true}, nil
-	case "cursor":
-		return NewNoOpMCPProcessor(), nil
 	}
 	return nil, fmt.Errorf("unknown agent type: %s", agentType)
-}
-
-// NoOpMCPProcessor is a no-op implementation for agents that don't support MCP configs
-type NoOpMCPProcessor struct{}
-
-// NewNoOpMCPProcessor creates a new no-op MCP processor
-func NewNoOpMCPProcessor() *NoOpMCPProcessor {
-	return &NoOpMCPProcessor{}
-}
-
-// ProcessMCPConfigs implements MCPProcessor with no operation
-func (p *NoOpMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
-	log.Info("🔌 MCP config processing not supported for this agent type")
-	return nil
 }

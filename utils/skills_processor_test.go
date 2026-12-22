@@ -1042,15 +1042,6 @@ func TestOpenCodeSkillsProcessor_NoSkills(t *testing.T) {
 	}
 }
 
-func TestNoOpSkillsProcessor(t *testing.T) {
-	processor := NewNoOpSkillsProcessor()
-	err := processor.ProcessSkills("")
-
-	if err != nil {
-		t.Errorf("NoOpSkillsProcessor should not return an error, got: %v", err)
-	}
-}
-
 func TestCleanEksecdSkillsDir(t *testing.T) {
 	// Create temporary directory
 	tmpDir := t.TempDir()

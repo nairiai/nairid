@@ -13,7 +13,7 @@ import (
 
 // CLIAgentResult represents the result of a CLI agent conversation.
 // Cost and Usage fields are optional; harnesses that do not report them
-// (e.g. Cursor) leave them nil and the backend persists NULL columns.
+// leave them nil and the backend persists NULL columns.
 type CLIAgentResult struct {
 	Output    string
 	SessionID string
@@ -23,7 +23,7 @@ type CLIAgentResult struct {
 // CLIAgentUsage holds optional per-message cost and token usage data
 // extracted from a CLI harness after a conversation turn completes.
 // Every field is a pointer because no single harness populates all of
-// them: Cursor reports nothing, Codex cannot report cache writes,
+// them: Codex cannot report cache writes,
 // OpenCode is best-effort, and Claude may omit cost on cache-only
 // turns. Use nil to mean "the harness did not report this value" so
 // callers can persist NULL rather than a misleading zero/empty value.
@@ -42,7 +42,7 @@ type ProgressEmitter func(progress models.AgentProgressPayload)
 // ErrSessionCleanupUnsupported is returned by a CLI agent that does not remove its ended sessions yet.
 var ErrSessionCleanupUnsupported = errors.New("this agent CLI does not remove the sessions of ended jobs yet")
 
-// CLIAgent defines the interface for CLI agent operations like Claude Code, Cursor, etc.
+// CLIAgent defines the interface for CLI agent operations like Claude Code, Codex, etc.
 type CLIAgent interface {
 	// StartNewConversation starts a new conversation with a prompt
 	StartNewConversation(prompt string) (*CLIAgentResult, error)
@@ -95,7 +95,7 @@ type CLIAgent interface {
 	RemoveEndedSessions(jobBases []string, activeJobIDs map[string]bool, modifiedBefore time.Time) (int, error)
 
 	// AgentName returns the identifier for the concrete agent implementation
-	// (e.g., "claude" or "cursor") so callers can adapt behavior per agent
+	// (e.g., "claude" or "codex") so callers can adapt behavior per agent
 	AgentName() string
 }
 

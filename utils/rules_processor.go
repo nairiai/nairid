@@ -504,17 +504,3 @@ func (p *CodexRulesProcessor) ProcessRules(targetHomeDir string) error {
 	log.Info("✅ Successfully processed %d rule(s) for Codex", len(ruleFiles))
 	return nil
 }
-
-// NoOpRulesProcessor is a no-op implementation for agents that don't support rules
-type NoOpRulesProcessor struct{}
-
-// NewNoOpRulesProcessor creates a new no-op rules processor
-func NewNoOpRulesProcessor() *NoOpRulesProcessor {
-	return &NoOpRulesProcessor{}
-}
-
-// ProcessRules implements RulesProcessor with no operation
-func (p *NoOpRulesProcessor) ProcessRules(targetHomeDir string) error {
-	log.Info("📋 Rules processing not supported for this agent type")
-	return nil
-}

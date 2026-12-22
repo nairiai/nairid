@@ -41,7 +41,7 @@ func homeThatIsARepo(t *testing.T) (jobsRoot, jobFolder string) {
 // it finds no repository; without it, git takes the home folder's.
 func TestAToolStartedWithAGitCeilingFindsNoRepositoryAboveIt(t *testing.T) {
 	for _, style := range []string{"self-hosted", "hosted"} {
-		for _, tool := range []string{"claude", "codex", "cursor-agent", "opencode"} {
+		for _, tool := range []string{"claude", "codex", "opencode"} {
 			t.Run(style+"/"+tool, func(t *testing.T) {
 				t.Setenv("AGENT_EXEC_USER", "")
 				if style == "hosted" {

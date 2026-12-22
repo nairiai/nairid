@@ -13,7 +13,7 @@ func TestErrClaudeCommandErr_NamesTheAgentCLI(t *testing.T) {
 		want  string
 	}{
 		{"Codex", "Codex command failed: exit status 1\nOutput: boom"},
-		{"Cursor", "Cursor command failed: exit status 1\nOutput: boom"},
+		{"OpenCode", "OpenCode command failed: exit status 1\nOutput: boom"},
 		{"", "agent command failed: exit status 1\nOutput: boom"},
 	}
 	for _, tt := range tests {

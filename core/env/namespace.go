@@ -6,8 +6,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"nairid/core/log"
 )
 
 // SanitizeNamespace converts a raw identifier (agent ID, repo identifier, etc.)
@@ -98,24 +96,4 @@ func NamespacedStatePath(instanceDir string) string {
 // NamespacedLogsDir returns the logs directory inside the namespaced instance directory.
 func NamespacedLogsDir(instanceDir string) string {
 	return filepath.Join(instanceDir, "logs")
-}
-
-// MigrateLegacyState copies a legacy (non-namespaced) state.json to the namespaced path
-// if the namespaced file does not yet exist. This provides a smooth upgrade path for
-// existing single-instance setups.
-func MigrateLegacyState(configDir, namespacedStatePath string) {
-	if _, err := os.Stat(namespacedStatePath); !os.IsNotExist(err) {
-		return // namespaced state already exists (or stat error) — nothing to do
-	}
-
-	legacyPath := filepath.Join(configDir, "state.json")
-	legacyData, err := os.ReadFile(legacyPath)
-	if err != nil {
-		return // no legacy file to migrate
-	}
-
-	log.Info("📦 Migrating legacy state.json to namespaced path: %s", namespacedStatePath)
-	if err := os.WriteFile(namespacedStatePath, legacyData, 0644); err != nil {
-		log.Warn("⚠️ Failed to migrate legacy state.json: %v", err)
-	}
 }

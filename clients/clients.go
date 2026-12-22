@@ -20,14 +20,6 @@ type ClaudeOptions struct {
 	OutboundDir     string        // The job's folder for files sent to the user; --add-dir outside bypass mode
 }
 
-// CursorOptions contains optional parameters for Cursor CLI interactions
-type CursorOptions struct {
-	SystemPrompt   string
-	Model          string
-	WorkDir        string        // The job's folder; empty runs Cursor where nairid was started
-	SessionTimeout time.Duration // Kill the run after this long; 0 uses SessionTimeout()
-}
-
 // CodexOptions contains optional parameters for Codex CLI interactions
 type CodexOptions struct {
 	Model          string        // GPT-5 or other model
@@ -43,12 +35,6 @@ type CodexOptions struct {
 type ClaudeClient interface {
 	StartNewSession(ctx context.Context, prompt string, options *ClaudeOptions, onLine ProgressCallback) (string, error)
 	ContinueSession(ctx context.Context, sessionID, prompt string, options *ClaudeOptions, onLine ProgressCallback) (string, error)
-}
-
-// CursorClient defines the interface for Cursor CLI interactions
-type CursorClient interface {
-	StartNewSession(ctx context.Context, prompt string, options *CursorOptions) (string, error)
-	ContinueSession(ctx context.Context, sessionID, prompt string, options *CursorOptions) (string, error)
 }
 
 // CodexClient defines the interface for Codex CLI interactions
@@ -73,13 +59,6 @@ type OpenCodeClient interface {
 
 // RunTimeout is how long one Claude run may take. Nil options get the default.
 func (o *ClaudeOptions) RunTimeout() time.Duration {
-	if o == nil {
-		return SessionTimeout()
-	}
-	return SessionTimeoutOr(o.SessionTimeout)
-}
-
-func (o *CursorOptions) RunTimeout() time.Duration {
 	if o == nil {
 		return SessionTimeout()
 	}

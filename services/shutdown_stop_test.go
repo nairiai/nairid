@@ -2,7 +2,6 @@ package services_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,20 +15,8 @@ import (
 	"nairid/services"
 	"nairid/services/claude"
 	"nairid/services/codex"
-	"nairid/services/cursor"
 	"nairid/services/opencode"
 )
-
-// stoppedCursor answers every run as a CLI the shutdown stopped.
-type stoppedCursor struct{ err error }
-
-func (c stoppedCursor) StartNewSession(context.Context, string, *clients.CursorOptions) (string, error) {
-	return "", c.err
-}
-
-func (c stoppedCursor) ContinueSession(context.Context, string, string, *clients.CursorOptions) (string, error) {
-	return "", c.err
-}
 
 // A CLI the shutdown stopped is a planned stop: no reply from its partial output, and nothing logged as an error.
 func TestEveryAgentTakesAShutdownStopAsNoReplyAndNoFailure(t *testing.T) {
@@ -48,7 +35,6 @@ func TestEveryAgentTakesAShutdownStopAsNoReplyAndNoFailure(t *testing.T) {
 			StartNewSessionFunc: func(string, *clients.CodexOptions) (string, error) { return "", stopped },
 			ContinueSessionFunc: func(_, _ string, _ *clients.CodexOptions) (string, error) { return "", stopped },
 		}, dir, ""),
-		"cursor": cursor.NewCursorService(stoppedCursor{err: stopped}, dir, ""),
 		"opencode": opencode.NewOpenCodeService(&services.MockOpenCodeClient{
 			StartNewSessionFunc: func(string, *clients.OpenCodeOptions) (string, error) { return "", stopped },
 			ContinueSessionFunc: func(_, _ string, _ *clients.OpenCodeOptions) (string, error) { return "", stopped },

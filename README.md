@@ -1,11 +1,10 @@
 # nairid
 
-The Nairi daemon - runs your AI coding agents and connects them to the [Nairi platform](https://nairi.ai). nairid bridges AI assistants (Claude Code, Cursor, Codex, OpenCode) with team collaboration platforms like Slack and Discord.
+The Nairi daemon - runs your AI coding agents and connects them to the [Nairi platform](https://nairi.ai). nairid bridges AI assistants (Claude Code, Codex, OpenCode) with team collaboration platforms like Slack and Discord.
 
 ### Supported AI Assistants
 
 - **Claude Code**: Anthropic's official CLI tool for software engineering (default)
-- **Cursor**: Popular AI-powered code editor integration
 - **Codex**: OpenAI's coding assistant with model selection
 - **OpenCode**: Open-source AI coding agent with multi-provider model support
 
@@ -110,7 +109,7 @@ By default, nairid uses Claude Code as the AI assistant with `acceptEdits` permi
 nairid [OPTIONS]
 
 Options:
-  --agent=[claude|cursor|codex|opencode]  AI assistant to use (default: claude)
+  --agent=[claude|codex|opencode]         AI assistant to use (default: claude)
   --claude-bypass-permissions             Use bypassPermissions for Claude/Codex (sandbox only)
   --model=MODEL                           Model to use (agent-specific, see examples below)
   -v, --version                           Show version information
@@ -129,12 +128,6 @@ nairid --agent claude --model haiku
 
 # Bypass permissions (Recommended in a secure sandbox environment only)
 nairid --agent claude --claude-bypass-permissions
-```
-
-#### Cursor Agent
-```bash
-# Use Cursor with specific model (options: gpt-5, sonnet-4, sonnet-4-thinking)
-nairid --agent cursor --model sonnet-4
 ```
 
 #### Codex Agent
@@ -161,7 +154,7 @@ nairid --agent opencode --claude-bypass-permissions --model anthropic/claude-3-5
 **Note**: OpenCode only supports `bypassPermissions` mode. The `--claude-bypass-permissions` flag is required.
 
 ### Logging
-nairid writes its daemon log to `~/.config/eksecd/instances/<namespace>/logs/` (a new file every 10 MB) and each CLI's session logs to `~/.config/eksecd/logs/` (shared by every instance), with timestamp-based naming. Logs are written to both stdout and files for debugging. Start and continue lines name the job and the message size, and CLI command lines leave the prompt out; when a CLI call fails, the CLI's output for that turn (the agent's messages, the commands it ran and what they returned) still appears in the error line, without Cursor's echo of the prompt. The CLI session logs (`<cli>-session-*.log`) keep each CLI's raw output, which for Cursor includes the prompt. nairid keeps the daemon log and the current CLI's session logs for 7 days. It removes older daemon logs when it starts a new daemon log file, and older session logs at startup and then every hour. With `NAIRI_LOG_FILES=false` it writes no log files and removes the ones left from before, including the session logs of other instances that share the folder.
+nairid writes its daemon log to `~/.config/eksecd/instances/<namespace>/logs/` (a new file every 10 MB) and each CLI's session logs to `~/.config/eksecd/logs/` (shared by every instance), with timestamp-based naming. Logs are written to both stdout and files for debugging. Start and continue lines name the job and the message size, and CLI command lines leave the prompt out; when a CLI call fails, the CLI's output for that turn (the agent's messages, the commands it ran and what they returned) still appears in the error line. The CLI session logs (`<cli>-session-*.log`) keep each CLI's raw output. nairid keeps the daemon log and the current CLI's session logs for 7 days. It removes older daemon logs when it starts a new daemon log file, and older session logs at startup and then every hour. With `NAIRI_LOG_FILES=false` it writes no log files and removes the ones left from before, including the session logs of other instances that share the folder.
 
 Every hour nairid also removes what ended jobs left behind: their outbound attachment folders and, for Claude, their saved sessions. A folder that changed in the last 2 hours stays, and so does the attachment folder of a job that another nairid instance of the same config folder holds. If nairid started without its state file (it logs that the file was set aside), this clean-up waits until the set-aside file is removed.
 
@@ -209,7 +202,6 @@ nairid operates in different permission modes depending on the AI assistant and 
 ### Bypass Permissions Mode
 - **Claude Code with `--claude-bypass-permissions`**: Allows unrestricted system access
 - **Codex with `--claude-bypass-permissions`**: Bypasses approvals and sandbox
-- **Cursor Agent**: **Always runs in bypass mode by default**
 - **OpenCode Agent**: **Only supports bypass mode**
 
 When running in bypass permissions mode, **anyone with access to your Slack workspace or Discord server can execute arbitrary commands on your system with your user privileges**. It's recommended that you use this mode only if you're running the agent in a secure environment like a docker container or a remote, isolated server.

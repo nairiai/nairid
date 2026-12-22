@@ -1892,15 +1892,6 @@ func TestCodexMCPProcessor_PreservesExistingConfig(t *testing.T) {
 	}
 }
 
-// Test NoOpMCPProcessor
-
-func TestNoOpMCPProcessor(t *testing.T) {
-	processor := NewNoOpMCPProcessor()
-	if err := processor.ProcessMCPConfigs(""); err != nil {
-		t.Fatalf("Expected no error from NoOp processor, got: %v", err)
-	}
-}
-
 // writeCodexStdioServer writes one stdio server with the given env, runs the Codex processor and
 // returns that server's entry from config.toml.
 func writeCodexStdioServer(t *testing.T, serverEnv map[string]interface{}) map[string]interface{} {

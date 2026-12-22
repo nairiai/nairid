@@ -10,13 +10,12 @@ func TestSecureModeIsOnlyWhereTheAgentCannotPushByItself(t *testing.T) {
 	}{
 		{"claude", "acceptEdits", true},
 		{"codex", "acceptEdits", true},
-		{"cursor", "acceptEdits", false},
 		{"claude", "bypassPermissions", false},
 		{"codex", "bypassPermissions", false},
 		{"opencode", "bypassPermissions", false},
 	}
 	for _, c := range cases {
-		if got := inSecureMode(c.agent, c.permissionMode); got != c.secure {
+		if got := inSecureMode(c.permissionMode); got != c.secure {
 			t.Errorf("%s with %s: secure mode %v, want %v", c.agent, c.permissionMode, got, c.secure)
 		}
 	}

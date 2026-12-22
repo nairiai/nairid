@@ -378,17 +378,3 @@ func NewCodexSkillsProcessor() *CodexSkillsProcessor {
 func (p *CodexSkillsProcessor) ProcessSkills(targetHomeDir string) error {
 	return deploySkills("Codex", targetHomeDir, ".codex", "skills")
 }
-
-// NoOpSkillsProcessor is a no-op implementation for agents that don't support skills
-type NoOpSkillsProcessor struct{}
-
-// NewNoOpSkillsProcessor creates a new no-op skills processor
-func NewNoOpSkillsProcessor() *NoOpSkillsProcessor {
-	return &NoOpSkillsProcessor{}
-}
-
-// ProcessSkills implements SkillsProcessor with no operation
-func (p *NoOpSkillsProcessor) ProcessSkills(targetHomeDir string) error {
-	log.Info("🎯 Skills processing not supported for this agent type")
-	return nil
-}
