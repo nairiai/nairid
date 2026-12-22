@@ -1,11 +1,17 @@
 package socketio
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"os/exec"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -89,6 +95,100 @@ func (f *fakeEngine) open(t *testing.T, ctor engine.TransportCtor) engine.Socket
 	return sock
 }
 
+// TestPollsThroughAProxy reaches a server whose name only the proxy resolves.
+func TestPollsThroughAProxy(t *testing.T) {
+	f := newFakeEngine(t, false)
+	target, err := url.Parse(f.srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var hosts sync.Map
+	proxy := httptest.NewServer(&httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) {
+		hosts.Store(r.In.URL.Host, true)
+		r.SetURL(target)
+	}})
+	t.Cleanup(func() {
+		proxy.CloseClientConnections()
+		proxy.Close()
+	})
+	proxyURL, err := url.Parse(proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	opts := engine.DefaultSocketOptions()
+	opts.SetTransports(types.NewSet[engine.TransportCtor](
+		&pollingCtor{pauseTimeout: defaultPauseTimeout, proxy: http.ProxyURL(proxyURL)}))
+	sock := engine.NewSocket("http://backend.invalid", opts)
+	t.Cleanup(func() { sock.Close() })
+
+	eventually(t, "first poll held", func() bool { return f.polls.Load() == 1 })
+	if _, ok := hosts.Load("backend.invalid"); !ok {
+		t.Fatal("the proxy was not asked for the server's host")
+	}
+}
+
+// TestAProxyErrorFailsTheConnection never falls back to a direct connection.
+func TestAProxyErrorFailsTheConnection(t *testing.T) {
+	f := newFakeEngine(t, false)
+	opts := engine.DefaultSocketOptions()
+	opts.SetTransports(types.NewSet[engine.TransportCtor](&pollingCtor{
+		pauseTimeout: defaultPauseTimeout,
+		proxy:        func(*http.Request) (*url.URL, error) { return nil, errors.New("invalid proxy address") },
+	}))
+	sock := engine.NewSocket(f.srv.URL, opts)
+	t.Cleanup(func() { sock.Close() })
+
+	eventually(t, "socket closed", func() bool { return sock.ReadyState() == engine.SocketStateClosed })
+	if polls := f.polls.Load(); polls != 0 {
+		t.Fatalf("%d polls reached the server directly", polls)
+	}
+}
+
+// TestAMalformedProxyAddressIsAnError runs each case in a fresh process, as net/http reads the
+// environment only once.
+func TestAMalformedProxyAddressIsAnError(t *testing.T) {
+	if target := os.Getenv("TEST_PROXY_TARGET"); target != "" {
+		targetURL, err := url.Parse(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proxyURL, err := Polling.(*pollingCtor).proxy(&http.Request{URL: targetURL})
+		fmt.Printf("proxy=%v err=%v\n", proxyURL, err)
+		return
+	}
+
+	const malformed = "bad user:secret@proxy:8080"
+	cases := map[string]struct {
+		target string
+		env    []string
+		want   string
+	}{
+		"https":            {"https://api.test", []string{"HTTPS_PROXY=" + malformed}, "err=the proxy address set for https requests is invalid"},
+		"lower case":       {"https://api.test", []string{"https_proxy=" + malformed}, "err=the proxy address set for https requests is invalid"},
+		"http":             {"http://api.test", []string{"HTTP_PROXY=" + malformed}, "err=the proxy address set for http requests is invalid"},
+		"http in CGI":      {"http://api.test", []string{"HTTP_PROXY=" + malformed, "REQUEST_METHOD=GET"}, "err=the proxy address set for http requests is invalid"},
+		"the other scheme": {"https://api.test", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},
+		"NO_PROXY":         {"https://api.test", []string{"HTTPS_PROXY=" + malformed, "NO_PROXY=api.test"}, "proxy=<nil> err=<nil>"},
+		"this machine":     {"http://127.0.0.1:80", []string{"HTTP_PROXY=" + malformed}, "proxy=<nil> err=<nil>"},
+		"valid":            {"https://api.test", []string{"HTTPS_PROXY=proxy.test:8080"}, "proxy=http://proxy.test:8080 err=<nil>"},
+		"none":             {"https://api.test", nil, "proxy=<nil> err=<nil>"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			child := exec.Command(os.Args[0], "-test.run=^TestAMalformedProxyAddressIsAnError$")
+			child.Env = append([]string{"TEST_PROXY_TARGET=" + c.target}, c.env...)
+			out, err := child.CombinedOutput()
+			if err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			if !strings.Contains(string(out), c.want) || strings.Contains(string(out), "secret") {
+				t.Fatalf("got %s, want %s", out, c.want)
+			}
+		})
+	}
+}
+
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
 	if !waitFor(5*time.Second, cond) {
@@ -166,7 +266,7 @@ func TestPauseWaitsForWrite(t *testing.T) {
 
 func TestStuckPauseClosesSocket(t *testing.T) {
 	f := newFakeEngine(t, false)
-	sock := f.open(t, pollingCtor{pauseTimeout: 50 * time.Millisecond})
+	sock := f.open(t, &pollingCtor{pauseTimeout: 50 * time.Millisecond, proxy: http.ProxyFromEnvironment})
 	closed := make(chan struct{})
 	if err := sock.Once("close", func(...any) { close(closed) }); err != nil {
 		t.Fatal(err)

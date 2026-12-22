@@ -4,6 +4,7 @@ package socketio
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,6 +17,7 @@ import (
 	"github.com/zishang520/socket.io/v3/pkg/log"
 	"github.com/zishang520/socket.io/v3/pkg/request"
 	"github.com/zishang520/socket.io/v3/pkg/types"
+	"golang.org/x/net/http/httpproxy"
 )
 
 const pollingName = "polling"
@@ -26,16 +28,18 @@ const defaultPauseTimeout = 10 * time.Second
 var pollingLog = log.NewLog("engine.io-client:polling")
 
 // Polling is the transport constructor to pass to SetTransports in place of the library's.
-var Polling engine.TransportCtor = pollingCtor{pauseTimeout: defaultPauseTimeout}
+var Polling engine.TransportCtor = &pollingCtor{pauseTimeout: defaultPauseTimeout, proxy: proxyFromEnvironment}
 
+// pollingCtor is used by pointer: the library hashes transports, and a function field can't be hashed.
 type pollingCtor struct {
 	pauseTimeout time.Duration
+	proxy        func(*http.Request) (*url.URL, error)
 }
 
-func (pollingCtor) Name() string { return pollingName }
+func (*pollingCtor) Name() string { return pollingName }
 
-func (c pollingCtor) New(socket engine.Socket, opts engine.SocketOptionsInterface) engine.Transport {
-	p := &polling{Transport: engine.MakeTransport(), pauseTimeout: c.pauseTimeout}
+func (c *pollingCtor) New(socket engine.Socket, opts engine.SocketOptionsInterface) engine.Transport {
+	p := &polling{Transport: engine.MakeTransport(), pauseTimeout: c.pauseTimeout, proxy: c.proxy}
 	p.Prototype(p)
 	p.Construct(socket, opts)
 	return p
@@ -46,6 +50,7 @@ type polling struct {
 
 	client       *request.HTTPClient
 	pauseTimeout time.Duration
+	proxy        func(*http.Request) (*url.URL, error)
 
 	mu      sync.Mutex
 	polling bool
@@ -61,8 +66,43 @@ func (p *polling) Construct(socket engine.Socket, opts engine.SocketOptionsInter
 		request.WithLogger(engine.NewLog("HTTPClient")),
 		request.WithTimeout(p.Opts().RequestTimeout()),
 		request.WithCookieJar(p.Socket().CookieJar()),
-		request.WithTransport(request.NewTransport(p.Opts().TLSClientConfig(), p.Opts().QUICConfig())),
+		request.WithTransport(p.roundTripper()),
 	)
+}
+
+// roundTripper goes through the environment's proxy, as the WebSocket transport does. The library's has
+// no proxy setting, so it serves only a server that needs none.
+func (p *polling) roundTripper() http.RoundTripper {
+	proxyURL, err := p.proxy(&http.Request{URL: p.uri()})
+	if proxyURL == nil && err == nil {
+		return request.NewTransport(p.Opts().TLSClientConfig(), p.Opts().QUICConfig())
+	}
+	return &http.Transport{Proxy: p.proxy, TLSClientConfig: p.Opts().TLSClientConfig()}
+}
+
+// proxyFromEnvironment is http.ProxyFromEnvironment, but fails where that connects directly because the
+// proxy's address is malformed. The error leaves the address out, as it can hold a password.
+func proxyFromEnvironment(req *http.Request) (*url.URL, error) {
+	proxyURL, err := http.ProxyFromEnvironment(req)
+	if proxyURL != nil || err != nil {
+		return proxyURL, err
+	}
+	env := httpproxy.FromEnvironment()
+	// A valid one was set after net/http read the environment, so nairid's other requests ignore it too.
+	if late, err := env.ProxyFunc()(req.URL); late != nil || err != nil {
+		return nil, nil
+	}
+	// With valid addresses in place of the ones set, only a request meant to go direct has no proxy.
+	for _, address := range []*string{&env.HTTPProxy, &env.HTTPSProxy} {
+		if *address != "" {
+			*address = "http://proxy.invalid"
+		}
+	}
+	env.CGI = false // its refusal of HTTP_PROXY would read as direct
+	if standIn, _ := env.ProxyFunc()(req.URL); standIn == nil {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("the proxy address set for %s requests is invalid", req.URL.Scheme)
 }
 
 func (p *polling) DoOpen() {
