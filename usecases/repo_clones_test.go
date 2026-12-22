@@ -69,6 +69,12 @@ func (f *extraClonesFixture) clones(t *testing.T, repos ...string) *ExtraRepoClo
 		t.Fatalf("NewExtraRepoClones gave nothing for %v:\n%s", repos, f.logs.String())
 	}
 	clones.diskUsedPercent = func(string) (int, error) { return 50, nil }
+	// Each look at the time is an hour on, past any wait after a failed clone.
+	clock := time.Unix(0, 0)
+	clones.now = func() time.Time {
+		clock = clock.Add(time.Hour)
+		return clock
+	}
 	return clones
 }
 
@@ -461,10 +467,59 @@ func TestExtraRepoClones_TryInBackgroundNeverWaitsAndRunsOnePassAtATime(t *testi
 	}
 
 	writeFileIn(t, release, "")
-	clones.MakeMissing()
+	clones.background.Wait()
 
 	if !f.isClone(t, "web") || cloneCalls(f) != 1 {
 		t.Errorf("want one clone of acme/web, got %d:\n%s", cloneCalls(f), f.logs.String())
+	}
+}
+
+// A new job asks for a pass and at once reads the state, which takes the lock for a moment.
+func TestExtraRepoClones_TryInBackgroundIsNotDroppedWhileTheLockIsTaken(t *testing.T) {
+	f := newExtraClonesFixture(t, "acme/web")
+	clones := f.clones(t, "acme/web")
+
+	clones.mu.Lock()
+	clones.TryInBackground()
+	time.Sleep(100 * time.Millisecond) // the pass reaches the lock while it is taken
+	clones.mu.Unlock()
+	clones.background.Wait()
+
+	if !f.isClone(t, "web") {
+		t.Errorf("the pass asked for while the lock was taken made no clone:\n%s", f.logs.String())
+	}
+}
+
+// A held job asks for a pass every few seconds: a failed clone waits a minute, then five, before the next try.
+func TestExtraRepoClones_WaitsBeforeTryingAFailedCloneAgain(t *testing.T) {
+	f := newExtraClonesFixture(t)
+	clones := f.clones(t, "acme/missing")
+	clock := time.Unix(0, 0)
+	clones.now = func() time.Time { return clock }
+	passAt := func(after time.Duration, wantCalls int) {
+		t.Helper()
+		clock = clock.Add(after)
+		clones.MakeMissing()
+		if got := cloneCalls(f); got != wantCalls {
+			t.Fatalf("after %s more, git clone ran %d times, want %d:\n%s", after, got, wantCalls, f.logs.String())
+		}
+	}
+
+	passAt(0, 1)
+	passAt(15*time.Second, 1)
+	passAt(44*time.Second, 1)
+	if got := clones.State(); got != ClonesBeingMade {
+		t.Errorf("while the clone waits the state is %v, want being made", got)
+	}
+	passAt(time.Second, 2)
+	passAt(5*time.Minute-time.Second, 2)
+	passAt(time.Second, 3)
+	if got := clones.State(); got != ClonesNotMade {
+		t.Errorf("after three failed clones the state is %v, want not made", got)
+	}
+	passAt(time.Hour, 3)
+	if got := f.logLines("it is tried again at the next job after 1m0s"); got != 1 {
+		t.Errorf("logged the first wait %d times, want once:\n%s", got, f.logs.String())
 	}
 }
 

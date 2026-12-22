@@ -85,6 +85,109 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 	}
 }
 
+// In a sandbox whose proxy fills in the login, git must reach GitHub through that proxy and trust its
+// certificate, so the clone keeps those settings of nairid's env, and nothing else of it. They come over stdin,
+// since a proxy's password in sudo's command line is in every process list.
+func TestCloneRepoAsAgentUser_KeepsTheProxyAndCertificateOfNairidsEnv(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	const proxy = "http://agent:proxy-secret-7Q@proxy.test:3128"
+	t.Setenv("HTTPS_PROXY", proxy)
+	t.Setenv("no_proxy", "localhost")
+	t.Setenv("GIT_SSL_CAINFO", "/etc/proxy-test/ca.crt")
+	t.Setenv("SSL_CERT_FILE", "/etc/proxy-test/ca.crt")
+	t.Setenv("NAIRI_TEST_SETTING", "nairid-only")
+	cloneEnv := recordCloneEnv(t, fake)
+
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
+		t.Fatalf("CloneRepoAsAgentUser: %v", err)
+	}
+
+	data := cloneEnv()
+	env := strings.Split(data, "\n")
+	for _, want := range []string{
+		"HTTPS_PROXY=" + proxy, "no_proxy=localhost",
+		"GIT_SSL_CAINFO=/etc/proxy-test/ca.crt", "SSL_CERT_FILE=/etc/proxy-test/ca.crt",
+	} {
+		if !slices.Contains(env, want) {
+			t.Errorf("the clone ran without %s:\n%s", want, data)
+		}
+	}
+	if strings.Contains(data, "NAIRI_TEST_SETTING") {
+		t.Errorf("the clone got more of nairid's env than its proxy and certificate:\n%s", data)
+	}
+	if calls := fake.SudoCalls(); strings.Contains(calls, "proxy-secret-7Q") || strings.Contains(calls, "HTTPS_PROXY") {
+		t.Errorf("the proxy is in sudo's command line, which every process list shows:\n%s", calls)
+	}
+}
+
+// recordCloneEnv puts a git ahead of the fake's on PATH that saves the clone's env, and gives what was saved.
+func recordCloneEnv(t *testing.T, fake *testsupport.FakeAgentUser) func() string {
+	t.Helper()
+	saved := filepath.Join(t.TempDir(), "clone-env")
+	bin := t.TempDir()
+	testsupport.WriteScript(t, filepath.Join(bin, "git"), "#!/bin/sh\ncase \" $* \" in *\" clone \"*) env > "+
+		strconv.Quote(saved)+";; esac\nexec "+strconv.Quote(fake.GitPath())+" \"$@\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return func() string {
+		data, err := os.ReadFile(saved)
+		if err != nil {
+			t.Fatalf("no clone ran: %v\n%s", err, fake.SudoCalls())
+		}
+		return string(data)
+	}
+}
+
+// A login read from a file often ends in a line break. The clone's stdin is one login line and then the proxy's,
+// so that break must not leave the proxy settings behind an empty line.
+func TestCloneRepoAsAgentUser_DropsALineEndAfterTheLogin(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	t.Setenv("GH_TOKEN", testLogin+"\r\n")
+	t.Setenv("HTTPS_PROXY", "http://proxy.test:3128")
+	cloneEnv := recordCloneEnv(t, fake)
+
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
+		t.Fatalf("CloneRepoAsAgentUser: %v", err)
+	}
+
+	if env := strings.Split(cloneEnv(), "\n"); !slices.Contains(env, "HTTPS_PROXY=http://proxy.test:3128") {
+		t.Errorf("the clone ran without the proxy:\n%s", strings.Join(env, "\n"))
+	}
+	for i, args := range fake.GitArgs() {
+		if env := fake.GitEnv()[i]; strings.Contains(args, " clone ") && env != "HOME=/home/agentrunner GH_TOKEN="+testLogin {
+			t.Errorf("the clone ran with %q, want the login without its line end", env)
+		}
+	}
+}
+
+// A login with a line break inside would put its second line where the clone reads proxy settings, and the clone
+// exports those, so an env the allowlist leaves out could reach git.
+func TestCloneRepoAsAgentUser_RefusesALoginThatSpansLines(t *testing.T) {
+	for name, login := range map[string]string{
+		"a setting after it":  testLogin + "\nNAIRI_TEST_SETTING=injected",
+		"a carriage return":   testLogin + "\rNAIRI_TEST_SETTING=injected",
+		"an empty line in it": testLogin + "\n\nNAIRI_TEST_SETTING=injected",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ownerDir, fake := hostedCloneSetup(t)
+			t.Setenv("GH_TOKEN", login)
+
+			err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull)
+			if err == nil {
+				t.Fatal("a login that spans lines was used")
+			}
+			if strings.Contains(err.Error(), testLogin) || strings.Contains(err.Error(), "injected") {
+				t.Errorf("the error holds the login: %v", err)
+			}
+			if calls := fake.SudoCalls(); calls != "" {
+				t.Errorf("sudo ran for a refused login:\n%s", calls)
+			}
+			if _, err := os.Lstat(filepath.Join(ownerDir, "web")); !os.IsNotExist(err) {
+				t.Errorf("a clone is at web: %v", err)
+			}
+		})
+	}
+}
+
 // Every git command later run in the clone, by nairid or by the coding tool, gets the login from its own env,
 // for github.com only, and before any helper of the agent user's own config.
 func TestCloneRepoAsAgentUser_TheCloneAsksItsEnvForTheLoginToGitHubOnly(t *testing.T) {
