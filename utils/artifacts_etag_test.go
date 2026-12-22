@@ -87,9 +87,11 @@ func TestArtifactsETag_IsSentOnlyWhileTheDownloadedFilesAreAsTheyWere(t *testing
 		{
 			name: "the record forgotten",
 			change: func(t *testing.T, _, _ string) {
-				if err := ForgetArtifactsETag(); err != nil {
+				path, err := ArtifactsETagPath()
+				if err != nil {
 					t.Fatal(err)
 				}
+				removeTestFile(t, path)
 			},
 		},
 	}
@@ -146,14 +148,6 @@ func TestArtifactsETag_NoArtifactsRecordedNeedsEmptyFolders(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, ".config", "eksecd", "skills", "left-over.zip"), "zip")
 	if got := ArtifactsETag(testVersion, testSetup); got != "" {
 		t.Errorf("ArtifactsETag() = %q with a skill nairid did not download, want none", got)
-	}
-}
-
-func TestForgetArtifactsETag_WithoutARecordIsFine(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("USERPROFILE", "")
-	if err := ForgetArtifactsETag(); err != nil {
-		t.Fatal(err)
 	}
 }
 

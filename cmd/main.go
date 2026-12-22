@@ -417,16 +417,6 @@ func (c *agentMCPConfig) current() agentMCPSetup {
 	return c.setup
 }
 
-// fetchArtifacts downloads the agent's artifacts, with the MCP configs the setup asks for.
-func (c *agentMCPConfig) fetchArtifacts() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, err := fetchAndStoreArtifacts(c.client, c.setup); err != nil {
-		return fmt.Errorf("failed to fetch and store artifacts: %w", err)
-	}
-	return nil
-}
-
 // writeMCPConfigs writes the downloaded MCP configs and the setup into the agent CLI's config.
 func (c *agentMCPConfig) writeMCPConfigs() error {
 	c.mu.Lock()
@@ -1115,12 +1105,9 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	// Initialize dual worker pools that persist for the app lifetime
 	// MAX_CONCURRENCY controls how many concurrent jobs can be processed
 	// Default is 1 (sequential processing) for backward compatibility
-	maxConcurrency := 1
-	if envVal := envManager.Get("MAX_CONCURRENCY"); envVal != "" {
-		if val, err := strconv.Atoi(envVal); err == nil && val > 0 {
-			maxConcurrency = val
-			log.Info("🔧 MAX_CONCURRENCY set to %d (concurrent job processing enabled)", maxConcurrency)
-		}
+	maxConcurrency := gitUseCase.GetMaxConcurrency()
+	if maxConcurrency > 1 {
+		log.Info("🔧 MAX_CONCURRENCY set to %d (concurrent job processing enabled)", maxConcurrency)
 	}
 	cr.blockingWorkerPool = workerpool.New(maxConcurrency) // concurrent conversation processing
 	cr.instantWorkerPool = workerpool.New(5)               // parallel PR status checks

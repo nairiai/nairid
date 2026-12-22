@@ -1,7 +1,6 @@
 package utils
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,12 +9,6 @@ import (
 	"nairid/core/log"
 )
 
-// RuleFrontMatter represents the parsed front matter from a rule file
-type RuleFrontMatter struct {
-	Title       string
-	Description string
-}
-
 // RulesProcessor defines the interface for processing agent-specific rules
 type RulesProcessor interface {
 	// ProcessRules processes rules from the eksecd rules directory
@@ -23,63 +16,6 @@ type RulesProcessor interface {
 	// targetHomeDir specifies the home directory to deploy rules to.
 	// If empty, uses the current user's home directory.
 	ProcessRules(targetHomeDir string) error
-}
-
-// ParseFrontMatter extracts title and description from markdown front matter
-// Expected format:
-// ---
-// title: Code Style Guidelines
-// description: Use this to learn what style guidelines to follow
-// ---
-func ParseFrontMatter(filePath string) (*RuleFrontMatter, error) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open file: %w", err)
-	}
-	defer func() {
-		_ = file.Close()
-	}()
-
-	frontMatter := &RuleFrontMatter{}
-	scanner := bufio.NewScanner(file)
-
-	// Check if file starts with front matter delimiter
-	if !scanner.Scan() || scanner.Text() != "---" {
-		// No front matter found - return empty front matter
-		return frontMatter, nil
-	}
-
-	// Parse front matter
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		// End of front matter
-		if line == "---" {
-			break
-		}
-
-		// Parse key-value pairs
-		parts := strings.SplitN(line, ":", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-
-		switch strings.ToLower(key) {
-		case "title":
-			frontMatter.Title = value
-		case "description":
-			frontMatter.Description = value
-		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("error reading file: %w", err)
-	}
-
-	return frontMatter, nil
 }
 
 // ReadRuleBody reads a rule file and returns its title, description, and body
@@ -177,37 +113,6 @@ func GetRuleFiles() ([]string, error) {
 	}
 
 	return ruleFiles, nil
-}
-
-// CleanEksecdRulesDir removes all files from the eksecd rules directory
-// This should be called before downloading new rules from the server to ensure
-// stale rules that were deleted on the server are also removed locally.
-func CleanEksecdRulesDir() error {
-	rulesDir, err := GetEksecdRulesDir()
-	if err != nil {
-		return err
-	}
-
-	// Check if rules directory exists
-	if _, err := os.Stat(rulesDir); os.IsNotExist(err) {
-		log.Info("📋 Rules directory does not exist, nothing to clean: %s", rulesDir)
-		return nil
-	}
-
-	log.Info("📋 Cleaning eksecd rules directory: %s", rulesDir)
-
-	// Remove and recreate the directory to ensure a clean state
-	if err := os.RemoveAll(rulesDir); err != nil {
-		return fmt.Errorf("failed to remove rules directory: %w", err)
-	}
-
-	// Recreate empty directory
-	if err := os.MkdirAll(rulesDir, 0755); err != nil {
-		return fmt.Errorf("failed to recreate rules directory: %w", err)
-	}
-
-	log.Info("✅ Successfully cleaned eksecd rules directory")
-	return nil
 }
 
 // claudeRulesMarker marks ~/.claude/rules as written by nairid, so the last rule's removal can

@@ -17,12 +17,6 @@ func (e *ClaudeParseError) Error() string {
 	return e.Message
 }
 
-// IsClaudeParseError checks if an error is a ClaudeParseError
-func IsClaudeParseError(err error) (*ClaudeParseError, bool) {
-	parseErr, ok := err.(*ClaudeParseError)
-	return parseErr, ok
-}
-
 // ErrClaudeCommandErr represents an error from an agent CLI command that includes the command output
 type ErrClaudeCommandErr struct {
 	Agent  string // CLI that failed, e.g. "Codex"; names the right tool in the user-facing error

@@ -2,16 +2,14 @@ package opencode
 
 import (
 	"context"
-	"errors"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"nairid/clients"
-	"nairid/core"
+	"nairid/clients/agentcmd"
 	"nairid/core/log"
 )
 
@@ -39,7 +37,7 @@ func (c *OpenCodeClient) StartNewSession(ctx context.Context, prompt string, opt
 	log.Info("Running OpenCode command (timeout: %s)", timeout)
 	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
 	if err != nil {
-		return "", handleCommandError(ctx, err, "OpenCode", timeout)
+		return "", agentcmd.WrapError(ctx, err, "OpenCode", timeout)
 	}
 
 	log.Info("OpenCode command completed successfully, outputLength: %d", len(result))
@@ -63,34 +61,12 @@ func (c *OpenCodeClient) ContinueSession(ctx context.Context, sessionID, prompt 
 	log.Info("Running OpenCode command (timeout: %s)", timeout)
 	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
 	if err != nil {
-		return "", handleCommandError(ctx, err, "OpenCode", timeout)
+		return "", agentcmd.WrapError(ctx, err, "OpenCode", timeout)
 	}
 
 	log.Info("OpenCode command completed successfully, outputLength: %d", len(result))
 	log.Info("📋 Completed successfully - continued OpenCode session")
 	return result, nil
-}
-
-// handleCommandError converts a clients.CommandError to a core.ErrClaudeCommandErr,
-// including timeout detection via context deadline.
-func handleCommandError(ctx context.Context, err error, agentName string, timeout time.Duration) error {
-	var cmdErr *clients.CommandError
-	if errors.As(err, &cmdErr) {
-		if ctx.Err() == context.DeadlineExceeded {
-			log.Error("⏰ %s session timed out after %s", agentName, timeout)
-			return &core.ErrClaudeCommandErr{
-				Agent:  agentName,
-				Err:    &core.ErrSessionTimeout{Timeout: timeout, Err: cmdErr.Err},
-				Output: cmdErr.Output,
-			}
-		}
-		return &core.ErrClaudeCommandErr{
-			Agent:  agentName,
-			Err:    cmdErr.Err,
-			Output: cmdErr.Output,
-		}
-	}
-	return err
 }
 
 // modelFromOptions safely extracts the model string from options.
