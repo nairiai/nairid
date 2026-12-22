@@ -541,7 +541,7 @@ func (r agentRun) start(t *testing.T) *agentMCPConfig {
 		setup: setupAgentMCP(client, ts.URL, "ag_123"), client: client, apiBaseURL: ts.URL, agentID: "ag_123",
 		agentType: r.agentType, workDir: agentHome, targetHomeDir: agentHome,
 	}
-	if err := cfg.fetchArtifacts(); err != nil {
+	if _, err := fetchAndStoreArtifacts(client, cfg.setup); err != nil {
 		t.Fatal(err)
 	}
 	if err := cfg.writeMCPConfigs(); err != nil {

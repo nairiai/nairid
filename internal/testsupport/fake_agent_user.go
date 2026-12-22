@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -115,14 +114,6 @@ func (f *FakeAgentUser) GitArgs() []string { return f.lines("git-args") }
 
 // GitEnv is "HOME=<home> GH_TOKEN=<value, or unset>" for each git call, in the order of GitArgs.
 func (f *FakeAgentUser) GitEnv() []string { return f.lines("git-env") }
-
-// SetDiskUsedPercent sets how full df shows the disk.
-func (f *FakeAgentUser) SetDiskUsedPercent(t *testing.T, percent int) {
-	t.Helper()
-	if err := os.WriteFile(f.record("disk"), []byte(strconv.Itoa(percent)), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
 
 // DiskFile is the file that holds how full df shows the disk, for a fake command to change.
 func (f *FakeAgentUser) DiskFile() string { return f.record("disk") }

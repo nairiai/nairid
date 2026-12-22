@@ -142,19 +142,6 @@ func checkDownloadedFiles(files []downloadedFile) error {
 	return nil
 }
 
-// ForgetArtifactsETag drops the record before the artifact folders change, so a download that
-// stops halfway never lets a later start skip one.
-func ForgetArtifactsETag() error {
-	path, err := ArtifactsETagPath()
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("failed to remove %s: %w", path, err)
-	}
-	return nil
-}
-
 // RememberArtifactsETag records a full download this nairid version made for setup: the ETag the
 // backend sent with it, if any, and the files it wrote at locations.
 func RememberArtifactsETag(version, setup, etag string, locations []string) error {
