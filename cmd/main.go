@@ -1969,8 +1969,9 @@ func (cr *CmdRunner) startPingRoutine(ctx context.Context, socketClient *socket.
 // daemonLogPrefix starts the name of each daemon log file.
 const daemonLogPrefix = "eksecd"
 
-// sessionLogPrefixes start the names of the CLI session logs of every agent nairid can run.
-var sessionLogPrefixes = []string{"claude-session-", "codex-session-", "opencode-session-"}
+// sessionLogPrefixes start the names of the CLI session logs to remove when log files are off. cursor-session- stays
+// after the Cursor harness went, so its old logs, which hold prompts, are still removed.
+var sessionLogPrefixes = []string{"claude-session-", "codex-session-", "cursor-session-", "opencode-session-"}
 
 // sessionLogDir is the folder for CLI session logs, or "" when nairid writes no log files; then the session
 // logs left from before are removed.

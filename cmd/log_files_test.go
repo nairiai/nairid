@@ -18,6 +18,7 @@ func TestLogFilesOffRemovesOldLogsAndWritesNone(t *testing.T) {
 		filepath.Join(daemonLogs, "eksecd-20261208-090000.log"),
 		filepath.Join(sessionLogs, "claude-session-20261208-090000.log"),
 		filepath.Join(sessionLogs, "codex-session-20261201-090000.log"),
+		filepath.Join(sessionLogs, "cursor-session-20261101-090000.log"),
 		filepath.Join(sessionLogs, "notes.txt"),
 	} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
