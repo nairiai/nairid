@@ -59,7 +59,7 @@ eksecd is a Go-based CLI application that serves as a bridge between AI coding a
 
 ## Release Process
 
-**IMPORTANT**: When asked to create a new release for eksecd, you MUST read and follow the detailed instructions in **[docs/release_eksecd.md](docs/release_eksecd.md)**.
+**IMPORTANT**: When asked to create a new release for nairid, you MUST read and follow the detailed instructions in **[docs/release_nairid.md](docs/release_nairid.md)**.
 
 The release process includes:
 1. Cloning repository to temporary directory
@@ -75,8 +75,8 @@ The release process includes:
 
 ## Environment Requirements
 
-- `EKSEC_API_KEY`: Required API key from eksecd platform
-- `EKSEC_WS_API_URL`: Optional WebSocket URL (defaults to production)
+- `NAIRI_API_KEY`: Required API key from the Nairi platform (legacy `EKSEC_API_KEY` still read)
+- `NAIRI_WS_API_URL`: Optional WebSocket URL (defaults to production; legacy `EKSEC_WS_API_URL` still read)
 - Git and GitHub CLI (`gh`) must be configured
 - Go 1.24+ for building from source
 

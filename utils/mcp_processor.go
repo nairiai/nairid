@@ -155,37 +155,6 @@ func GetMCPConfigFiles() ([]string, error) {
 	return mcpFiles, nil
 }
 
-// CleanEksecdMCPDir removes all files from the eksecd MCP directory
-// This should be called before downloading new MCP configs from the server to ensure
-// stale configs that were deleted on the server are also removed locally.
-func CleanEksecdMCPDir() error {
-	mcpDir, err := GetEksecdMCPDir()
-	if err != nil {
-		return err
-	}
-
-	// Check if MCP directory exists
-	if _, err := os.Stat(mcpDir); os.IsNotExist(err) {
-		log.Info("🔌 MCP directory does not exist, nothing to clean: %s", mcpDir)
-		return nil
-	}
-
-	log.Info("🔌 Cleaning eksecd MCP directory: %s", mcpDir)
-
-	// Remove and recreate the directory to ensure a clean state
-	if err := os.RemoveAll(mcpDir); err != nil {
-		return fmt.Errorf("failed to remove MCP directory: %w", err)
-	}
-
-	// Recreate empty directory
-	if err := os.MkdirAll(mcpDir, 0755); err != nil {
-		return fmt.Errorf("failed to recreate MCP directory: %w", err)
-	}
-
-	log.Info("✅ Successfully cleaned eksecd MCP directory")
-	return nil
-}
-
 // MergeMCPConfigs reads all MCP JSON files and merges them into a single mcpServers object
 // Returns a map[string]interface{} representing the merged MCP server configurations
 // Each file is expected to have a top-level "mcpServers" key containing server configurations.

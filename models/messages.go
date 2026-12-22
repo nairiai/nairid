@@ -72,18 +72,17 @@ func FormatSenderLabel(metadata *UserMetadata) string {
 
 // Message types
 const (
-	MessageTypeStartConversation         = "start_conversation_v1"
-	MessageTypeStartConversationResponse = "start_conversation_response_v1"
-	MessageTypeUserMessage               = "user_message_v1"
-	MessageTypeAssistantMessage          = "assistant_message_v1"
-	MessageTypeSystemMessage             = "system_message_v1"
-	MessageTypeProcessingMessage         = "processing_message_v1"
-	MessageTypeCheckIdleJobs             = "check_idle_jobs_v1"
-	MessageTypeJobComplete               = "job_complete_v1"
-	MessageTypeAgentProgress             = "agent_progress_v1"
-	MessageTypeStopTurn                  = "stop_turn_v1"
-	MessageTypeTurnStopped               = "turn_stopped_v1"
-	MessageTypeRefreshConfig             = "refresh_config_v1"
+	MessageTypeStartConversation = "start_conversation_v1"
+	MessageTypeUserMessage       = "user_message_v1"
+	MessageTypeAssistantMessage  = "assistant_message_v1"
+	MessageTypeSystemMessage     = "system_message_v1"
+	MessageTypeProcessingMessage = "processing_message_v1"
+	MessageTypeCheckIdleJobs     = "check_idle_jobs_v1"
+	MessageTypeJobComplete       = "job_complete_v1"
+	MessageTypeAgentProgress     = "agent_progress_v1"
+	MessageTypeStopTurn          = "stop_turn_v1"
+	MessageTypeTurnStopped       = "turn_stopped_v1"
+	MessageTypeRefreshConfig     = "refresh_config_v1"
 )
 
 type BaseMessage struct {
@@ -120,11 +119,6 @@ type StartConversationPayload struct {
 	ReasoningEffortModel string `json:"reasoning_effort_model,omitempty"`
 	// SessionTimeoutMs is the agent's own cap on one CLI run; 0 means use NAIRI_MAX_SESSION_MS or 1h.
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
-}
-
-type StartConversationResponsePayload struct {
-	SessionID string `json:"sessionID"`
-	Message   string `json:"message"`
 }
 
 type UserMessagePayload struct {

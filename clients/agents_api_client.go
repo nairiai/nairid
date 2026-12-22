@@ -75,7 +75,7 @@ func NewAgentsApiClient(apiKey, baseURL, agentID string) *AgentsApiClient {
 }
 
 // IsSelfHosted returns true if the API key indicates a self-hosted installation
-// Self-hosted installations use API keys with the "nairid_", legacy "eksecd_", or legacy "ccagent_" prefix
+// Self-hosted installations use the "ccagent_" prefix the backend issues, or "nairid_" or legacy "eksecd_"
 func (c *AgentsApiClient) IsSelfHosted() bool {
 	return strings.HasPrefix(c.apiKey, "nairid_") || strings.HasPrefix(c.apiKey, "eksecd_") || strings.HasPrefix(c.apiKey, "ccagent_")
 }

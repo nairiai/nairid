@@ -69,37 +69,6 @@ func GetSkillFiles() ([]string, error) {
 	return skillFiles, nil
 }
 
-// CleanEksecdSkillsDir removes all files from the eksecd skills directory
-// This should be called before downloading new skills from the server to ensure
-// stale skills that were deleted on the server are also removed locally.
-func CleanEksecdSkillsDir() error {
-	skillsDir, err := GetEksecdSkillsDir()
-	if err != nil {
-		return err
-	}
-
-	// Check if skills directory exists
-	if _, err := os.Stat(skillsDir); os.IsNotExist(err) {
-		log.Info("🎯 Skills directory does not exist, nothing to clean: %s", skillsDir)
-		return nil
-	}
-
-	log.Info("🎯 Cleaning eksecd skills directory: %s", skillsDir)
-
-	// Remove and recreate the directory to ensure a clean state
-	if err := os.RemoveAll(skillsDir); err != nil {
-		return fmt.Errorf("failed to remove skills directory: %w", err)
-	}
-
-	// Recreate empty directory
-	if err := os.MkdirAll(skillsDir, 0755); err != nil {
-		return fmt.Errorf("failed to recreate skills directory: %w", err)
-	}
-
-	log.Info("✅ Successfully cleaned eksecd skills directory")
-	return nil
-}
-
 // ExtractSkillNameFromFilename extracts the skill name from the filename by removing the attachment ID suffix
 // Example: "code-reviewer-a1b2c3.zip" -> "code-reviewer"
 // Example: "code-reviewer-a1b2c3.skill" -> "code-reviewer"
