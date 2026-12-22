@@ -1957,22 +1957,24 @@ func TestCodexMCPProcessor_ServerProxySettingsBeatInheritedOnes(t *testing.T) {
 
 func TestCodexMCPProcessor_UVTrustsTheSystemStore(t *testing.T) {
 	cases := []struct {
-		name       string
-		nativeTLS  string
-		systemCert string
-		serverEnv  map[string]interface{}
-		want       interface{}
+		name          string
+		nairidEnv     map[string]string
+		serverEnv     map[string]interface{}
+		want          interface{}
+		wantInherited bool
 	}{
-		{name: "image sets only UV_NATIVE_TLS", nativeTLS: "1", want: "true"},
-		{name: "image sets UV_SYSTEM_CERTS too", nativeTLS: "1", systemCert: "false", want: nil},
-		{name: "server picks its own store", nativeTLS: "1", serverEnv: map[string]interface{}{"UV_TLS_CA_STORE": "bundled"}, want: nil},
-		{name: "no UV_NATIVE_TLS", want: nil},
+		{name: "image sets only UV_NATIVE_TLS", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1"}, want: "true", wantInherited: true},
+		{name: "image sets UV_SYSTEM_CERTS too", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1", "UV_SYSTEM_CERTS": "false"}, want: nil, wantInherited: true},
+		{name: "no UV_NATIVE_TLS", want: nil, wantInherited: true},
+		{name: "server sets only UV_NATIVE_TLS", serverEnv: map[string]interface{}{"UV_NATIVE_TLS": "1"}, want: "true"},
+		{name: "server picks its own store", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1"}, serverEnv: map[string]interface{}{"UV_TLS_CA_STORE": "bundled"}, want: nil},
+		{name: "server system certs beat an inherited store", nairidEnv: map[string]string{"UV_TLS_CA_STORE": "bundled"}, serverEnv: map[string]interface{}{"UV_SYSTEM_CERTS": "true"}, want: "true"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("UV_NATIVE_TLS", tc.nativeTLS)
-			t.Setenv("UV_SYSTEM_CERTS", tc.systemCert)
-			t.Setenv("UV_TLS_CA_STORE", "")
+			for _, name := range []string{"UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE"} {
+				t.Setenv(name, tc.nairidEnv[name])
+			}
 			jira := writeCodexStdioServer(t, tc.serverEnv)
 
 			env, _ := jira["env"].(map[string]interface{})
@@ -1980,8 +1982,10 @@ func TestCodexMCPProcessor_UVTrustsTheSystemStore(t *testing.T) {
 				t.Errorf("Expected UV_SYSTEM_CERTS %v in the server env, got: %v", tc.want, jira["env"])
 			}
 			forwarded, _ := jira["env_vars"].([]interface{})
-			if !slices.Contains(forwarded, interface{}("UV_NATIVE_TLS")) {
-				t.Errorf("Expected UV_NATIVE_TLS to be inherited, got env_vars %v", forwarded)
+			for _, name := range []string{"UV_NATIVE_TLS", "UV_TLS_CA_STORE"} {
+				if slices.Contains(forwarded, interface{}(name)) != tc.wantInherited {
+					t.Errorf("Expected %s inherited=%v, got env_vars %v", name, tc.wantInherited, forwarded)
+				}
 			}
 		})
 	}

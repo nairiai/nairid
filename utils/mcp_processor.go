@@ -478,16 +478,30 @@ var codexMCPNetworkEnv = []string{
 	"CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "DENO_CERT", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE",
 }
 
+// uvTrustEnv together make one choice of the CA store uv trusts.
+var uvTrustEnv = map[string]bool{"UV_NATIVE_TLS": true, "UV_SYSTEM_CERTS": true, "UV_TLS_CA_STORE": true}
+
+func setsUVTrust(serverEnv map[string]string) bool {
+	for key := range serverEnv {
+		if uvTrustEnv[key] {
+			return true
+		}
+	}
+	return false
+}
+
 // codexMCPEnvVars leaves out every name the server sets itself, in either spelling: Requests and
-// Undici prefer an inherited no_proxy over the server's own NO_PROXY.
+// Undici prefer an inherited no_proxy over the server's own NO_PROXY. A server that sets any uv
+// trust name inherits none of them, since an inherited UV_TLS_CA_STORE outranks its own choice.
 func codexMCPEnvVars(serverEnv map[string]string) []string {
 	own := make(map[string]bool, len(serverEnv))
 	for key := range serverEnv {
 		own[strings.ToUpper(key)] = true
 	}
+	ownUVTrust := setsUVTrust(serverEnv)
 	names := make([]string, 0, len(codexMCPNetworkEnv))
 	for _, name := range codexMCPNetworkEnv {
-		if own[strings.ToUpper(name)] {
+		if own[strings.ToUpper(name)] || (ownUVTrust && uvTrustEnv[name]) {
 			continue
 		}
 		names = append(names, name)
@@ -495,19 +509,18 @@ func codexMCPEnvVars(serverEnv map[string]string) []string {
 	return names
 }
 
-// withUVSystemCerts points uv at the system CA store, which holds the proxy's CA, when the image
-// asks for it only through UV_NATIVE_TLS: uv 0.14 ignores that name, so a cold uvx install would
-// reject the proxy's certificate.
+// withUVSystemCerts adds UV_SYSTEM_CERTS=true when the uv trust choice, the server's own or else
+// nairid's, is only a true UV_NATIVE_TLS: uv 0.14 ignores that name, so a cold uvx install would
+// reject the proxy's certificate, whose CA is in the system store.
 func withUVSystemCerts(serverEnv map[string]string) {
-	if nativeTLS, _ := strconv.ParseBool(os.Getenv("UV_NATIVE_TLS")); !nativeTLS {
+	lookup := os.Getenv
+	if setsUVTrust(serverEnv) {
+		lookup = func(name string) string { return serverEnv[name] }
+	}
+	if nativeTLS, _ := strconv.ParseBool(lookup("UV_NATIVE_TLS")); !nativeTLS {
 		return
 	}
-	for _, name := range []string{"UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE"} {
-		if _, set := serverEnv[name]; set {
-			return
-		}
-	}
-	if os.Getenv("UV_SYSTEM_CERTS") != "" || os.Getenv("UV_TLS_CA_STORE") != "" {
+	if lookup("UV_SYSTEM_CERTS") != "" || lookup("UV_TLS_CA_STORE") != "" {
 		return
 	}
 	serverEnv["UV_SYSTEM_CERTS"] = "true"
@@ -643,8 +656,9 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 				}
 				if cmd, ok := configMap["command"].(string); ok {
 					codexServerConfig["command"] = cmd
-					withUVSystemCerts(strEnv)
+					// Names first: a default added below must not stop nairid's UV_NATIVE_TLS reaching an older uv.
 					codexServerConfig["env_vars"] = codexMCPEnvVars(strEnv)
+					withUVSystemCerts(strEnv)
 				}
 				if hasEnv || len(strEnv) > 0 {
 					codexServerConfig["env"] = strEnv
