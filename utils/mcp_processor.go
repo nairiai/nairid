@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"nairid/core/log"
@@ -468,6 +469,63 @@ func (p *OpenCodeMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 	return nil
 }
 
+// codexMCPNetworkEnv names the variables Codex copies from its own env to a stdio MCP server, which
+// otherwise gets little more than HOME and PATH: without the proxy a server such as mcp-remote can't
+// leave a Daytona sandbox. Only names go in config.toml, so no proxy login is written there.
+var codexMCPNetworkEnv = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	"NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+	"CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "DENO_CERT", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE",
+}
+
+// uvTrustEnv together make one choice of the CA store uv trusts.
+var uvTrustEnv = map[string]bool{"UV_NATIVE_TLS": true, "UV_SYSTEM_CERTS": true, "UV_TLS_CA_STORE": true}
+
+func setsUVTrust(serverEnv map[string]string) bool {
+	for key := range serverEnv {
+		if uvTrustEnv[key] {
+			return true
+		}
+	}
+	return false
+}
+
+// codexMCPEnvVars leaves out every name the server sets itself, in either spelling: Requests and
+// Undici prefer an inherited no_proxy over the server's own NO_PROXY. A server that sets any uv
+// trust name inherits none of them, since an inherited UV_TLS_CA_STORE outranks its own choice.
+func codexMCPEnvVars(serverEnv map[string]string) []string {
+	own := make(map[string]bool, len(serverEnv))
+	for key := range serverEnv {
+		own[strings.ToUpper(key)] = true
+	}
+	ownUVTrust := setsUVTrust(serverEnv)
+	names := make([]string, 0, len(codexMCPNetworkEnv))
+	for _, name := range codexMCPNetworkEnv {
+		if own[strings.ToUpper(name)] || (ownUVTrust && uvTrustEnv[name]) {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// withUVSystemCerts adds UV_SYSTEM_CERTS=true when the uv trust choice, the server's own or else
+// nairid's, is only a true UV_NATIVE_TLS: uv 0.14 ignores that name, so a cold uvx install would
+// reject the proxy's certificate, whose CA is in the system store.
+func withUVSystemCerts(serverEnv map[string]string) {
+	lookup := os.Getenv
+	if setsUVTrust(serverEnv) {
+		lookup = func(name string) string { return serverEnv[name] }
+	}
+	if nativeTLS, _ := strconv.ParseBool(lookup("UV_NATIVE_TLS")); !nativeTLS {
+		return
+	}
+	if lookup("UV_SYSTEM_CERTS") != "" || lookup("UV_TLS_CA_STORE") != "" {
+		return
+	}
+	serverEnv["UV_SYSTEM_CERTS"] = "true"
+}
+
 // codexShellEnvironmentPolicy passes the agent's whole environment to Codex shell commands, as
 // Claude Code does: the proxy and CA variables route a shell curl through the secret proxy, and
 // vault placeholders (often named *_KEY or *_TOKEN) reach the shell for the proxy to fill.
@@ -591,8 +649,19 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 				}
 			} else {
 				// Local server - keep command/args/env format
+				strEnv := make(map[string]string)
+				env, hasEnv := configMap["env"].(map[string]interface{})
+				for k, v := range env {
+					strEnv[k] = fmt.Sprintf("%v", v)
+				}
 				if cmd, ok := configMap["command"].(string); ok {
 					codexServerConfig["command"] = cmd
+					// Names first: a default added below must not stop nairid's UV_NATIVE_TLS reaching an older uv.
+					codexServerConfig["env_vars"] = codexMCPEnvVars(strEnv)
+					withUVSystemCerts(strEnv)
+				}
+				if hasEnv || len(strEnv) > 0 {
+					codexServerConfig["env"] = strEnv
 				}
 
 				if args, ok := configMap["args"].([]interface{}); ok {
@@ -603,14 +672,6 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 						}
 					}
 					codexServerConfig["args"] = strArgs
-				}
-
-				if env, ok := configMap["env"].(map[string]interface{}); ok {
-					strEnv := make(map[string]string)
-					for k, v := range env {
-						strEnv[k] = fmt.Sprintf("%v", v)
-					}
-					codexServerConfig["env"] = strEnv
 				}
 			}
 

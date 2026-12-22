@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -1786,6 +1788,64 @@ func TestCodexMCPProcessor_RemoteServer(t *testing.T) {
 	}
 }
 
+// Codex starts a stdio server with little more than HOME and PATH, so mcp-remote on a Daytona sandbox
+// couldn't reach the proxy and failed with "fetch failed".
+func TestCodexMCPProcessor_StdioServersGetTheProxyEnv(t *testing.T) {
+	tempDir := t.TempDir()
+	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	if err := os.MkdirAll(mcpDir, 0755); err != nil {
+		t.Fatalf("Failed to create MCP directory: %v", err)
+	}
+	fileConfig := map[string]interface{}{
+		"mcpServers": map[string]interface{}{
+			"docs": map[string]interface{}{
+				"command": "npx",
+				"args":    []string{"-y", "mcp-remote", "https://mcp.example.com/mcp"},
+				"env":     map[string]interface{}{"DOCS_TOKEN": "placeholder"},
+			},
+			"api-server": map[string]interface{}{"url": "https://api.example.com/mcp"},
+		},
+	}
+	fileJSON, _ := json.Marshal(fileConfig)
+	if err := os.WriteFile(filepath.Join(mcpDir, "servers.json"), fileJSON, 0644); err != nil {
+		t.Fatalf("Failed to create MCP config: %v", err)
+	}
+	t.Setenv("HOME", tempDir)
+	t.Setenv("HTTPS_PROXY", "http://login:secret@proxy.test:3128")
+
+	if err := NewCodexMCPProcessor(nil).ProcessMCPConfigs(""); err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+
+	content, err := os.ReadFile(filepath.Join(tempDir, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatalf("Expected config.toml to exist, got error: %v", err)
+	}
+	var config map[string]interface{}
+	if err := toml.Unmarshal(content, &config); err != nil {
+		t.Fatalf("Failed to parse config.toml: %v", err)
+	}
+	servers, _ := config["mcp_servers"].(map[string]interface{})
+	docs, _ := servers["docs"].(map[string]interface{})
+	forwarded, _ := docs["env_vars"].([]interface{})
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS"} {
+		if !slices.Contains(forwarded, interface{}(name)) {
+			t.Errorf("Expected the stdio server to get %s, got env_vars %v", name, docs["env_vars"])
+		}
+	}
+	if env, _ := docs["env"].(map[string]interface{}); env["DOCS_TOKEN"] != "placeholder" {
+		t.Errorf("Expected the server's own env to stay, got: %v", docs["env"])
+	}
+	// Codex refuses a config with env_vars on a URL server.
+	api, _ := servers["api-server"].(map[string]interface{})
+	if _, ok := api["env_vars"]; ok {
+		t.Errorf("Expected no env_vars on a URL server, got: %v", api["env_vars"])
+	}
+	if strings.Contains(string(content), "proxy.test") {
+		t.Error("Expected no proxy value in config.toml")
+	}
+}
+
 func TestCodexMCPProcessor_PreservesExistingConfig(t *testing.T) {
 	tempDir := t.TempDir()
 	codexConfigDir := filepath.Join(tempDir, ".codex")
@@ -1838,5 +1898,95 @@ func TestNoOpMCPProcessor(t *testing.T) {
 	processor := NewNoOpMCPProcessor()
 	if err := processor.ProcessMCPConfigs(""); err != nil {
 		t.Fatalf("Expected no error from NoOp processor, got: %v", err)
+	}
+}
+
+// writeCodexStdioServer writes one stdio server with the given env, runs the Codex processor and
+// returns that server's entry from config.toml.
+func writeCodexStdioServer(t *testing.T, serverEnv map[string]interface{}) map[string]interface{} {
+	t.Helper()
+	tempDir := t.TempDir()
+	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	if err := os.MkdirAll(mcpDir, 0755); err != nil {
+		t.Fatalf("Failed to create MCP directory: %v", err)
+	}
+	server := map[string]interface{}{"command": "uvx", "args": []string{"mcp-atlassian"}}
+	if serverEnv != nil {
+		server["env"] = serverEnv
+	}
+	fileJSON, _ := json.Marshal(map[string]interface{}{"mcpServers": map[string]interface{}{"jira": server}})
+	if err := os.WriteFile(filepath.Join(mcpDir, "servers.json"), fileJSON, 0644); err != nil {
+		t.Fatalf("Failed to create MCP config: %v", err)
+	}
+	t.Setenv("HOME", tempDir)
+
+	if err := NewCodexMCPProcessor(nil).ProcessMCPConfigs(""); err != nil {
+		t.Fatalf("Expected no error, got: %v", err)
+	}
+	content, err := os.ReadFile(filepath.Join(tempDir, ".codex", "config.toml"))
+	if err != nil {
+		t.Fatalf("Expected config.toml to exist, got error: %v", err)
+	}
+	var config map[string]interface{}
+	if err := toml.Unmarshal(content, &config); err != nil {
+		t.Fatalf("Failed to parse config.toml: %v", err)
+	}
+	servers, _ := config["mcp_servers"].(map[string]interface{})
+	jira, _ := servers["jira"].(map[string]interface{})
+	return jira
+}
+
+func TestCodexMCPProcessor_ServerProxySettingsBeatInheritedOnes(t *testing.T) {
+	jira := writeCodexStdioServer(t, map[string]interface{}{"NO_PROXY": "internal.example", "https_proxy": "http://other.test:8080"})
+
+	forwarded, _ := jira["env_vars"].([]interface{})
+	for _, name := range []string{"NO_PROXY", "no_proxy", "HTTPS_PROXY", "https_proxy"} {
+		if slices.Contains(forwarded, interface{}(name)) {
+			t.Errorf("Expected %s not to be inherited when the server sets it, got env_vars %v", name, forwarded)
+		}
+	}
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "NODE_EXTRA_CA_CERTS"} {
+		if !slices.Contains(forwarded, interface{}(name)) {
+			t.Errorf("Expected the server to still get %s, got env_vars %v", name, forwarded)
+		}
+	}
+	if env, _ := jira["env"].(map[string]interface{}); env["NO_PROXY"] != "internal.example" {
+		t.Errorf("Expected the server's own NO_PROXY to stay, got: %v", jira["env"])
+	}
+}
+
+func TestCodexMCPProcessor_UVTrustsTheSystemStore(t *testing.T) {
+	cases := []struct {
+		name          string
+		nairidEnv     map[string]string
+		serverEnv     map[string]interface{}
+		want          interface{}
+		wantInherited bool
+	}{
+		{name: "image sets only UV_NATIVE_TLS", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1"}, want: "true", wantInherited: true},
+		{name: "image sets UV_SYSTEM_CERTS too", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1", "UV_SYSTEM_CERTS": "false"}, want: nil, wantInherited: true},
+		{name: "no UV_NATIVE_TLS", want: nil, wantInherited: true},
+		{name: "server sets only UV_NATIVE_TLS", serverEnv: map[string]interface{}{"UV_NATIVE_TLS": "1"}, want: "true"},
+		{name: "server picks its own store", nairidEnv: map[string]string{"UV_NATIVE_TLS": "1"}, serverEnv: map[string]interface{}{"UV_TLS_CA_STORE": "bundled"}, want: nil},
+		{name: "server system certs beat an inherited store", nairidEnv: map[string]string{"UV_TLS_CA_STORE": "bundled"}, serverEnv: map[string]interface{}{"UV_SYSTEM_CERTS": "true"}, want: "true"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, name := range []string{"UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE"} {
+				t.Setenv(name, tc.nairidEnv[name])
+			}
+			jira := writeCodexStdioServer(t, tc.serverEnv)
+
+			env, _ := jira["env"].(map[string]interface{})
+			if env["UV_SYSTEM_CERTS"] != tc.want {
+				t.Errorf("Expected UV_SYSTEM_CERTS %v in the server env, got: %v", tc.want, jira["env"])
+			}
+			forwarded, _ := jira["env_vars"].([]interface{})
+			for _, name := range []string{"UV_NATIVE_TLS", "UV_TLS_CA_STORE"} {
+				if slices.Contains(forwarded, interface{}(name)) != tc.wantInherited {
+					t.Errorf("Expected %s inherited=%v, got env_vars %v", name, tc.wantInherited, forwarded)
+				}
+			}
+		})
 	}
 }
