@@ -85,6 +85,40 @@ func TestCloneRepoAsAgentUser_TheLoginReachesGitOnlyThroughItsEnv(t *testing.T) 
 	}
 }
 
+// In a sandbox whose proxy fills in the login, git must reach GitHub through that proxy and trust its
+// certificate, so the clone keeps those settings of nairid's env, and nothing else of it.
+func TestCloneRepoAsAgentUser_KeepsTheProxyAndCertificateOfNairidsEnv(t *testing.T) {
+	ownerDir, fake := hostedCloneSetup(t)
+	t.Setenv("HTTPS_PROXY", "http://proxy.test:3128")
+	t.Setenv("no_proxy", "localhost")
+	t.Setenv("GIT_SSL_CAINFO", "/etc/proxy-test/ca.crt")
+	t.Setenv("SSL_CERT_FILE", "/etc/proxy-test/ca.crt")
+	t.Setenv("NAIRI_TEST_SETTING", "nairid-only")
+
+	if err := CloneRepoAsAgentUser(ownerDir, webTempName, "web", webAddress, testDiskFull); err != nil {
+		t.Fatalf("CloneRepoAsAgentUser: %v", err)
+	}
+
+	// A call's script spans lines, and the env comes before the git command in it.
+	calls := fake.SudoCalls()
+	end := strings.Index(calls, "clone --quiet")
+	if end < 0 {
+		t.Fatalf("no clone ran:\n%s", calls)
+	}
+	clone := calls[strings.LastIndex(calls[:end], "-u agentrunner"):end]
+	for _, want := range []string{
+		"'HTTPS_PROXY=http://proxy.test:3128'", "'no_proxy=localhost'",
+		"'GIT_SSL_CAINFO=/etc/proxy-test/ca.crt'", "'SSL_CERT_FILE=/etc/proxy-test/ca.crt'",
+	} {
+		if !strings.Contains(clone, want) {
+			t.Errorf("the clone ran without %s:\n%s", want, clone)
+		}
+	}
+	if strings.Contains(clone, "NAIRI_TEST_SETTING") {
+		t.Errorf("the clone got more of nairid's env than its proxy and certificate:\n%s", clone)
+	}
+}
+
 // Every git command later run in the clone, by nairid or by the coding tool, gets the login from its own env,
 // for github.com only, and before any helper of the agent user's own config.
 func TestCloneRepoAsAgentUser_TheCloneAsksItsEnvForTheLoginToGitHubOnly(t *testing.T) {

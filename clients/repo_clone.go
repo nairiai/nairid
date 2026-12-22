@@ -92,14 +92,27 @@ const listFoldersScript = `cd -P -- "$1" || exit 1
 if [ "$(pwd -P)" != "$1" ]; then echo "$1 is now reached through a link" >&2; exit 1; fi
 ls -Ap`
 
-// newCloneCommand runs name as the agent user with no env but PATH and what every repo command gets: HOME, the
-// proxy, prompts off, safe.directory and nairid's identity. So no login is in its command line.
+// cloneNetworkEnv is the part of nairid's env a clone keeps. A sandbox such as Daytona's sets a proxy here that
+// fills in the login GH_TOKEN only holds a placeholder for, and the certificate that proxy signs with.
+var cloneNetworkEnv = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	"SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH", "CURL_CA_BUNDLE",
+}
+
+// newCloneCommand runs name as the agent user with no env but PATH, cloneNetworkEnv and what every repo command
+// gets: HOME, the proxy, prompts off, safe.directory and nairid's identity. So no login is in its command line.
 func newCloneCommand(ctx context.Context, name string, args ...string) (*exec.Cmd, error) {
 	execUser := AgentExecUser()
 	if execUser == "" {
 		return nil, errors.New("nairid clones a repo only as the agent user, and none is set")
 	}
-	return newAgentUserCommand(ctx, execUser, []string{"PATH=" + os.Getenv("PATH")}, nil, name, args...), nil
+	environ := []string{"PATH=" + os.Getenv("PATH")}
+	for _, key := range cloneNetworkEnv {
+		if value, set := os.LookupEnv(key); set {
+			environ = append(environ, key+"="+value)
+		}
+	}
+	return newAgentUserCommand(ctx, execUser, environ, nil, name, args...), nil
 }
 
 // checkNamesIn refuses a dir that is not clean and absolute, and a name that is not one name in it.
