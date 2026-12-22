@@ -468,6 +468,15 @@ func (p *OpenCodeMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 	return nil
 }
 
+// codexMCPNetworkEnv names the variables Codex copies from its own env to a stdio MCP server, which
+// otherwise gets little more than HOME and PATH: without the proxy a server such as mcp-remote can't
+// leave a Daytona sandbox. Only names go in config.toml, so no proxy login is written there.
+var codexMCPNetworkEnv = []string{
+	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+	"NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+	"CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "DENO_CERT",
+}
+
 // codexShellEnvironmentPolicy passes the agent's whole environment to Codex shell commands, as
 // Claude Code does: the proxy and CA variables route a shell curl through the secret proxy, and
 // vault placeholders (often named *_KEY or *_TOKEN) reach the shell for the proxy to fill.
@@ -593,6 +602,7 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 				// Local server - keep command/args/env format
 				if cmd, ok := configMap["command"].(string); ok {
 					codexServerConfig["command"] = cmd
+					codexServerConfig["env_vars"] = codexMCPNetworkEnv
 				}
 
 				if args, ok := configMap["args"].([]interface{}); ok {
