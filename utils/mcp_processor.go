@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"nairid/core/log"
@@ -474,7 +475,42 @@ func (p *OpenCodeMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 var codexMCPNetworkEnv = []string{
 	"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy",
 	"NODE_USE_ENV_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
-	"CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "DENO_CERT",
+	"CURL_CA_BUNDLE", "GIT_SSL_CAINFO", "DENO_CERT", "UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE",
+}
+
+// codexMCPEnvVars leaves out every name the server sets itself, in either spelling: Requests and
+// Undici prefer an inherited no_proxy over the server's own NO_PROXY.
+func codexMCPEnvVars(serverEnv map[string]string) []string {
+	own := make(map[string]bool, len(serverEnv))
+	for key := range serverEnv {
+		own[strings.ToUpper(key)] = true
+	}
+	names := make([]string, 0, len(codexMCPNetworkEnv))
+	for _, name := range codexMCPNetworkEnv {
+		if own[strings.ToUpper(name)] {
+			continue
+		}
+		names = append(names, name)
+	}
+	return names
+}
+
+// withUVSystemCerts points uv at the system CA store, which holds the proxy's CA, when the image
+// asks for it only through UV_NATIVE_TLS: uv 0.14 ignores that name, so a cold uvx install would
+// reject the proxy's certificate.
+func withUVSystemCerts(serverEnv map[string]string) {
+	if nativeTLS, _ := strconv.ParseBool(os.Getenv("UV_NATIVE_TLS")); !nativeTLS {
+		return
+	}
+	for _, name := range []string{"UV_NATIVE_TLS", "UV_SYSTEM_CERTS", "UV_TLS_CA_STORE"} {
+		if _, set := serverEnv[name]; set {
+			return
+		}
+	}
+	if os.Getenv("UV_SYSTEM_CERTS") != "" || os.Getenv("UV_TLS_CA_STORE") != "" {
+		return
+	}
+	serverEnv["UV_SYSTEM_CERTS"] = "true"
 }
 
 // codexShellEnvironmentPolicy passes the agent's whole environment to Codex shell commands, as
@@ -600,9 +636,18 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 				}
 			} else {
 				// Local server - keep command/args/env format
+				strEnv := make(map[string]string)
+				env, hasEnv := configMap["env"].(map[string]interface{})
+				for k, v := range env {
+					strEnv[k] = fmt.Sprintf("%v", v)
+				}
 				if cmd, ok := configMap["command"].(string); ok {
 					codexServerConfig["command"] = cmd
-					codexServerConfig["env_vars"] = codexMCPNetworkEnv
+					withUVSystemCerts(strEnv)
+					codexServerConfig["env_vars"] = codexMCPEnvVars(strEnv)
+				}
+				if hasEnv || len(strEnv) > 0 {
+					codexServerConfig["env"] = strEnv
 				}
 
 				if args, ok := configMap["args"].([]interface{}); ok {
@@ -613,14 +658,6 @@ func (p *CodexMCPProcessor) ProcessMCPConfigs(targetHomeDir string) error {
 						}
 					}
 					codexServerConfig["args"] = strArgs
-				}
-
-				if env, ok := configMap["env"].(map[string]interface{}); ok {
-					strEnv := make(map[string]string)
-					for k, v := range env {
-						strEnv[k] = fmt.Sprintf("%v", v)
-					}
-					codexServerConfig["env"] = strEnv
 				}
 			}
 
