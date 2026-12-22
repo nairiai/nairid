@@ -1,3 +1,15 @@
+## [v0.0.151] - 2026-12-22
+
+### Bugfixes
+
+- Socket.IO polling, which connects first, now goes through the environment's `HTTPS_PROXY` for the backend's host, as the API calls and WebSocket already did. nairid now connects on a Daytona sandbox whose only way out is the proxy. With no proxy set nothing changes, and an invalid proxy address fails the connection rather than going direct ([#329](https://github.com/nairiai/nairid/pull/329))
+
+### Removed
+
+- The Cursor harness: `--agent cursor` is rejected at start ([#334](https://github.com/nairiai/nairid/pull/334))
+- The boot-time copy of a `state.json` from before v0.0.105 into the namespaced path ([#334](https://github.com/nairiai/nairid/pull/334))
+- Dead code from the eksecd rename; the agent CLIs share one error wrapper ([#333](https://github.com/nairiai/nairid/pull/333))
+
 ## [v0.0.150] - 2026-12-22
 
 ### Bugfixes
