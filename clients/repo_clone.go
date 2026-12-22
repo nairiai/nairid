@@ -144,6 +144,11 @@ func CloneRepoAsAgentUser(dir, tempName, name, address string, diskFullPercent i
 	if err := checkNamesIn(dir, tempName, name); err != nil {
 		return err
 	}
+	// The login is the first line of the clone's stdin, so a line break in it would move the lines after it.
+	login := strings.TrimRight(os.Getenv("GH_TOKEN"), "\r\n")
+	if strings.ContainsAny(login, "\r\n") {
+		return errors.New("refusing GH_TOKEN: it spans lines")
+	}
 	seconds := max(1, int((RepoCloneTimeout+time.Second-1)/time.Second))
 	ctx, cancel := context.WithTimeout(context.Background(), RepoCloneTimeout+RepoCloneGrace)
 	defer cancel()
@@ -152,7 +157,6 @@ func CloneRepoAsAgentUser(dir, tempName, name, address string, diskFullPercent i
 	if err != nil {
 		return err
 	}
-	login := os.Getenv("GH_TOKEN")
 	cmd.Stdin = strings.NewReader(login + "\n" + cloneNetworkInput())
 	output, err := runWithOutputEnd(cmd, login)
 	if ctx.Err() == context.DeadlineExceeded {
