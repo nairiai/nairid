@@ -1,3 +1,10 @@
+## [v0.0.150] - 2026-12-22
+
+### Bugfixes
+
+- Extra repo clones now land on a Daytona sandbox. The clone gets the proxy and certificate variables of nairid's env over stdin, so git reaches GitHub through the sandbox's proxy that fills in the login, and no proxy password is in a command line. A failed clone waits 1 min, then 5 min, before its next try, and a pass asked for while another runs is no longer dropped ([#330](https://github.com/nairiai/nairid/pull/330))
+- Codex's stdio MCP servers get the proxy and certificate variables, so a server like mcp-remote works on a Daytona sandbox. Where the image asks for the system CA store only through `UV_NATIVE_TLS`, which uv 0.14 ignores, they also get `UV_SYSTEM_CERTS=true`, so a cold `uvx` install trusts the proxy ([#331](https://github.com/nairiai/nairid/pull/331))
+
 ## [v0.0.149] - 2026-12-20
 
 ### Features
