@@ -139,8 +139,7 @@ type AssistantMessagePayload struct {
 	ProcessedMessageID string   `json:"processed_message_id"`
 	AttachmentIDs      []string `json:"attachment_ids,omitempty"`
 	// Optional cost and token usage reported by the harness.
-	// Cursor leaves all of these nil; Claude/Codex/OpenCode populate
-	// what they know after the turn completes.
+	// Claude/Codex/OpenCode populate what they know after the turn completes.
 	CostUSD          *float64 `json:"cost_usd,omitempty"`
 	InputTokens      *int64   `json:"input_tokens,omitempty"`
 	OutputTokens     *int64   `json:"output_tokens,omitempty"`

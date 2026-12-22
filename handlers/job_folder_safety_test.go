@@ -366,7 +366,6 @@ func TestTheRulesAndPromptOfATwoRepoJobNameEachRepo(t *testing.T) {
 		"CRITICAL WORKSPACE RULES:\n- The job folder above is your ONLY workspace. All file operations refer to this folder, NOT the process working directory.\n"
 	for name, prompt := range map[string]string{
 		"claude":      GetClaudeSystemPrompt(models.AgentModeExecute, repoContext, folder, repos),
-		"cursor":      GetCursorSystemPrompt(models.AgentModeExecute, repoContext, folder, repos),
 		"agent's own": AppendRepoContext("own", repoContext, folder, repos),
 	} {
 		if !strings.Contains(prompt, want) || strings.Contains(prompt, "Repository path:") {

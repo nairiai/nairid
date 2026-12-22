@@ -209,7 +209,7 @@ func (o *OpenCodeService) StartNewConversationWithSystemPrompt(
 	prompt, systemPrompt string,
 ) (*services.CLIAgentResult, error) {
 	// OpenCode doesn't have a system prompt option like Claude
-	// We prepend it to the prompt similar to Cursor's approach
+	// We prepend it to the prompt instead
 	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
 		systemPrompt + "\n\n" +
 		"# USER MESSAGE\n" +
@@ -248,7 +248,7 @@ func (o *OpenCodeService) StartNewConversationWithSystemPromptInDir(
 	prompt, systemPrompt, workDir string,
 ) (*services.CLIAgentResult, error) {
 	// OpenCode doesn't have a system prompt option like Claude
-	// We prepend it to the prompt similar to Cursor's approach
+	// We prepend it to the prompt instead
 	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
 		systemPrompt + "\n\n" +
 		"# USER MESSAGE\n" +

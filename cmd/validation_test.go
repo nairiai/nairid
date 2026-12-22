@@ -19,12 +19,6 @@ func TestValidateModelForAgent(t *testing.T) {
 			wantErr:   false,
 		},
 		{
-			name:      "empty model for cursor",
-			agentType: "cursor",
-			model:     "",
-			wantErr:   false,
-		},
-		{
 			name:      "empty model for codex",
 			agentType: "codex",
 			model:     "",
@@ -48,31 +42,6 @@ func TestValidateModelForAgent(t *testing.T) {
 			agentType: "claude",
 			model:     "claude-sonnet-4-5-20250929",
 			wantErr:   false,
-		},
-		// Cursor valid models
-		{
-			name:      "cursor with valid model gpt-5",
-			agentType: "cursor",
-			model:     "gpt-5",
-			wantErr:   false,
-		},
-		{
-			name:      "cursor with valid model sonnet-4",
-			agentType: "cursor",
-			model:     "sonnet-4",
-			wantErr:   false,
-		},
-		{
-			name:      "cursor with valid model sonnet-4-thinking",
-			agentType: "cursor",
-			model:     "sonnet-4-thinking",
-			wantErr:   false,
-		},
-		{
-			name:      "cursor with invalid model",
-			agentType: "cursor",
-			model:     "invalid-model",
-			wantErr:   true,
 		},
 		// Codex accepts any model
 		{

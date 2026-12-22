@@ -35,7 +35,7 @@ const worktreesDirName = ".eksec_worktrees"
 var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
 
 // The rules files in a job folder only point at each repo's own: Claude Code reads CLAUDE.md and follows its
-// imports, Codex, OpenCode and Cursor read AGENTS.md.
+// imports, Codex and OpenCode read AGENTS.md.
 const (
 	claudeRulesFile = "CLAUDE.md"
 	agentsRulesFile = "AGENTS.md"

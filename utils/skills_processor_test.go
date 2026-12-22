@@ -1041,12 +1041,3 @@ func TestOpenCodeSkillsProcessor_NoSkills(t *testing.T) {
 		t.Errorf("Expected empty skills directory, but found %d entries", len(entries))
 	}
 }
-
-func TestNoOpSkillsProcessor(t *testing.T) {
-	processor := NewNoOpSkillsProcessor()
-	err := processor.ProcessSkills("")
-
-	if err != nil {
-		t.Errorf("NoOpSkillsProcessor should not return an error, got: %v", err)
-	}
-}

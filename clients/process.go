@@ -83,7 +83,7 @@ var BlockedEnvVars = map[string]bool{
 }
 
 // SessionTimeout returns the per-CLI-session timeout used to bound a single
-// agent invocation (claude, codex, opencode, cursor).
+// agent invocation (claude, codex, opencode).
 //
 // Resolution order:
 //  1. NAIRI_MAX_SESSION_MS — integer number of milliseconds (must be > 0)

@@ -25,7 +25,6 @@ import (
 	"nairid/clients"
 	claudeclient "nairid/clients/claude"
 	codexclient "nairid/clients/codex"
-	cursorclient "nairid/clients/cursor"
 	opencodeclient "nairid/clients/opencode"
 	"nairid/core"
 	"nairid/core/env"
@@ -37,7 +36,6 @@ import (
 	"nairid/services"
 	claudeservice "nairid/services/claude"
 	codexservice "nairid/services/codex"
-	cursorservice "nairid/services/cursor"
 	opencodeservice "nairid/services/opencode"
 	"nairid/usecases"
 	"nairid/utils"
@@ -100,16 +98,6 @@ func validateModelForAgent(agentType, model string) error {
 	case "claude":
 		// Claude accepts model aliases (sonnet, haiku, opus) or full model names
 		// No specific validation needed - Claude CLI will handle invalid model names
-	case "cursor":
-		// Validate Cursor models
-		validCursorModels := map[string]bool{
-			"gpt-5":             true,
-			"sonnet-4":          true,
-			"sonnet-4-thinking": true,
-		}
-		if !validCursorModels[model] {
-			return fmt.Errorf("--model '%s' is not valid for cursor agent (valid options: gpt-5, sonnet-4, sonnet-4-thinking)", model)
-		}
 	case "codex":
 		// Codex accepts any model string (default: gpt-6.1-sol)
 		// No specific validation needed as it's flexible
@@ -585,8 +573,6 @@ func processAgentRules(agentType, workDir, targetHomeDir string) error {
 		processor = utils.NewOpenCodeRulesProcessor(workDir)
 	case "codex":
 		processor = utils.NewCodexRulesProcessor()
-	case "cursor":
-		processor = utils.NewNoOpRulesProcessor()
 	default:
 		return fmt.Errorf("unknown agent type: %s", agentType)
 	}
@@ -618,9 +604,6 @@ func processMCPConfigs(agentType, workDir, targetHomeDir string, mcpSetup agentM
 
 // newMCPProcessor picks the processor that writes mcpSetup into the agent CLI's config.
 func newMCPProcessor(agentType, workDir string, mcpSetup agentMCPSetup) (utils.MCPProcessor, error) {
-	if agentType == "cursor" {
-		return utils.NewNoOpMCPProcessor(), nil
-	}
 	if mcpSetup.stdioOnly {
 		return utils.NewStdioOnlyMCPProcessor(agentType, mcpSetup.nairi)
 	}
@@ -651,8 +634,6 @@ func processSkills(agentType, targetHomeDir string) error {
 		processor = utils.NewOpenCodeSkillsProcessor()
 	case "codex":
 		processor = utils.NewCodexSkillsProcessor()
-	case "cursor":
-		processor = utils.NewNoOpSkillsProcessor()
 	default:
 		return fmt.Errorf("unknown agent type: %s", agentType)
 	}
@@ -676,8 +657,8 @@ func processPermissions(agentType, workDir, targetHomeDir string) error {
 	case "opencode":
 		// OpenCode requires explicit permission configuration for yolo mode
 		processor = utils.NewOpenCodePermissionsProcessor(workDir)
-	case "claude", "cursor", "codex":
-		// Claude, Cursor, and Codex handle permissions via CLI flags
+	case "claude", "codex":
+		// Claude and Codex handle permissions via CLI flags
 		processor = utils.NewNoOpPermissionsProcessor()
 	default:
 		return fmt.Errorf("unknown agent type: %s", agentType)
@@ -876,10 +857,10 @@ func startJobFolders(
 }
 
 // inSecureMode says whether the agent cannot push or open PRs by itself: Claude Code asks before each
-// command and Codex runs in a sandbox without network unless the permissions are bypassed. Cursor
-// always runs with --force, and OpenCode only runs with the permissions bypassed.
-func inSecureMode(agentType, permissionMode string) bool {
-	return permissionMode != "bypassPermissions" && agentType != "cursor"
+// command and Codex runs in a sandbox without network unless the permissions are bypassed. OpenCode
+// only runs with the permissions bypassed.
+func inSecureMode(permissionMode string) bool {
+	return permissionMode != "bypassPermissions"
 }
 
 func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (*CmdRunner, error) {
@@ -1070,7 +1051,6 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, err
 	}
 	statePath := env.NamespacedStatePath(instanceDir)
-	env.MigrateLegacyState(configDir, statePath)
 
 	// Restore app state from persisted data
 	appState, agentID, err := handlers.RestoreAppState(statePath)
@@ -1096,7 +1076,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	gitUseCase.SetNamespace(instanceNamespace)
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
-	messageHandler.SetSecureMode(inSecureMode(agentType, permissionMode))
+	messageHandler.SetSecureMode(inSecureMode(permissionMode))
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{
@@ -1280,7 +1260,7 @@ func createCLIAgent(
 			model = "gpt-6.1-sol"
 		case "opencode":
 			model = "opencode/claude-sonnet-5-5"
-			// cursor and claude don't need defaults (cursor and claude use empty string for their defaults)
+			// claude uses an empty string for its default
 		}
 	}
 
@@ -1288,9 +1268,6 @@ func createCLIAgent(
 	case "claude":
 		claudeClient := claudeclient.NewClaudeClient(permissionMode, claudeAllowedTools)
 		return claudeservice.NewClaudeService(claudeClient, logDir, model, agentsApiClient, envManager), nil
-	case "cursor":
-		cursorClient := cursorclient.NewCursorClient()
-		return cursorservice.NewCursorService(cursorClient, logDir, model), nil
 	case "codex":
 		codexClient := codexclient.NewCodexClient(permissionMode, workDir)
 		return codexservice.NewCodexService(codexClient, logDir, model), nil
@@ -1304,9 +1281,9 @@ func createCLIAgent(
 
 type Options struct {
 	//nolint
-	Agent             string   `long:"agent" description:"CLI agent to use (claude, cursor, codex, or opencode)" choice:"claude" choice:"cursor" choice:"codex" choice:"opencode" default:"claude"`
+	Agent             string   `long:"agent" description:"CLI agent to use (claude, codex, or opencode)" choice:"claude" choice:"codex" choice:"opencode" default:"claude"`
 	BypassPermissions bool     `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
-	Model             string   `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, cursor: gpt-5/sonnet-4/sonnet-4-thinking, codex: any model string, opencode: provider/model format)"`
+	Model             string   `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, codex: any model string, opencode: provider/model format)"`
 	Repo              []string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled. Give it up to 5 times for an agent with several GitHub repositories of one owner: the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set"`
 	Version           bool     `long:"version" short:"v" description:"Show version information"`
 }
@@ -1979,7 +1956,8 @@ func (cr *CmdRunner) startPingRoutine(ctx context.Context, socketClient *socket.
 // daemonLogPrefix starts the name of each daemon log file.
 const daemonLogPrefix = "eksecd"
 
-// sessionLogPrefixes start the names of the CLI session logs of every agent nairid can run.
+// sessionLogPrefixes start the names of the CLI session logs to remove when log files are off. cursor-session- stays
+// after the Cursor harness went, so its old logs, which hold prompts, are still removed.
 var sessionLogPrefixes = []string{"claude-session-", "codex-session-", "cursor-session-", "opencode-session-"}
 
 // sessionLogDir is the folder for CLI session logs, or "" when nairid writes no log files; then the session

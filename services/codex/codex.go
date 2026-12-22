@@ -208,7 +208,7 @@ func (c *CodexService) StartNewConversationWithSystemPrompt(
 	prompt, systemPrompt string,
 ) (*services.CLIAgentResult, error) {
 	// Codex doesn't have a system prompt option like Claude
-	// We could prepend it to the prompt similar to Cursor's approach
+	// We prepend it to the prompt instead
 	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
 		systemPrompt + "\n\n" +
 		"# USER MESSAGE\n" +
