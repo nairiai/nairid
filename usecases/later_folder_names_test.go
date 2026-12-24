@@ -1,6 +1,7 @@
 package usecases
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -142,35 +143,58 @@ func TestCleanupOrphanedWorktrees_LaterFolderLinksToAnotherAgent(t *testing.T) {
 	}
 }
 
-// git writes such links with worktree.useRelativePaths. They count from the worktree, not from where nairid runs.
+// git writes such links with worktree.useRelativePaths. They count from the worktree's place on disk, not from
+// where nairid runs nor from the path it was reached by.
 func TestCleanupStaleJobWorktrees_KeepsAWorktreeWithARelativeLink(t *testing.T) {
-	f := newCleanupHoldFixture(t)
-	for _, base := range []string{f.base, f.laterBase(t)} {
-		f.base = base
-		path, work := f.addJobWorktree(t, "job_"+filepath.Base(base)[1:6], "nairid/live-"+filepath.Base(base)[1:6])
-		link := filepath.Join(path, ".git")
-		content, err := os.ReadFile(link)
-		if err != nil {
-			t.Fatal(err)
+	for _, homeIsALink := range []bool{false, true} {
+		for _, dirName := range []string{".eksec_worktrees", ".nairi_worktrees"} {
+			t.Run(fmt.Sprintf("%s, home is a link: %v", dirName, homeIsALink), func(t *testing.T) {
+				f := newCleanupHoldFixture(t)
+				home := filepath.Dir(f.base)
+				if homeIsALink {
+					link := filepath.Join(t.TempDir(), "some", "deeper", "place", "home")
+					replaceWithNewLink(t, link, home)
+					t.Setenv("HOME", link)
+					home = link
+				}
+				f.base = filepath.Join(home, dirName)
+				if err := os.MkdirAll(f.base, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				path, work := f.addJobWorktree(t, "job_live", "nairid/live")
+				makeGitLinkRelative(t, path)
+
+				if err := f.gitUseCase.CleanupStaleJobWorktrees(); err != nil {
+					t.Fatal(err)
+				}
+				if !pathExists(work) {
+					t.Error("the work was deleted")
+				}
+			})
 		}
-		gitDir := strings.TrimSpace(strings.TrimPrefix(string(content), "gitdir: "))
-		realPath, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		relative, err := filepath.Rel(realPath, gitDir)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(link, []byte("gitdir: "+relative+"\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := f.gitUseCase.CleanupStaleJobWorktrees(); err != nil {
-			t.Fatal(err)
-		}
-		if !pathExists(work) {
-			t.Errorf("the work in %s was deleted", path)
-		}
+	}
+}
+
+func makeGitLinkRelative(t *testing.T, worktree string) {
+	t.Helper()
+	link := filepath.Join(worktree, ".git")
+	content, err := os.ReadFile(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realPath, err := filepath.EvalSymlinks(worktree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relative, err := filepath.Rel(realPath, strings.TrimSpace(strings.TrimPrefix(string(content), "gitdir: ")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(link, []byte("gitdir: "+relative+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", worktree, "status").CombinedOutput(); err != nil {
+		t.Fatalf("git does not accept the relative link: %v: %s", err, out)
 	}
 }
 
