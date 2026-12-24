@@ -106,10 +106,13 @@ func (g *GitUseCase) FilesOutsideRepos(jobFolder string, repos []models.JobRepo)
 	}
 	folders := &JobFolders{home: home, namespace: g.namespace, root: filepath.Join(home, jobFoldersDirName, g.namespace)}
 	name := filepath.Base(jobFolder)
-	if filepath.Dir(jobFolder) != folders.root || checkJobFolderName(name) != nil {
+	at := slices.IndexFunc(allJobFoldersDirNames, func(dirName string) bool {
+		return filepath.Dir(jobFolder) == filepath.Join(home, dirName, g.namespace)
+	})
+	if at < 0 || checkJobFolderName(name) != nil {
 		return nil, fmt.Errorf("%s is not a job folder of this agent", jobFolder)
 	}
-	root, _, err := folders.openJobsRoot()
+	root, _, err := folders.openJobsRootIn(allJobFoldersDirNames[at])
 	if err != nil {
 		return nil, err
 	}

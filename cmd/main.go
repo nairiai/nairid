@@ -2049,17 +2049,17 @@ func (cr *CmdRunner) removeEndedAttachments(modifiedBefore time.Time) {
 }
 
 func (cr *CmdRunner) removeEndedSessions(activeJobIDs map[string]bool, modifiedBefore time.Time, reportUnsupported *bool) {
-	worktreeBase, err := cr.gitUseCase.GetWorktreeBasePath()
+	jobBases, err := cr.gitUseCase.WorktreeBasePaths()
 	if err != nil {
-		log.Warn("⚠️ Failed to find the worktree folder for session cleanup: %v", err)
+		log.Warn("⚠️ Failed to find the worktree folders for session cleanup: %v", err)
 		return
 	}
-	jobFoldersRoot, err := cr.gitUseCase.JobFoldersRoot()
+	jobFoldersRoots, err := cr.gitUseCase.AllJobFoldersRoots()
 	if err != nil {
 		log.Warn("⚠️ Failed to find the job folders for session cleanup: %v", err)
 		return
 	}
-	jobBases := []string{worktreeBase, jobFoldersRoot}
+	jobBases = append(jobBases, jobFoldersRoots...)
 	removed, err := cr.cliAgent.RemoveEndedSessions(jobBases, activeJobIDs, modifiedBefore)
 	if removed > 0 {
 		log.Info("🧹 Removed the %s sessions of %d ended jobs", cr.cliAgent.AgentName(), removed)
