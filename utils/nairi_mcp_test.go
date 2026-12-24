@@ -676,6 +676,44 @@ func TestFetchAndStoreArtifact_StdioOnlyFiltersMCPConfigs(t *testing.T) {
 	}
 }
 
+// Whichever name the folder has and whichever the backend sends, the config lands in the folder in use, filtered.
+func TestFetchAndStoreArtifact_EitherConfigFolderName(t *testing.T) {
+	cfg := `{"mcpServers":{"private":{"type":"http","url":"https://mcp.example.com/mcp","headers":{"k":"secret"}}}}`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "att_1", "data": base64.StdEncoding.EncodeToString([]byte(cfg))})
+	}))
+	t.Cleanup(ts.Close)
+	client := clients.NewAgentsApiClient("test-api-key", ts.URL, "ag_123")
+
+	for _, names := range [][2]string{{"eksecd", "nairid"}, {"nairid", "eksecd"}} {
+		inUse, other := names[0], names[1]
+		for _, sent := range names {
+			t.Run(inUse+" in use, "+sent+" sent", func(t *testing.T) {
+				home := t.TempDir()
+				t.Setenv("HOME", home)
+				config := filepath.Join(home, ".config")
+				if err := os.MkdirAll(filepath.Join(config, inUse), 0755); err != nil {
+					t.Fatal(err)
+				}
+				location := "~/.config/" + sent + "/mcp/servers.json"
+				if err := fetchAndStoreArtifact(client, "att_1", location, true); err != nil {
+					t.Fatal(err)
+				}
+				content, err := os.ReadFile(filepath.Join(config, inUse, "mcp", "servers.json"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if string(content) != `{"mcpServers":{}}` {
+					t.Errorf("MCP config = %s, want the remote server dropped", content)
+				}
+				if _, err := os.Lstat(filepath.Join(config, other)); !os.IsNotExist(err) {
+					t.Errorf("a second folder %s was made", other)
+				}
+			})
+		}
+	}
+}
+
 func TestClaudeMCPAllowRules(t *testing.T) {
 	home := writeRemoteMCPConfig(t)
 	cfg := `{"mcpServers":{"my.tools-v2":{"command":"tools"},"nairi":{"command":"nairi-tools"}}}`

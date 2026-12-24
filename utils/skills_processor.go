@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"nairid/core/env"
 	"nairid/core/log"
 )
 
@@ -26,12 +27,11 @@ type SkillsProcessor interface {
 
 // GetEksecdSkillsDir returns the path to the eksecd skills directory
 func GetEksecdSkillsDir() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	configDir, err := env.DefaultConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return "", err
 	}
-
-	return filepath.Join(homeDir, ".config", "eksecd", "skills"), nil
+	return filepath.Join(configDir, "skills"), nil
 }
 
 // GetSkillFiles returns a list of skill files (.zip or .skill) in the eksecd skills directory

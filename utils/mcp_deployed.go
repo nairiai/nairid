@@ -9,17 +9,18 @@ import (
 	"slices"
 	"strings"
 
+	"nairid/core/env"
 	"nairid/core/log"
 )
 
 // The agent config files nairid has written MCP servers into. When the backend drops the last
 // server, only these get their MCP section cleared, so MCP entries a user wrote stay untouched.
 func mcpDeployedPath() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	configDir, err := env.DefaultConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(homeDir, ".config", "eksecd", "mcp-deployed"), nil
+	return filepath.Join(configDir, "mcp-deployed"), nil
 }
 
 func readMCPDeployed() []string {

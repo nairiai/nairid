@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"nairid/core/env"
 	"nairid/core/log"
 )
 
@@ -73,12 +74,11 @@ func ReadRuleBody(filePath string) (title string, description string, body strin
 
 // GetEksecdRulesDir returns the path to the eksecd rules directory
 func GetEksecdRulesDir() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	configDir, err := env.DefaultConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return "", err
 	}
-
-	return filepath.Join(homeDir, ".config", "eksecd", "rules"), nil
+	return filepath.Join(configDir, "rules"), nil
 }
 
 // GetRuleFiles returns a list of markdown files in the eksecd rules directory

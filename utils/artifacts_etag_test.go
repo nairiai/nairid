@@ -134,6 +134,29 @@ func TestKeptArtifacts_ReadsAnEarlierReleasesRecord(t *testing.T) {
 	}
 }
 
+// The record holds full paths, so it must still match after the folder changed its name, either way.
+func TestKeptArtifacts_AfterTheConfigFolderWasRenamed(t *testing.T) {
+	rule, _ := downloadTestArtifacts(t)
+	eksecd := filepath.Dir(filepath.Dir(rule))
+	nairid := filepath.Join(filepath.Dir(eksecd), "nairid")
+	if err := os.Rename(eksecd, nairid); err != nil {
+		t.Fatal(err)
+	}
+	if err := KeptArtifacts(testSetup); err != nil {
+		t.Errorf("moved to nairid: %v", err)
+	}
+
+	if err := RememberArtifactsETag(testVersion, testSetup, `"etag_1"`, testLocations); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(nairid, eksecd); err != nil {
+		t.Fatal(err)
+	}
+	if err := KeptArtifacts(testSetup); err != nil {
+		t.Errorf("moved back to eksecd: %v", err)
+	}
+}
+
 func TestArtifactsETag_NoArtifactsRecordedNeedsEmptyFolders(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
