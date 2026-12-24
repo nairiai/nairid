@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gammazero/workerpool"
@@ -417,26 +418,28 @@ func TestRecoverJobs_NonResumableJobsDoNotBlockStartup(t *testing.T) {
 
 // A WS emit is not acknowledged by the backend, so it cannot take a reply out of the outbox.
 func TestMessageSender_FailedHTTPKeepsReplyInOutbox(t *testing.T) {
-	appState, _, err := RestoreAppState(filepath.Join(t.TempDir(), "state.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ws := &mockWS{}
-	ms := newMessageSenderForTest(NewConnectionState(), &mockHTTP{failCount: -1}, ws)
-	ms.SetOutbox(appState)
-	id := ms.persistToOutbox("cc_message", makeTestMessage(models.MessageTypeAssistantMessage).Data)
+	synctest.Test(t, func(t *testing.T) {
+		appState, _, err := RestoreAppState(filepath.Join(t.TempDir(), "state.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ws := &mockWS{}
+		ms := newMessageSenderForTest(NewConnectionState(), &mockHTTP{failCount: -1}, ws)
+		ms.SetOutbox(appState)
+		id := ms.persistToOutbox("cc_message", makeTestMessage(models.MessageTypeAssistantMessage).Data)
 
-	ms.send(OutgoingMessage{Event: "cc_message", Data: makeTestMessage(models.MessageTypeAssistantMessage).Data, outboxID: id})
+		ms.send(OutgoingMessage{Event: "cc_message", Data: makeTestMessage(models.MessageTypeAssistantMessage).Data, outboxID: id})
 
-	if got := len(appState.GetAllOutboxMessages()); got != 1 {
-		t.Errorf("outbox has %d replies after a failed send, want 1", got)
-	}
-	if len(ws.calls) != 0 {
-		t.Errorf("an outbox reply went over WS %d times; only HTTP proves delivery", len(ws.calls))
-	}
-	if !ms.markPending(id) {
-		t.Error("a failed reply must be free for the next resend")
-	}
+		if got := len(appState.GetAllOutboxMessages()); got != 1 {
+			t.Errorf("outbox has %d replies after a failed send, want 1", got)
+		}
+		if len(ws.calls) != 0 {
+			t.Errorf("an outbox reply went over WS %d times; only HTTP proves delivery", len(ws.calls))
+		}
+		if !ms.markPending(id) {
+			t.Error("a failed reply must be free for the next resend")
+		}
+	})
 }
 
 // Age alone never drops a reply: one left over from a long stop is still sent.
