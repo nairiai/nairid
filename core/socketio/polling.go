@@ -260,7 +260,7 @@ func (p *polling) doPoll() {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if !res.Ok() {
-		p.OnError("fetch read error", res.Err, res.Request.Context())
+		p.OnError("fetch read error", res.CascadeError, res.Request.Context())
 		return
 	}
 	data, err := types.NewStringBufferReader(res.Body)
@@ -280,7 +280,7 @@ func (p *polling) fetch(data io.Reader, reason string) bool {
 	}
 	defer func() { _ = res.Body.Close() }()
 	if !res.Ok() {
-		p.OnError(reason, res.Err, res.Request.Context())
+		p.OnError(reason, res.CascadeError, res.Request.Context())
 		return false
 	}
 	return true
