@@ -29,6 +29,7 @@ type fakeEngine struct {
 	release  chan string
 	holdPost chan struct{}
 	done     chan struct{}
+	stop     func() // answers held requests, and later ones at once
 	polls    atomic.Int32
 	inflight atomic.Int32
 }
@@ -36,12 +37,13 @@ type fakeEngine struct {
 func newFakeEngine(t *testing.T, holdPosts bool) *fakeEngine {
 	t.Helper()
 	f := &fakeEngine{release: make(chan string), done: make(chan struct{})}
+	f.stop = sync.OnceFunc(func() { close(f.done) })
 	if holdPosts {
 		f.holdPost = make(chan struct{})
 	}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
-		close(f.done)
+		f.stop()
 		f.srv.CloseClientConnections()
 		f.srv.Close()
 	})
@@ -108,6 +110,8 @@ func TestPollsThroughAProxy(t *testing.T) {
 		r.SetURL(target)
 	}})
 	t.Cleanup(func() {
+		// The client repeats a poll whose connection breaks, and Close waits for it as long as the server holds it.
+		f.stop()
 		proxy.CloseClientConnections()
 		proxy.Close()
 	})
