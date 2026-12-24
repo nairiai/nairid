@@ -356,6 +356,9 @@ func (o *OpenCodeService) handleOpenCodeClientError(err error, operation string)
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
 		return fmt.Errorf("%s: %w", operation, timeoutErr.WithSessionID(o.sessionIDFromOutput(claudeErr.Output)))
 	}
+	if _, ok := core.IsAgentKilled(err); ok {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
 
 	// Try to parse the output as OpenCode messages using internal parsing
 	messages, parseErr := MapOpenCodeOutputToMessages(claudeErr.Output)

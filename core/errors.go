@@ -125,6 +125,36 @@ func IsSessionTimeout(err error) (*ErrSessionTimeout, bool) {
 	return nil, false
 }
 
+// ErrAgentKilled is a CLI run that something other than nairid killed.
+type ErrAgentKilled struct {
+	Agent string
+	Err   error
+}
+
+func (e *ErrAgentKilled) Error() string {
+	return fmt.Sprintf("%s was killed from outside: %v", e.Agent, e.Err)
+}
+
+func (e *ErrAgentKilled) Unwrap() error {
+	return e.Err
+}
+
+// UserMessage says "most likely" because the signal alone does not prove that memory ran out.
+func (e *ErrAgentKilled) UserMessage() string {
+	return fmt.Sprintf(
+		"the system killed %s during this run, most likely because the machine ran out of memory. Send a message to try again.",
+		e.Agent,
+	)
+}
+
+func IsAgentKilled(err error) (*ErrAgentKilled, bool) {
+	var killedErr *ErrAgentKilled
+	if errors.As(err, &killedErr) {
+		return killedErr, true
+	}
+	return nil, false
+}
+
 // FormatTimeout renders 1h as "1h" and 90m as "1h30m", rather than time.Duration's "1h0m0s".
 func FormatTimeout(d time.Duration) string {
 	if d%time.Minute != 0 {

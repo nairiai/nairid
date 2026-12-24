@@ -56,6 +56,15 @@ func TestErrorMessageText(t *testing.T) {
 		t.Errorf("timeout text = %q, want %q", got, want)
 	}
 
+	got = errorMessageText(fmt.Errorf("error starting opencode session: %w", &core.ErrClaudeCommandErr{
+		Err:    &core.ErrAgentKilled{Agent: "OpenCode", Err: errors.New("signal: killed")},
+		Output: "Running the tests now.",
+	}))
+	want = "nairid encountered error: the system killed OpenCode during this run, most likely because the machine ran out of memory. Send a message to try again."
+	if got != want {
+		t.Errorf("killed text = %q, want %q", got, want)
+	}
+
 	got = errorMessageText(errors.New("git push failed"))
 	if got != "nairid encountered error: git push failed" {
 		t.Errorf("other errors keep their text: got %q", got)

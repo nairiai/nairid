@@ -345,6 +345,9 @@ func (c *CodexService) handleCodexClientError(err error, operation string) error
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
 		return fmt.Errorf("%s: %w", operation, timeoutErr.WithSessionID(c.sessionIDFromOutput(claudeErr.Output)))
 	}
+	if _, ok := core.IsAgentKilled(err); ok {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
 
 	// Try to parse the output as Codex messages using internal parsing
 	messages, parseErr := MapCodexOutputToMessages(claudeErr.Output)

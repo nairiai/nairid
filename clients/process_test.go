@@ -369,6 +369,7 @@ func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 	t.Setenv("AGENT_EXEC_USER", "")
 	setRepoMode(t, true)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
+	t.Setenv("npm_config_audit", "false")
 
 	for _, name := range []string{"codex", "opencode"} {
 		cmd := BuildAgentCommandWithContext(context.Background(), name, "-p", "hi")
@@ -376,6 +377,33 @@ func TestBuildAgentCommandWithContext_SelfHostedGetsNoGitConfig(t *testing.T) {
 		if !slices.Equal(cmd.Env, want) {
 			t.Errorf("%s: a self-hosted tool's env should be the daemon's filtered env plus the push guard", name)
 		}
+	}
+}
+
+func TestBuildAgentCommandWithContext_OnlyOpenCodeRunsWithoutTheNpmAudit(t *testing.T) {
+	const off = "npm_config_audit=false"
+	t.Setenv("npm_config_audit", "")
+	if err := os.Unsetenv("npm_config_audit"); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"claude", "codex", "opencode"} {
+		want := name == "opencode"
+		t.Setenv("AGENT_EXEC_USER", "")
+		if got := slices.Contains(BuildAgentCommandWithContext(context.Background(), name).Env, off); got != want {
+			t.Errorf("self-hosted %s: audit off = %t, want %t", name, got, want)
+		}
+		t.Setenv("AGENT_EXEC_USER", "agentrunner")
+		script := BuildAgentCommandWithContext(context.Background(), name).Args[5]
+		if got := strings.Contains(script, "'"+off+"'"); got != want {
+			t.Errorf("hosted %s: audit off = %t, want %t", name, got, want)
+		}
+	}
+
+	t.Setenv("AGENT_EXEC_USER", "")
+	t.Setenv("NPM_CONFIG_AUDIT", "true")
+	if slices.Contains(BuildAgentCommandWithContext(context.Background(), "opencode").Env, off) {
+		t.Error("the operator's own audit setting was overridden")
 	}
 }
 
@@ -435,6 +463,7 @@ func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t
 }
 
 func TestBuildAgentCommandWithContext_ManagedWithoutRepoGetsTheEnvItHadBefore(t *testing.T) {
+	t.Setenv("npm_config_audit", "false")
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
 	setRepoMode(t, false)
 	stubGitIdentity(t, "nairi-ai", "agent@nairi.ai")
