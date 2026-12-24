@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"nairid/clients"
+	"nairid/core/env"
 )
 
 // Test magic bytes detection for various file types
@@ -239,7 +240,7 @@ func TestFetchAndStoreAttachment_ValidPNG(t *testing.T) {
 	}
 
 	// Cleanup
-	_ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID))
+	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
 func TestFetchAndStoreAttachment_APIError(t *testing.T) {
@@ -259,7 +260,7 @@ func TestFetchAndStoreAttachment_APIError(t *testing.T) {
 	}
 
 	// Cleanup
-	_ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID))
+	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
 func TestFetchAndStoreAttachment_InvalidBase64(t *testing.T) {
@@ -288,7 +289,7 @@ func TestFetchAndStoreAttachment_InvalidBase64(t *testing.T) {
 	}
 
 	// Cleanup
-	_ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID))
+	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
 func TestFetchAndStoreAttachment_RetryOfSameIDIsIdempotent(t *testing.T) {
@@ -301,7 +302,7 @@ func TestFetchAndStoreAttachment_RetryOfSameIDIsIdempotent(t *testing.T) {
 	defer server.Close()
 	client := clients.NewAgentsApiClient("test-api-key", server.URL, "test-agent-id")
 	sessionID := "test_session_retry"
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID)) })
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID)) })
 
 	first, err := FetchAndStoreAttachment(client, "att_retry", sessionID)
 	if err != nil {
@@ -343,7 +344,7 @@ func TestFetchAndStoreAttachment_RefusesIDThatIsNotAFileName(t *testing.T) {
 	defer server.Close()
 	client := clients.NewAgentsApiClient("test-api-key", server.URL, "test-agent-id")
 	sessionID := "test_session_odd_id"
-	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID)) })
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID)) })
 
 	for _, id := range []string{"", ".", "..", "/", "a/b", "../x", "/x", "a/", `a\b`} {
 		if filePath, err := FetchAndStoreAttachment(client, id, sessionID); err == nil {
@@ -391,13 +392,13 @@ func TestGetAttachmentsDir_CreatesPath(t *testing.T) {
 		t.Fatalf("Expected no error, got: %v", err)
 	}
 
-	expectedPath := filepath.Join("/tmp", "eksecd", "attachments", sessionID)
+	expectedPath := filepath.Join(env.AttachmentsDir.Path(), sessionID)
 	if dir != expectedPath {
 		t.Errorf("Expected path %s, got %s", expectedPath, dir)
 	}
 
 	// Cleanup
-	_ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID))
+	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
 func TestGetAttachmentsDir_CreatesDirectory(t *testing.T) {
@@ -419,7 +420,7 @@ func TestGetAttachmentsDir_CreatesDirectory(t *testing.T) {
 	}
 
 	// Cleanup
-	_ = os.RemoveAll(filepath.Join("/tmp", "eksecd", "attachments", sessionID))
+	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
 // Test formatting functions
@@ -493,7 +494,7 @@ func TestFormatAttachmentsText_NilList(t *testing.T) {
 // Test home directory expansion
 
 func TestExpandHomeDir_WithTilde(t *testing.T) {
-	path := "~/.config/eksecd/rules/test.md"
+	path := "~/.config/nairid/rules/test.md"
 	expanded, err := ExpandHomeDir(path)
 
 	if err != nil {
@@ -506,8 +507,8 @@ func TestExpandHomeDir_WithTilde(t *testing.T) {
 	}
 
 	// Should end with the relative part
-	if !strings.HasSuffix(expanded, ".config/eksecd/rules/test.md") {
-		t.Errorf("Expected path to end with .config/eksecd/rules/test.md, got: %s", expanded)
+	if !strings.HasSuffix(expanded, ".config/nairid/rules/test.md") {
+		t.Errorf("Expected path to end with .config/nairid/rules/test.md, got: %s", expanded)
 	}
 }
 
@@ -554,7 +555,7 @@ func fetchAndStoreArtifact(client *clients.AgentsApiClient, attachmentID, locati
 func TestMoveStagedArtifact_Renames(t *testing.T) {
 	staged := stageArtifact(t)
 
-	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+	if err := MoveStagedArtifact(staged, "~/.config/nairid/rules/style.md"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -569,7 +570,7 @@ func TestMoveStagedArtifact_CopiesWhenARenameFails(t *testing.T) {
 	staged := stageArtifact(t)
 	failRenames(t)
 
-	if err := MoveStagedArtifact(staged, "~/.config/eksecd/rules/style.md"); err != nil {
+	if err := MoveStagedArtifact(staged, "~/.config/nairid/rules/style.md"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -596,7 +597,7 @@ func failRenames(t *testing.T) {
 
 func assertMovedArtifact(t *testing.T) {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "nairid", "rules", "style.md"))
 	if err != nil || string(content) != "Use tabs.\n" {
 		t.Errorf("moved artifact = %q, %v; want the staged file", content, err)
 	}

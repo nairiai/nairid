@@ -112,7 +112,7 @@ func writeRemoteMCPConfig(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	mcpDir := filepath.Join(home, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(home, ".config", "nairid", "mcp")
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +190,7 @@ func TestCodexMCPProcessor_WritesNairiEntry(t *testing.T) {
 func TestCodexMCPProcessor_RenamedCustomerNairiKeepsDefaultTimeout(t *testing.T) {
 	home := writeRemoteMCPConfig(t)
 	cfg := `{"mcpServers":{"nairi":{"command":"npx","args":["customer-nairi"]}}}`
-	if err := os.WriteFile(filepath.Join(home, ".config", "eksecd", "mcp", "nairi.json"), []byte(cfg), 0644); err != nil {
+	if err := os.WriteFile(filepath.Join(home, ".config", "nairid", "mcp", "nairi.json"), []byte(cfg), 0644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -352,7 +352,7 @@ func assertGatewayOffRemovesGrace(t *testing.T, on, off *CodexMCPProcessor, noSe
 		t.Fatalf("gateway on: mcp_optional_startup_grace_ms = %v, want 10000", grace)
 	}
 	if noServers {
-		if err := os.Remove(filepath.Join(home, ".config", "eksecd", "mcp", "private.json")); err != nil {
+		if err := os.Remove(filepath.Join(home, ".config", "nairid", "mcp", "private.json")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -578,7 +578,7 @@ func stdioOnlyServers(t *testing.T, server string, nairi *NairiMCP) map[string]i
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	mcpDir := filepath.Join(home, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(home, ".config", "nairid", "mcp")
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -654,13 +654,13 @@ func TestFetchAndStoreArtifact_StdioOnlyFiltersMCPConfigs(t *testing.T) {
 	t.Setenv("HOME", home)
 	client := clients.NewAgentsApiClient("test-api-key", ts.URL, "ag_123")
 
-	for _, location := range []string{"~/.config/eksecd/mcp/servers.json", "~/notes/servers.json"} {
+	for _, location := range []string{"~/.config/nairid/mcp/servers.json", "~/notes/servers.json"} {
 		if err := fetchAndStoreArtifact(client, "att_1", location, true); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	mcpContent, err := os.ReadFile(filepath.Join(home, ".config", "eksecd", "mcp", "servers.json"))
+	mcpContent, err := os.ReadFile(filepath.Join(home, ".config", "nairid", "mcp", "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +717,7 @@ func TestFetchAndStoreArtifact_EitherConfigFolderName(t *testing.T) {
 func TestClaudeMCPAllowRules(t *testing.T) {
 	home := writeRemoteMCPConfig(t)
 	cfg := `{"mcpServers":{"my.tools-v2":{"command":"tools"},"nairi":{"command":"nairi-tools"}}}`
-	mcpDir := filepath.Join(home, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(home, ".config", "nairid", "mcp")
 	if err := os.WriteFile(filepath.Join(mcpDir, "local.json"), []byte(cfg), 0644); err != nil {
 		t.Fatal(err)
 	}

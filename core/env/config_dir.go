@@ -1,9 +1,7 @@
 package env
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -13,35 +11,38 @@ const (
 	legacyConfigDirName = "eksecd"
 )
 
-// DefaultConfigDir is nairid's folder in the user's ~/.config, whatever NAIRI_CONFIG_DIR says. It creates nothing.
-//
-// It is ~/.config/eksecd, as always. A later release moves that folder to ~/.config/nairid and leaves a link
-// behind; this release only finds the data there after a rollback. A real eksecd folder wins over a nairid one,
-// because nairid 0.0.90 wrote to ~/.config/nairid for a day and may have left an old copy there.
+// DefaultConfigDir is nairid's folder in the user's ~/.config, whatever NAIRI_CONFIG_DIR says: ~/.config/nairid, or
+// ~/.config/eksecd where MoveDefaultConfigDir could not move that. It creates nothing.
 func DefaultConfigDir() (string, error) {
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return dir.Path(), nil
+}
+
+func defaultConfigDir() (RenamedDir, error) {
 	homeDir, err := os.UserHomeDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return RenamedDir{}, fmt.Errorf("failed to get home directory: %w", err)
 	}
-	current := filepath.Join(homeDir, ".config", configDirName)
-	legacy := filepath.Join(homeDir, ".config", legacyConfigDirName)
+	return RenamedDir{
+		Old: filepath.Join(homeDir, ".config", legacyConfigDirName),
+		New: filepath.Join(homeDir, ".config", configDirName),
+	}, nil
+}
 
-	currentInfo, err := os.Stat(current)
-	if err != nil || !currentInfo.IsDir() {
-		return legacy, nil
+// MoveDefaultConfigDir moves ~/.config/eksecd to ~/.config/nairid, as RenamedDir.Move does. With a config folder of
+// the user's own choice, by NAIRI_CONFIG_DIR, it moves nothing.
+func MoveDefaultConfigDir(inUse func() error) error {
+	if chosenConfigDir() != "" {
+		return nil
 	}
-	// Lstat, so a link to a folder that is not mounted right now still counts as there.
-	legacyEntry, err := os.Lstat(legacy)
-	if errors.Is(err, fs.ErrNotExist) {
-		return current, nil
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return err
 	}
-	if err != nil || legacyEntry.Mode().Type() != fs.ModeSymlink {
-		return legacy, nil
-	}
-	if target, err := os.Stat(legacy); err == nil && os.SameFile(target, currentInfo) {
-		return current, nil
-	}
-	return legacy, nil
+	return dir.Move(inUse)
 }
 
 // AllConfigDirs is configDir and both folders in ~/.config that may hold nairid's older data. They may not exist.

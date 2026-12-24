@@ -16,7 +16,7 @@ import (
 func TestGetMCPConfigFiles_EmptyDirectory(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -41,7 +41,7 @@ func TestGetMCPConfigFiles_EmptyDirectory(t *testing.T) {
 func TestGetMCPConfigFiles_WithJSONFiles(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -102,7 +102,7 @@ func TestGetMCPConfigFiles_NonexistentDirectory(t *testing.T) {
 func TestMergeMCPConfigs_EmptyDirectory(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -127,7 +127,7 @@ func TestMergeMCPConfigs_EmptyDirectory(t *testing.T) {
 func TestMergeMCPConfigs_WithMultipleConfigs(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -198,7 +198,7 @@ func TestMergeMCPConfigs_WithMultipleConfigs(t *testing.T) {
 func TestMergeMCPConfigs_WithDuplicateServerNames(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -300,7 +300,7 @@ func TestMergeMCPConfigs_WithDuplicateServerNames(t *testing.T) {
 func TestMergeMCPConfigs_WithInvalidJSON(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -327,7 +327,7 @@ func TestMergeMCPConfigs_WithInvalidJSON(t *testing.T) {
 func TestMergeMCPConfigs_WithMissingMCPServersKey(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -361,7 +361,7 @@ func TestMergeMCPConfigs_WithMissingMCPServersKey(t *testing.T) {
 func TestMergeMCPConfigs_WithEmptyMCPServersObject(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -395,7 +395,7 @@ func TestMergeMCPConfigs_WithEmptyMCPServersObject(t *testing.T) {
 func TestMergeMCPConfigs_WithMultipleServersInSingleFile(t *testing.T) {
 	// Create temporary eksecd MCP directory
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -481,7 +481,7 @@ func TestClaudeCodeMCPProcessor_WithConfigs(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -550,7 +550,7 @@ func TestClaudeCodeMCPProcessor_WithMultipleMCPConfigs(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -642,7 +642,7 @@ func TestClaudeCodeMCPProcessor_PreservesExistingConfig(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -747,7 +747,7 @@ func TestOpenCodeMCPProcessor_WithConfigs(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -852,7 +852,7 @@ func TestOpenCodeMCPProcessor_WithMultipleMCPConfigs(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -944,7 +944,7 @@ func TestOpenCodeMCPProcessor_PreservesExistingConfig(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 	opencodeConfigDir := filepath.Join(tempDir, ".config", "opencode")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
@@ -962,7 +962,7 @@ func TestOpenCodeMCPProcessor_PreservesExistingConfig(t *testing.T) {
 	// Create existing opencode.json with other keys (e.g., instructions)
 	opencodeConfigPath := filepath.Join(opencodeConfigDir, "opencode.json")
 	existingConfig := map[string]interface{}{
-		"instructions": []string{"~/.config/eksecd/rules/*.md"},
+		"instructions": []string{"~/.config/nairid/rules/*.md"},
 		"theme":        "dark",
 	}
 	existingJSON, _ := json.Marshal(existingConfig)
@@ -1032,7 +1032,7 @@ func TestOpenCodeMCPProcessor_LocalServerTransformation(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -1152,7 +1152,7 @@ func TestOpenCodeMCPProcessor_RemoteServerTransformation(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -1252,7 +1252,7 @@ func TestOpenCodeMCPProcessor_MixedLocalAndRemoteServers(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -1352,7 +1352,7 @@ func TestOpenCodeMCPProcessor_LocalServerWithoutEnv(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -1441,7 +1441,7 @@ func TestOpenCodeMCPProcessor_RemoteServerWithoutHeaders(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -1570,7 +1570,7 @@ func assertCodexShellInheritsAll(t *testing.T, policy map[string]interface{}) {
 
 func TestCodexMCPProcessor_WithConfigs(t *testing.T) {
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -1640,7 +1640,7 @@ func TestCodexMCPProcessor_WithConfigs(t *testing.T) {
 
 func TestCodexMCPProcessor_RemoteServer(t *testing.T) {
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
@@ -1711,7 +1711,7 @@ func TestCodexMCPProcessor_RemoteServer(t *testing.T) {
 // couldn't reach the proxy and failed with "fetch failed".
 func TestCodexMCPProcessor_StdioServersGetTheProxyEnv(t *testing.T) {
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
 	}
@@ -1816,7 +1816,7 @@ func TestCodexMCPProcessor_PreservesExistingConfig(t *testing.T) {
 func writeCodexStdioServer(t *testing.T, serverEnv map[string]interface{}) map[string]interface{} {
 	t.Helper()
 	tempDir := t.TempDir()
-	mcpDir := filepath.Join(tempDir, ".config", "eksecd", "mcp")
+	mcpDir := filepath.Join(tempDir, ".config", "nairid", "mcp")
 	if err := os.MkdirAll(mcpDir, 0755); err != nil {
 		t.Fatalf("Failed to create MCP directory: %v", err)
 	}

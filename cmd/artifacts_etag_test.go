@@ -131,7 +131,7 @@ func TestRestart_AfterAFailedDownloadKeepsTheLastOne(t *testing.T) {
 // assertRuleContent checks the rule nairid downloaded into its own home.
 func assertRuleContent(t *testing.T, want string) {
 	t.Helper()
-	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md"))
+	content, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "nairid", "rules", "style.md"))
 	if err != nil || string(content) != want {
 		t.Errorf("the downloaded rule = %q, %v; want %q", content, err, want)
 	}
@@ -142,7 +142,7 @@ func assertRuleContent(t *testing.T, want string) {
 func TestRestart_AnEditedFileIsDownloadedAgain(t *testing.T) {
 	backend := &fakeBackend{rule: "Use tabs.\n", etag: `"etag_1"`}
 	first := agentRun{agentType: "claude", keyReplies: []reply{selfHostedKeyReply}, backend: backend}.start(t)
-	rule := filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md")
+	rule := filepath.Join(os.Getenv("HOME"), ".config", "nairid", "rules", "style.md")
 	if err := os.WriteFile(rule, []byte("Use spaces.\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestRestart_AnEditedFileIsDownloadedAgain(t *testing.T) {
 // An edit while a retry waits, or while a list request is on its way, would get a 304 for files the
 // download no longer matches. The list is asked for whole instead.
 func TestRestart_AFileEditedDuringTheListRequestIsDownloadedAgain(t *testing.T) {
-	rule := func() string { return filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md") }
+	rule := func() string { return filepath.Join(os.Getenv("HOME"), ".config", "nairid", "rules", "style.md") }
 	edit := func() { _ = os.WriteFile(rule(), []byte("Use spaces.\n"), 0644) }
 	tests := []struct {
 		name          string

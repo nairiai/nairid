@@ -34,7 +34,7 @@ const defaultStaleRefreshInterval = 20 * time.Second
 
 // PooledWorktree represents a pre-created worktree ready for use
 type PooledWorktree struct {
-	Path       string // e.g., ~/.eksec_worktrees/pool-{uuid}
+	Path       string // e.g., ~/.nairi_worktrees/pool-{uuid}
 	BranchName string // e.g., nairid/pool-ready-{uuid}
 	BaseCommit string // Commit hash when created (for staleness check)
 	CreatedAt  time.Time
@@ -49,7 +49,7 @@ type WorktreePool struct {
 	mainRepoMu           sync.Mutex // serializes git operations on the main repository (checkout, reset, clean)
 	branchMu             sync.Mutex // serializes pool branch create/rename/delete (shared .git/config and reflog temp file)
 	gitClient            *clients.GitClient
-	basePath             string        // ~/.eksec_worktrees/
+	basePath             string        // ~/.nairi_worktrees/
 	targetSize           int           // from WORKTREE_POOL_SIZE env
 	replenishChan        chan struct{} // signals replenisher
 	refreshChan          chan struct{} // asks the replenisher for a staleness check now; see RefreshSoon
@@ -66,7 +66,7 @@ type WorktreePool struct {
 
 // NewWorktreePool creates a new worktree pool.
 // gitClient: the git client used for worktree operations
-// basePath: the base directory where worktrees are stored (e.g., ~/.eksec_worktrees/)
+// basePath: the base directory where worktrees are stored (e.g., ~/.nairi_worktrees/)
 // targetSize: the target number of worktrees to maintain in the pool
 func NewWorktreePool(gitClient *clients.GitClient, basePath string, targetSize int) *WorktreePool {
 	return &WorktreePool{

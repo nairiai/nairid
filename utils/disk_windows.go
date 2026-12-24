@@ -31,3 +31,9 @@ func DiskUsedPercent(path string) (int, error) {
 	}
 	return usedPercentOf(total, free, availableToUser)
 }
+
+// IsOwnMount says whether the folder at path is on another disk or volume than parent. Windows shows a volume mounted
+// in a folder as a link, which its callers look for themselves.
+func IsOwnMount(_, _ string) bool {
+	return false
+}

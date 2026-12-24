@@ -360,7 +360,7 @@ func TestTheRulesAndPromptOfATwoRepoJobNameEachRepo(t *testing.T) {
 		t.Errorf("the rules of a two-repo job:\n%s", rules)
 	}
 	repoContext := &models.RepositoryContext{IsRepoMode: true, RepoPath: "/home/agentrunner/repos/acme/api", RepositoryIdentifier: "github.com/acme/api"}
-	folder := "/home/agentrunner/.eksec_jobs/backend-bot/j1"
+	folder := "/home/agentrunner/.nairi_jobs/backend-bot/j1"
 	want := "\n\n*Repository Information:*\nYou are working on the git repositories: github.com/acme/api and github.com/acme/web\n" +
 		"Job folder: " + folder + "\nEach repository is in its own folder in the job folder, named owner/repo.\n\n" +
 		"CRITICAL WORKSPACE RULES:\n- The job folder above is your ONLY workspace. All file operations refer to this folder, NOT the process working directory.\n"
@@ -406,7 +406,7 @@ func TestAOneRepoJobStoppedBeforeItsSessionDoesNotMoveToAJobFolderLater(t *testi
 		t.Fatal(err)
 	}
 	stoppedJob := jobDataForStart(start)
-	stoppedJob.BranchName, stoppedJob.WorktreePath = "nairid/j1", filepath.Join(f.home, ".eksec_worktrees", "j1")
+	stoppedJob.BranchName, stoppedJob.WorktreePath = "nairid/j1", filepath.Join(f.home, ".nairi_worktrees", "j1")
 	if err := f.handler.keepJobWithoutSession(stoppedJob); err != nil {
 		t.Fatal(err)
 	}

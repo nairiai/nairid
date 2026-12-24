@@ -781,7 +781,7 @@ func assertStdioOnlyConfig(t *testing.T, agentType, agentHome string, wantServer
 		t.Errorf("MCP servers = %v, want %v", got, wantServers)
 	}
 	assertNoRemoteServer(t, agentType+" config", content, "nairi")
-	downloaded, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "mcp", "servers.json"))
+	downloaded, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), ".config", "nairid", "mcp", "servers.json"))
 	if err != nil {
 		t.Fatal(err)
 	}

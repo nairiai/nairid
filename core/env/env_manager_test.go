@@ -267,6 +267,9 @@ func TestGetConfigDir_NairiOverridesEksec(t *testing.T) {
 }
 
 func TestGetConfigDir_Default(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	// Ensure NAIRI_CONFIG_DIR and EKSEC_CONFIG_DIR are not set
 	originalValue := os.Getenv("NAIRI_CONFIG_DIR")
 	originalEksec := os.Getenv("EKSEC_CONFIG_DIR")
@@ -291,7 +294,7 @@ func TestGetConfigDir_Default(t *testing.T) {
 		t.Fatalf("Failed to get home directory: %v", err)
 	}
 
-	expectedDir := filepath.Join(homeDir, ".config", "eksecd")
+	expectedDir := filepath.Join(homeDir, ".config", "nairid")
 	if configDir != expectedDir {
 		t.Errorf("Expected config dir '%s', got '%s'", expectedDir, configDir)
 	}

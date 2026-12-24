@@ -193,7 +193,7 @@ func (f *jobFolderFixture) agentRepos(t *testing.T, names ...string) []usecases.
 }
 
 func (f *jobFolderFixture) folderOf(jobID string) string {
-	return filepath.Join(f.home, ".eksec_jobs", "backend-bot", jobID)
+	return filepath.Join(f.home, ".nairi_jobs", "backend-bot", jobID)
 }
 
 func (f *jobFolderFixture) job(t *testing.T, jobID string) *models.JobData {
@@ -275,7 +275,7 @@ func TestANewJobOfAnAgentWithTwoReposWorksInItsJobFolder(t *testing.T) {
 			t.Errorf("the job folder has no %s: %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(f.home, ".eksec_worktrees")); err == nil {
+	if _, err := os.Stat(filepath.Join(f.home, ".nairi_worktrees")); err == nil {
 		t.Error("a one-repo worktree was made for the job")
 	}
 }

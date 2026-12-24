@@ -209,3 +209,43 @@ func TestDirLockDifferentPathsAreIndependent(t *testing.T) {
 		t.Errorf("Failed to unlock lock2: %v", err)
 	}
 }
+
+func TestOtherInstanceRunning(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	t.Setenv("TMP", os.Getenv("TMPDIR"))
+	lockOf := func(path string) *DirLock {
+		lock, err := NewDirLock(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lock
+	}
+	own, other := lockOf("/work/a"), lockOf("/work/b")
+	if err := own.TryLock(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = own.Unlock() }()
+	leftByACrash := lockOf("/work/c").GetLockPath()
+	if err := os.WriteFile(leftByACrash, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := own.OtherInstanceRunning(); err != nil {
+		t.Errorf("alone, got %v", err)
+	}
+	if err := other.TryLock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := own.OtherInstanceRunning(); err == nil {
+		t.Error("another instance holds its lock, got nil")
+	}
+	if err := other.Unlock(); err != nil {
+		t.Fatal(err)
+	}
+	if err := own.OtherInstanceRunning(); err != nil {
+		t.Errorf("after the other one stopped, got %v", err)
+	}
+	if _, err := os.Stat(leftByACrash); err != nil {
+		t.Errorf("a lock file was removed: %v", err)
+	}
+}

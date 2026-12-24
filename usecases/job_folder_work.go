@@ -100,19 +100,20 @@ func (g *GitUseCase) BranchIsOnGitHub(dir, branch string) bool {
 // folder from the home folder down and follows no link, so nothing outside it is looked at. What it could not
 // look at is left out and makes the error, next to the names it found.
 func (g *GitUseCase) FilesOutsideRepos(jobFolder string, repos []models.JobRepo) ([]string, error) {
-	home, err := jobFoldersHome()
+	home, err := agentHome()
 	if err != nil {
 		return nil, err
 	}
-	folders := &JobFolders{home: home, namespace: g.namespace, root: filepath.Join(home, jobFoldersDirName, g.namespace)}
 	name := filepath.Base(jobFolder)
-	at := slices.IndexFunc(allJobFoldersDirNames, func(dirName string) bool {
+	names := jobFolderDirNames.all()
+	at := slices.IndexFunc(names, func(dirName string) bool {
 		return filepath.Dir(jobFolder) == filepath.Join(home, dirName, g.namespace)
 	})
 	if at < 0 || checkJobFolderName(name) != nil {
 		return nil, fmt.Errorf("%s is not a job folder of this agent", jobFolder)
 	}
-	root, _, err := folders.openJobsRootIn(allJobFoldersDirNames[at])
+	folders := &JobFolders{dirName: names[at], home: home, namespace: g.namespace, root: filepath.Dir(jobFolder)}
+	root, _, err := folders.openJobsRoot()
 	if err != nil {
 		return nil, err
 	}

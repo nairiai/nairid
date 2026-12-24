@@ -171,17 +171,25 @@ func (f *JobFolders) clearHalfMadeFolder(jobID string) error {
 	if _, saved := f.appState.GetJobData(jobID); saved {
 		return nil
 	}
-	if _, err := os.Lstat(filepath.Join(f.root, jobID)); errors.Is(err, fs.ErrNotExist) {
+	if !f.hasFolder(jobID) {
 		return nil
 	}
 	log.Info("📁 Job %s has a folder from before nairid restarted, removing it if all in it is safe to lose", jobID)
 	if err := f.CleanupOrphanedJobFolders(); err != nil {
 		return fmt.Errorf("failed to clear the old folder of job %s: %w", jobID, err)
 	}
-	if _, err := os.Lstat(filepath.Join(f.root, jobID)); !errors.Is(err, fs.ErrNotExist) {
+	if f.hasFolder(jobID) {
 		return ErrJobFolderKept
 	}
 	return nil
+}
+
+// hasFolder says whether jobID has, or may have, a folder under either name.
+func (f *JobFolders) hasFolder(jobID string) bool {
+	return slices.ContainsFunc(jobFolderDirNames.all(), func(dirName string) bool {
+		_, err := os.Lstat(filepath.Join(f.home, dirName, f.namespace, jobID))
+		return !errors.Is(err, fs.ErrNotExist)
+	})
 }
 
 // JobReposExist says whether every repo folder of a job is still a worktree of its clone.

@@ -78,7 +78,7 @@ func (f *jobFoldersFixture) jobFolders(t *testing.T) *JobFolders {
 }
 
 func (f *jobFoldersFixture) root() string {
-	return filepath.Join(f.home, ".eksec_jobs", "backend-bot")
+	return filepath.Join(f.home, ".nairi_jobs", "backend-bot")
 }
 
 func (f *jobFoldersFixture) makeJobFolder(t *testing.T, folders *JobFolders, jobID string) (string, []models.JobRepo, func()) {
@@ -152,7 +152,7 @@ func TestJobFoldersRoot_IsANewFolderOutsideTheWorktreeBase(t *testing.T) {
 		if execUser != "" {
 			home = "/home/agentrunner"
 		}
-		if want := filepath.Join(home, ".eksec_jobs", "backend-bot"); folders.root != want {
+		if want := filepath.Join(home, ".nairi_jobs", "backend-bot"); folders.root != want {
 			t.Errorf("AGENT_EXEC_USER=%q: root = %s, want %s", execUser, folders.root, want)
 		}
 		for _, pair := range [][2]string{{worktreeBase, folders.root}, {folders.root, worktreeBase}} {
@@ -259,7 +259,7 @@ func TestMakeJobFolder_OnlyForTwoOrMoreRepos(t *testing.T) {
 	if _, _, _, err := folders.MakeJobFolder("job_1", "nairid/job_1"); err == nil {
 		t.Fatal("MakeJobFolder for an agent with one repo succeeded, want it refused")
 	}
-	if pathExists(filepath.Join(f.home, ".eksec_jobs")) || branchExistsIn(f.api, "nairid/job_1") {
+	if pathExists(filepath.Join(f.home, ".nairi_jobs")) || branchExistsIn(f.api, "nairid/job_1") {
 		t.Error("a refused job folder left a folder or a branch behind")
 	}
 }
@@ -331,7 +331,7 @@ func TestMakeJobFolder_RemovesWhatWasMadeWhenARepoFails(t *testing.T) {
 
 func TestMakeJobFolder_AnOpenJobKeepsItsLayout(t *testing.T) {
 	for name, saved := range map[string]models.JobData{
-		"several jobs at a time, one repo": {BranchName: "nairid/old", WorktreePath: "/home/agentrunner/.eksec_worktrees/backend-bot/job_1"},
+		"several jobs at a time, one repo": {BranchName: "nairid/old", WorktreePath: "/home/agentrunner/.nairi_worktrees/backend-bot/job_1"},
 		"one job at a time, one repo":      {BranchName: "nairid/old"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -624,7 +624,7 @@ func TestCleanupOrphanedJobFolders_RefusesARootReachedThroughALink(t *testing.T)
 	elsewhere := t.TempDir()
 	kept := filepath.Join(elsewhere, "backend-bot", "job_9", "keep.txt")
 	writeFileIn(t, kept, "not a job folder")
-	if err := os.Symlink(elsewhere, filepath.Join(f.home, ".eksec_jobs")); err != nil {
+	if err := os.Symlink(elsewhere, filepath.Join(f.home, ".nairi_jobs")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -648,15 +648,15 @@ func TestCleanupOrphanedJobFolders_RefusesARootThatIsNotItsOwn(t *testing.T) {
 		"the filesystem's root": func(folders *JobFolders) { folders.root = "/" },
 		"an empty root":         func(folders *JobFolders) { folders.root = "" },
 		"no namespace": func(folders *JobFolders) {
-			folders.namespace, folders.root = "", filepath.Join(folders.home, ".eksec_jobs")
+			folders.namespace, folders.root = "", filepath.Join(folders.home, ".nairi_jobs")
 		},
 		"a home at /": func(folders *JobFolders) {
-			folders.home, folders.root = "/", filepath.Join("/", ".eksec_jobs", "backend-bot")
+			folders.home, folders.root = "/", filepath.Join("/", ".nairi_jobs", "backend-bot")
 		},
 	} {
 		folders := f.jobFolders(t)
 		change(folders)
-		for _, dir := range []string{folders.root, f.home, worktreeBase, filepath.Join(f.home, ".eksec_jobs")} {
+		for _, dir := range []string{folders.root, f.home, worktreeBase, filepath.Join(f.home, ".nairi_jobs")} {
 			if dir != "" && dir != "/" && strings.HasPrefix(dir, f.home) {
 				writeFileIn(t, filepath.Join(dir, "job_x", "keep.txt"), "keep")
 			}
@@ -665,7 +665,7 @@ func TestCleanupOrphanedJobFolders_RefusesARootThatIsNotItsOwn(t *testing.T) {
 		if err := folders.CleanupOrphanedJobFolders(); err == nil {
 			t.Errorf("%s: CleanupOrphanedJobFolders succeeded, want the root refused", why)
 		}
-		for _, dir := range []string{f.home, worktreeBase, filepath.Join(f.home, ".eksec_jobs")} {
+		for _, dir := range []string{f.home, worktreeBase, filepath.Join(f.home, ".nairi_jobs")} {
 			if !pathExists(filepath.Join(dir, "job_x", "keep.txt")) {
 				t.Errorf("%s: the clean-up deleted %s", why, filepath.Join(dir, "job_x"))
 			}
@@ -683,16 +683,16 @@ func TestCheckRootPath_TakesOnlyTheJobFoldersOwnRoot(t *testing.T) {
 		"the filesystem's root": func(folders *JobFolders) { folders.root = "/" },
 		"an empty root":         func(folders *JobFolders) { folders.root = "" },
 		"the parent of the root": func(folders *JobFolders) {
-			folders.root = filepath.Join(folders.home, ".eksec_jobs")
+			folders.root = filepath.Join(folders.home, ".nairi_jobs")
 		},
 		"a root that climbs out": func(folders *JobFolders) {
-			folders.root = folders.home + "/.eksec_jobs/backend-bot/../../x"
+			folders.root = folders.home + "/.nairi_jobs/backend-bot/../../x"
 		},
 		"a namespace that climbs out": func(folders *JobFolders) {
 			folders.namespace, folders.root = "..", folders.home
 		},
 		"a relative home": func(folders *JobFolders) {
-			folders.home, folders.root = "home", filepath.Join("home", ".eksec_jobs", "backend-bot")
+			folders.home, folders.root = "home", filepath.Join("home", ".nairi_jobs", "backend-bot")
 		},
 	} {
 		folders := f.jobFolders(t)
@@ -734,7 +734,7 @@ func TestCleanupOrphanedJobFolders_MakesNothingWhenThereIsNoRoot(t *testing.T) {
 	if err := f.jobFolders(t).CleanupOrphanedJobFolders(); err != nil {
 		t.Fatalf("CleanupOrphanedJobFolders: %v", err)
 	}
-	if pathExists(filepath.Join(f.home, ".eksec_jobs")) {
+	if pathExists(filepath.Join(f.home, ".nairi_jobs")) {
 		t.Error("the clean-up made the root of the job folders")
 	}
 }
@@ -1168,7 +1168,7 @@ func TestNewJobFolders_RefusesACloneWhereNairidDeletesFolders(t *testing.T) {
 	}
 	for why, clonePath := range map[string]string{
 		"in the root of its job folders":       clone(filepath.Join(f.root(), "clones", "acme")),
-		"in the job folders of another agent":  clone(filepath.Join(f.home, ".eksec_jobs", "other-agent")),
+		"in the job folders of another agent":  clone(filepath.Join(f.home, ".nairi_jobs", "other-agent")),
 		"in the worktree base":                 clone(worktreeBase),
 		"reached through a link into the root": linked,
 	} {

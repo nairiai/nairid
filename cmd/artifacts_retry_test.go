@@ -220,7 +220,7 @@ func TestStart_FailsWithoutAnUnchangedDownloadToKeep(t *testing.T) {
 
 func writeRule(t *testing.T, content string) {
 	t.Helper()
-	rule := filepath.Join(os.Getenv("HOME"), ".config", "eksecd", "rules", "style.md")
+	rule := filepath.Join(os.Getenv("HOME"), ".config", "nairid", "rules", "style.md")
 	if err := os.WriteFile(rule, []byte(content), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +391,7 @@ func TestRefresh_LeavesTheHandlersClientAsItWas(t *testing.T) {
 // artifactsStaged globs under the artifacts' staging folders.
 func artifactsStaged(t *testing.T, pattern ...string) []string {
 	t.Helper()
-	parent := filepath.Join(os.Getenv("HOME"), ".config", "eksecd", ".artifacts-download-"+pattern[0])
+	parent := filepath.Join(os.Getenv("HOME"), ".config", "nairid", ".artifacts-download-"+pattern[0])
 	found, err := filepath.Glob(filepath.Join(append([]string{parent}, pattern[1:]...)...))
 	if err != nil {
 		t.Fatal(err)
