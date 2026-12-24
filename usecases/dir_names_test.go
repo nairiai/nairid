@@ -28,6 +28,12 @@ func TestDirNames_InUse(t *testing.T) {
 		"the agent's folder in it is a link": {func(t *testing.T, home string) {
 			replaceWithNewLink(t, filepath.Join(home, names.old, "a"), t.TempDir())
 		}, names.old},
+		"the new name is a link": {func(t *testing.T, home string) {
+			replaceWithNewLink(t, filepath.Join(home, names.new), t.TempDir())
+		}, names.old},
+		"the agent's folder in the new one is a link to another agent's": {func(t *testing.T, home string) {
+			replaceWithNewLink(t, filepath.Join(home, names.new, "a"), filepath.Join(home, names.new, "b"))
+		}, names.old},
 	} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
@@ -151,7 +157,7 @@ func (f cleanupHoldFixture) repairWorktrees(t *testing.T, base string) {
 }
 
 // Agent a must not clean up agent b's worktrees through a link under the name not in use: b's jobs are not in a's
-// state. The old name is in use here, as a link to a volume.
+// state.
 func TestCleanupOrphanedWorktrees_OtherFolderLinksToAnotherAgent(t *testing.T) {
 	for name, link := range map[string]func(home string) (string, string){
 		"the agent's folder": func(home string) (string, string) {
@@ -168,7 +174,6 @@ func TestCleanupOrphanedWorktrees_OtherFolderLinksToAnotherAgent(t *testing.T) {
 			if err := os.RemoveAll(f.base); err != nil {
 				t.Fatal(err)
 			}
-			replaceWithNewLink(t, filepath.Join(home, ".eksec_worktrees"), t.TempDir())
 			path, target := link(home)
 			othersJob := filepath.Join(target, "job_b")
 			if name == "the folder above" {

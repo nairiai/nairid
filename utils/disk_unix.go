@@ -21,12 +21,3 @@ func DiskUsedPercent(path string) (int, error) {
 func usedPercentOfStatfs(stat *syscall.Statfs_t) (int, error) {
 	return usedPercentOf(uint64(stat.Blocks), uint64(stat.Bfree), uint64(stat.Bavail))
 }
-
-// IsOwnMount says whether the folder at path is on another disk or volume than parent.
-func IsOwnMount(parent, path string) bool {
-	var parentStat, pathStat syscall.Stat_t
-	if syscall.Stat(parent, &parentStat) != nil || syscall.Stat(path, &pathStat) != nil {
-		return false
-	}
-	return parentStat.Dev != pathStat.Dev
-}

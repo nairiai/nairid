@@ -31,8 +31,15 @@ func (n dirNames) all() []string {
 }
 
 // inUse is the name new work goes under, and the other one. The old name stays in use where the user mounted a volume
-// or put a link: the new one could be on a disk that does not outlive a restart.
+// or put a link: the new one could be on a disk that does not outlive a restart. It also stays when the new one is
+// a link: that could lead to another agent's folder, and the clean-ups delete what no job of this agent has.
 func (n dirNames) inUse(home, namespace string) (inUse, other string) {
+	for _, folder := range []string{filepath.Join(home, n.new), filepath.Join(home, n.new, namespace)} {
+		info, err := os.Lstat(folder)
+		if err == nil && !info.IsDir() {
+			return n.old, n.new
+		}
+	}
 	parent := home
 	for _, folder := range []string{filepath.Join(home, n.old), filepath.Join(home, n.old, namespace)} {
 		info, err := os.Lstat(folder)
