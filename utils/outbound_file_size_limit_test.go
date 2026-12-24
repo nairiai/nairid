@@ -39,7 +39,7 @@ func TestOutboundAttachments_AFileOverTheLimitIsNotReadNorSent(t *testing.T) {
 	mustMakeSparseFile(t, filepath.Join(jobDir, "big.bin"), maxOutboundFileBytes+100)
 
 	recorder, client := newUploadRecorder(t)
-	ids, err := UploadOutboundAttachments(client, "job_1")
+	ids, err := uploadedIDs(t, client, "job_1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestOutboundAttachments_AFileWithinTheLimitIsSentByteForByteAsBefore(t *tes
 	}
 
 	client, requests := rawUploads(t)
-	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+	if ids, err := uploadedIDs(t, client, "job_1"); err != nil || len(ids) != 1 {
 		t.Fatalf("upload gave %v, %v", ids, err)
 	}
 

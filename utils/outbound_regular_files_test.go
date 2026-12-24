@@ -97,7 +97,7 @@ func TestOutboundAttachments_OnlyRegularFilesAreUploaded(t *testing.T) {
 		t.Errorf("scan found %q, want %q", files, want)
 	}
 	recorder, client := newUploadRecorder(t)
-	ids, err := UploadOutboundAttachments(client, "job_1")
+	ids, err := uploadedIDs(t, client, "job_1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestOutboundAttachments_NothingIsReadFromAFolderThatIsALink(t *testing.T) {
 	}
 	mustSymlink(t, elsewhere, linked)
 	recorder, client := newUploadRecorder(t)
-	if ids, err := UploadOutboundAttachments(client, "job_1"); len(ids) != 0 {
+	if ids, err := uploadedIDs(t, client, "job_1"); len(ids) != 0 {
 		t.Errorf("upload from a linked folder gave %v, %v", ids, err)
 	}
 	if got := recorder.uploaded(); len(got) != 0 {
@@ -179,7 +179,7 @@ func TestOutboundAttachments_AHardLinkedFileIsNotUploaded(t *testing.T) {
 		t.Errorf("scan found %q, %v; want %q", files, err, want)
 	}
 	recorder, client := newUploadRecorder(t)
-	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+	if ids, err := uploadedIDs(t, client, "job_1"); err != nil || len(ids) != 1 {
 		t.Errorf("upload gave %v, %v", ids, err)
 	}
 	if got := recorder.uploaded(); len(got) != 1 || got["report.txt"] != "the report" {
@@ -316,7 +316,7 @@ func TestClearOutboundAttachments_AFolderSwappedForALinkDuringTheUploadRemovesNo
 	t.Cleanup(server.Close)
 	client := clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
 
-	if ids, err := UploadOutboundAttachments(client, "job_1"); err != nil || len(ids) != 1 {
+	if ids, err := uploadedIDs(t, client, "job_1"); err != nil || len(ids) != 1 {
 		t.Fatalf("upload gave %v, %v", ids, err)
 	}
 	if err := ClearOutboundAttachments("job_1"); err != nil {
@@ -345,7 +345,7 @@ func TestOutboundAttachments_AJobIDThatIsNotAPlainNameReadsAndClearsNothing(t *t
 		if files, err := ScanOutboundAttachments(jobID); err == nil || len(files) != 0 {
 			t.Errorf("scan of job ID %q gave %q, %v", jobID, files, err)
 		}
-		if ids, err := UploadOutboundAttachments(client, jobID); err == nil || len(ids) != 0 {
+		if ids, err := uploadedIDs(t, client, jobID); err == nil || len(ids) != 0 {
 			t.Errorf("upload for job ID %q gave %v, %v", jobID, ids, err)
 		}
 		if err := ClearOutboundAttachments(jobID); err == nil {
@@ -560,7 +560,7 @@ func TestOutboundAttachments_AFifoIsSkippedWithoutBlockingTheUpload(t *testing.T
 		if _, err := ScanOutboundAttachments("job_1"); err != nil {
 			t.Errorf("scan: %v", err)
 		}
-		ids, err := UploadOutboundAttachments(client, "job_1")
+		ids, err := uploadedIDs(t, client, "job_1")
 		if err != nil {
 			t.Errorf("upload: %v", err)
 		}

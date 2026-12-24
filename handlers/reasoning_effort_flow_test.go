@@ -16,6 +16,7 @@ import (
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
+	"nairid/utils"
 )
 
 // effortRecordingAgent stands in for a CLI: it records the effort and timeout each turn was run with.
@@ -86,6 +87,7 @@ func startHandlerLikeAFreshProcess(t *testing.T, agent services.CLIAgent, stateP
 	}
 	apiClient := clients.NewAgentsApiClient("test-key", backendURL, "agent")
 	sender := NewMessageSender(NewConnectionState(), apiClient)
+	sender.SetUnsentFiles(utils.NewUnsentFiles(filepath.Join(filepath.Dir(statePath), "unsent-files"), apiClient))
 	go func() {
 		for range sender.messageQueue {
 		}

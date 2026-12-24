@@ -305,7 +305,7 @@ func TestQueueMessageWith(t *testing.T) {
 		var got *models.OutboxMessage
 		queued := make(chan error, 1)
 		go func() {
-			queued <- sender.QueueMessageWith("cc_message", reply(), func(entry *models.OutboxMessage) error {
+			queued <- sender.QueueMessageWith("cc_message", reply(), nil, func(entry *models.OutboxMessage) error {
 				got = entry
 				return nil
 			})
@@ -324,7 +324,7 @@ func TestQueueMessageWith(t *testing.T) {
 		called := false
 		queued := make(chan error, 1)
 		go func() {
-			queued <- sender.QueueMessageWith("cc_message", reply(), func(entry *models.OutboxMessage) error {
+			queued <- sender.QueueMessageWith("cc_message", reply(), nil, func(entry *models.OutboxMessage) error {
 				called = true
 				if entry != nil {
 					t.Errorf("got entry %+v with no outbox", entry)
@@ -342,7 +342,7 @@ func TestQueueMessageWith(t *testing.T) {
 		sender := newMessageSenderForTest(NewConnectionState(), &mockHTTP{}, &mockWS{})
 		sender.SetOutbox(models.NewAppState("agent", filepath.Join(t.TempDir(), "state.json")))
 		failure := errors.New("disk full")
-		err := sender.QueueMessageWith("cc_message", reply(), func(*models.OutboxMessage) error { return failure })
+		err := sender.QueueMessageWith("cc_message", reply(), nil, func(*models.OutboxMessage) error { return failure })
 		if !errors.Is(err, failure) {
 			t.Errorf("got %v", err)
 		}
