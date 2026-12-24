@@ -687,16 +687,20 @@ func (p *WorktreePool) CleanupPool() error {
 // preserves old job worktrees but the main repo's .git/worktrees/ directory
 // gets recreated fresh, breaking the git links.
 func (p *WorktreePool) CleanupStaleJobWorktrees() error {
+	return cleanupStaleJobWorktreesIn(p.basePath)
+}
+
+func cleanupStaleJobWorktreesIn(basePath string) error {
 	log.Info("🔍 Scanning for stale job worktrees with broken git references")
 
 	// Check if worktree directory exists
-	if _, err := os.Stat(p.basePath); os.IsNotExist(err) {
+	if _, err := os.Stat(basePath); os.IsNotExist(err) {
 		log.Info("ℹ️ Worktree base directory doesn't exist - nothing to clean up")
 		return nil
 	}
 
 	// List all directories in base path
-	entries, err := os.ReadDir(p.basePath)
+	entries, err := os.ReadDir(basePath)
 	if err != nil {
 		return fmt.Errorf("failed to read worktree directory: %w", err)
 	}
@@ -715,7 +719,7 @@ func (p *WorktreePool) CleanupStaleJobWorktrees() error {
 			continue
 		}
 
-		wtPath := filepath.Join(p.basePath, entry.Name())
+		wtPath := filepath.Join(basePath, entry.Name())
 
 		// Check if the worktree has a valid git reference
 		// A broken worktree will have a .git file pointing to a non-existent directory
@@ -749,6 +753,10 @@ func (p *WorktreePool) CleanupStaleJobWorktrees() error {
 			}
 
 			gitdirPath := strings.TrimPrefix(gitdirLine, "gitdir: ")
+			if !filepath.IsAbs(gitdirPath) { // as git writes it with worktree.useRelativePaths
+				// Not filepath.Join: it drops each ".." before links are followed, which is wrong in a linked home.
+				gitdirPath = wtPath + string(filepath.Separator) + gitdirPath
+			}
 
 			// Check if the referenced gitdir exists
 			if _, err := os.Stat(gitdirPath); os.IsNotExist(err) {

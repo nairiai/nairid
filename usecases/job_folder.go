@@ -30,6 +30,15 @@ const jobFoldersDirName = ".eksec_jobs"
 // worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
 const worktreesDirName = ".eksec_worktrees"
 
+// A later release makes new job folders and worktrees under these names. This one makes nothing there; it only
+// goes on with, and cleans up, what is there after a rollback.
+const (
+	laterJobFoldersDirName = ".nairi_jobs"
+	laterWorktreesDirName  = ".nairi_worktrees"
+)
+
+var allJobFoldersDirNames = []string{jobFoldersDirName, laterJobFoldersDirName}
+
 // JobFolderFiles names the files nairid itself puts at the top of a job folder, next to the owner folders. The
 // clean-up counts one as safe to lose only while it holds what nairid wrote.
 var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
@@ -110,6 +119,19 @@ func (g *GitUseCase) JobFoldersRoot() (string, error) {
 		return "", fmt.Errorf("failed to get the home folder for job folders: %w", err)
 	}
 	return filepath.Join(home, jobFoldersDirName, g.namespace), nil
+}
+
+// AllJobFoldersRoots is JobFoldersRoot, then the root a later release uses.
+func (g *GitUseCase) AllJobFoldersRoots() ([]string, error) {
+	home, err := jobFoldersHome()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the home folder for job folders: %w", err)
+	}
+	var roots []string
+	for _, dirName := range allJobFoldersDirNames {
+		roots = append(roots, filepath.Join(home, dirName, g.namespace))
+	}
+	return roots, nil
 }
 
 // NewJobFolders sets up the job folders of an agent with these repos, home first. It writes nothing.
@@ -202,7 +224,9 @@ func foldersNairidDeletesIn(home string) ([]string, error) {
 		return nil, fmt.Errorf("failed to resolve the home folder %s: %w", home, err)
 	}
 	var folders []string
-	for _, name := range []string{jobFoldersDirName, worktreesDirName} {
+	for _, name := range []string{
+		jobFoldersDirName, worktreesDirName, laterJobFoldersDirName, laterWorktreesDirName,
+	} {
 		folders = append(folders, filepath.Join(home, name), filepath.Join(resolvedHome, name))
 		if resolved, err := filepath.EvalSymlinks(filepath.Join(home, name)); err == nil {
 			folders = append(folders, resolved)
@@ -231,6 +255,11 @@ func (f *JobFolders) checkRootPath() error {
 // anything but a plain folder at any level stops it. It returns the root and its path with the home folder's
 // own links resolved. A root that does not exist gives fs.ErrNotExist.
 func (f *JobFolders) openJobsRoot() (*os.Root, string, error) {
+	return f.openJobsRootIn(jobFoldersDirName)
+}
+
+// openJobsRootIn is openJobsRoot for one of allJobFoldersDirNames.
+func (f *JobFolders) openJobsRootIn(dirName string) (*os.Root, string, error) {
 	if err := f.checkRootPath(); err != nil {
 		return nil, "", err
 	}
@@ -242,7 +271,7 @@ func (f *JobFolders) openJobsRoot() (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	for _, name := range []string{jobFoldersDirName, f.namespace} {
+	for _, name := range []string{dirName, f.namespace} {
 		next, err := openDirIn(dir, name)
 		_ = dir.Close()
 		if err != nil {
@@ -477,7 +506,7 @@ func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error
 				continue
 			}
 			if f.personsClones {
-				errs = append(errs, f.forgetJobWorktrees(clone, []string{jobID}))
+				errs = append(errs, f.forgetJobWorktrees(clone, jobFoldersDirName, []string{jobID}))
 				continue
 			}
 			errs = append(errs,
@@ -488,16 +517,16 @@ func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error
 	return errors.Join(errs...)
 }
 
-// forgetJobWorktrees forgets the worktrees clone has in the job folders names, which are gone. In a clone nairid
-// made it prunes, as it always did. In a person's own clone it forgets only those worktrees, by path, and deletes
-// the nairid/ branch of each unless it has commits that are not on GitHub.
-func (f *JobFolders) forgetJobWorktrees(clone jobFolderClone, names []string) error {
+// forgetJobWorktrees forgets the worktrees clone has in the job folders names in dirName, which are gone. In a clone
+// nairid made it prunes, as it always did. In a person's own clone it forgets only those worktrees, by path, and
+// deletes the nairid/ branch of each unless it has commits that are not on GitHub.
+func (f *JobFolders) forgetJobWorktrees(clone jobFolderClone, dirName string, names []string) error {
 	if !f.personsClones {
 		return withLock(clone.repo, clone.git.PruneWorktrees)
 	}
 	var branches []string
 	err := withLock(clone.repo, func() error {
-		worktrees, err := f.jobWorktrees(clone, names)
+		worktrees, err := f.jobWorktrees(clone, dirName, names)
 		if err != nil {
 			return err
 		}
@@ -524,16 +553,17 @@ func (f *JobFolders) forgetJobWorktrees(clone jobFolderClone, names []string) er
 	})
 }
 
-// jobWorktrees gives the worktrees of clone in the job folders names, as git has them registered.
-func (f *JobFolders) jobWorktrees(clone jobFolderClone, names []string) ([]clients.WorktreeInfo, error) {
-	root := f.root
+// jobWorktrees gives the worktrees of clone in the job folders names in dirName, as git has them registered.
+func (f *JobFolders) jobWorktrees(clone jobFolderClone, dirName string, names []string) ([]clients.WorktreeInfo, error) {
+	root := filepath.Join(f.home, dirName, f.namespace)
+	resolvedRoot := root
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
-		root = resolved
+		resolvedRoot = resolved
 	}
 	paths := map[string]bool{}
 	for _, name := range names {
+		paths[filepath.Join(resolvedRoot, name, clone.name.Owner(), clone.name.Repo())] = true
 		paths[filepath.Join(root, name, clone.name.Owner(), clone.name.Repo())] = true
-		paths[filepath.Join(f.root, name, clone.name.Owner(), clone.name.Repo())] = true
 	}
 	all, err := clone.git.ListWorktrees()
 	if err != nil {
@@ -585,7 +615,17 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 		log.Error("🛑 Skipping the job folder clean-up: %s", hold)
 		return nil
 	}
-	root, rootPath, err := f.openJobsRoot()
+	ctx, cancel := context.WithTimeout(context.Background(), JobFolderCleanupTimeLimit)
+	defer cancel()
+	var errs []error
+	for _, dirName := range allJobFoldersDirNames {
+		errs = append(errs, f.cleanupOrphanedJobFoldersIn(ctx, dirName))
+	}
+	return errors.Join(errs...)
+}
+
+func (f *JobFolders) cleanupOrphanedJobFoldersIn(ctx context.Context, dirName string) error {
+	root, rootPath, err := f.openJobsRootIn(dirName)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -598,8 +638,6 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 		return err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), JobFolderCleanupTimeLimit)
-	defer cancel()
 	var errs []error
 	var removed []string
 	notLookedAt := 0
@@ -624,7 +662,7 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	}
 	if len(removed) > 0 {
 		for _, clone := range f.clones {
-			errs = append(errs, f.forgetJobWorktrees(clone, removed))
+			errs = append(errs, f.forgetJobWorktrees(clone, dirName, removed))
 		}
 		log.Info("🧹 Removed %d job folders that no job owns", len(removed))
 	}
@@ -893,7 +931,10 @@ func (f *JobFolders) ownedLocked(rootPath, name string) bool {
 }
 
 func (f *JobFolders) ownedBySavedJob(rootPath, name string) bool {
-	folders := []string{filepath.Join(f.root, name), filepath.Join(rootPath, name)}
+	folders := []string{filepath.Join(rootPath, name)}
+	for _, dirName := range allJobFoldersDirNames {
+		folders = append(folders, filepath.Join(f.home, dirName, f.namespace, name))
+	}
 	for _, job := range f.appState.GetAllJobs() {
 		if strings.EqualFold(job.JobID, name) {
 			return true

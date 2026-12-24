@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -533,18 +534,22 @@ func (g *GitUseCase) BranchExists(branchName string) (bool, error) {
 // If AGENT_EXEC_USER is set (managed mode), worktrees are stored in that user's home
 // directory to ensure they persist on the mounted volume.
 func (g *GitUseCase) GetWorktreeBasePath() (string, error) {
+	return g.worktreeBasePathIn(worktreesDirName)
+}
+
+func (g *GitUseCase) worktreeBasePathIn(dirName string) (string, error) {
 	var basePath string
 
 	// In managed mode, use the agent execution user's home for persistent storage
 	if execUser := os.Getenv("AGENT_EXEC_USER"); execUser != "" {
-		basePath = filepath.Join("/home", execUser, ".eksec_worktrees")
+		basePath = filepath.Join("/home", execUser, dirName)
 	} else {
 		// Default: use current user's home directory
 		homeDir, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("failed to get home directory: %w", err)
 		}
-		basePath = filepath.Join(homeDir, ".eksec_worktrees")
+		basePath = filepath.Join(homeDir, dirName)
 	}
 
 	// Namespace the worktree directory to isolate per-instance state
@@ -553,6 +558,41 @@ func (g *GitUseCase) GetWorktreeBasePath() (string, error) {
 	}
 
 	return basePath, nil
+}
+
+// WorktreeBasePaths is every folder this agent's worktrees may be in: GetWorktreeBasePath, then the one a later
+// release makes them in, which is there only after a rollback. The clean-ups delete in all of them, so the later
+// one counts only as a folder of its own, reached through no link: it could lead to the first one or to another
+// agent's.
+func (g *GitUseCase) WorktreeBasePaths() ([]string, error) {
+	inUse, err := g.GetWorktreeBasePath()
+	if err != nil {
+		return nil, err
+	}
+	later, err := g.worktreeBasePathIn(laterWorktreesDirName)
+	if err != nil {
+		return nil, err
+	}
+	folders := []string{later}
+	if g.namespace != "" {
+		folders = append(folders, filepath.Dir(later))
+	}
+	for _, folder := range folders {
+		if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
+			return []string{inUse}, nil
+		}
+	}
+	if isSameFolder(inUse, later) {
+		return []string{inUse}, nil
+	}
+	return []string{inUse, later}, nil
+}
+
+// isSameFolder says whether two paths lead to one folder on disk, through a link or a mount.
+func isSameFolder(a, b string) bool {
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
 // GetMaxConcurrency returns the max concurrency setting from environment
@@ -943,7 +983,15 @@ func (g *GitUseCase) CleanupStaleJobWorktrees() error {
 	if g.cleanupHeld("stale job worktree cleanup") {
 		return nil
 	}
-	return g.worktreePool.CleanupStaleJobWorktrees()
+	basePaths, err := g.WorktreeBasePaths()
+	if err != nil {
+		return fmt.Errorf("failed to get the worktree base paths: %w", err)
+	}
+	var errs []error
+	for _, basePath := range basePaths {
+		errs = append(errs, cleanupStaleJobWorktreesIn(basePath))
+	}
+	return errors.Join(errs...)
 }
 
 // CleanupOrphanedWorktrees removes worktrees that don't correspond to any tracked job
@@ -966,12 +1014,21 @@ func (g *GitUseCase) CleanupOrphanedWorktrees() error {
 		// Continue anyway
 	}
 
-	// Get worktree base path
-	worktreeBasePath, err := g.GetWorktreeBasePath()
+	basePaths, err := g.WorktreeBasePaths()
 	if err != nil {
-		return fmt.Errorf("failed to get worktree base path: %w", err)
+		return fmt.Errorf("failed to get the worktree base paths: %w", err)
 	}
+	var errs []error
+	for i, basePath := range basePaths {
+		poolIsHere := i == 0
+		errs = append(errs, g.cleanupOrphanedWorktreesIn(basePath, poolIsHere))
+	}
+	return errors.Join(errs...)
+}
 
+// cleanupOrphanedWorktreesIn removes the worktrees in worktreeBasePath that no tracked job has. Spare worktrees
+// are left to the pool where it works, and removed anywhere else: they hold no job's work.
+func (g *GitUseCase) cleanupOrphanedWorktreesIn(worktreeBasePath string, poolIsHere bool) error {
 	// Check if worktree directory exists
 	if _, err := os.Stat(worktreeBasePath); os.IsNotExist(err) {
 		log.Info("ℹ️ Worktree base directory doesn't exist - nothing to cleanup")
@@ -988,9 +1045,11 @@ func (g *GitUseCase) CleanupOrphanedWorktrees() error {
 	// Get all tracked jobs
 	trackedJobs := g.appState.GetAllJobs()
 	trackedWorktrees := make(map[string]bool)
+	var trackedPaths []string // the state may name a worktree by another path than the one scanned here
 	for _, jobData := range trackedJobs {
 		if jobData.WorktreePath != "" {
 			trackedWorktrees[jobData.WorktreePath] = true
+			trackedPaths = append(trackedPaths, jobData.WorktreePath)
 		}
 	}
 
@@ -1003,13 +1062,15 @@ func (g *GitUseCase) CleanupOrphanedWorktrees() error {
 
 		// Skip pool-* directories - these are managed by the worktree pool
 		// and will be reclaimed or cleaned up by the pool itself
-		if strings.HasPrefix(entry.Name(), "pool-") {
+		if poolIsHere && strings.HasPrefix(entry.Name(), "pool-") {
 			log.Debug("⏭️ Skipping pool worktree: %s (managed by pool)", entry.Name())
 			continue
 		}
 
 		worktreePath := filepath.Join(worktreeBasePath, entry.Name())
-		if !trackedWorktrees[worktreePath] {
+		if !trackedWorktrees[worktreePath] && !slices.ContainsFunc(trackedPaths, func(tracked string) bool {
+			return isSameFolder(tracked, worktreePath)
+		}) {
 			log.Info("🗑️ Found orphaned worktree: %s", worktreePath)
 
 			// Remove the worktree via git first
