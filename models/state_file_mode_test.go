@@ -12,8 +12,7 @@ func TestOnlyTheOwnerReadsStateFiles(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("no Unix file modes")
 	}
-	// A glob character in the folder's own name must not hide the files.
-	configDir := filepath.Join(t.TempDir(), "config[1]")
+	configDir := t.TempDir()
 	own := filepath.Join(configDir, "instances", "own", "state.json")
 	older := []string{
 		own, own + ".tmp", own + unreadableStateMarker + "20261201T000000.000000000Z",
@@ -25,11 +24,22 @@ func TestOnlyTheOwnerReadsStateFiles(t *testing.T) {
 		}
 	}
 
+	// One instance that can't be listed must not keep the others from being restricted.
+	unlisted := filepath.Join(configDir, "instances", "a")
+	if err := os.Mkdir(unlisted, 0300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(unlisted, 0700) })
+
 	RestrictStateFiles(configDir)
 	for _, path := range older {
 		requireMode(t, path)
 	}
 
+	// Another process may leave a temporary file after the start.
+	if err := os.Chmod(own+".tmp", 0644); err != nil {
+		t.Fatal(err)
+	}
 	if err := errors.Join(os.Remove(own), NewAppState("agent", own).UpdateJobData("job", JobData{JobID: "job"})); err != nil {
 		t.Fatal(err)
 	}

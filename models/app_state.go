@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -717,30 +716,36 @@ func (a *AppState) GetAllOutboxMessages() []OutboxMessage {
 // stateFileMode keeps the agent user out: the state holds the messages of every job.
 const stateFileMode = 0600
 
-// RestrictStateFiles takes other users' access from the state files older versions wrote, in every instance
-// of the config folder and set-aside ones too, as nothing may write those again.
+// RestrictStateFiles takes other users' access from the state files older versions wrote in a config folder:
+// those of every instance and set-aside ones too, as nothing may write those again.
 func RestrictStateFiles(configDir string) {
-	folder := os.DirFS(configDir)
 	// Versions before v0.0.105 kept one state file in the config folder itself.
-	for _, pattern := range []string{"state.json*", "instances/*/state.json*"} {
-		names, err := fs.Glob(folder, pattern)
-		if err != nil {
-			log.Warn("⚠️ Failed to list the state files in %s: %v", configDir, err)
+	folders := []string{configDir}
+	instancesDir := filepath.Join(configDir, "instances")
+	for _, instance := range listStateFolder(instancesDir) {
+		if instance.IsDir() {
+			folders = append(folders, filepath.Join(instancesDir, instance.Name()))
 		}
-		for _, name := range names {
-			path := filepath.Join(configDir, name)
-			info, err := os.Lstat(path)
-			if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 == 0) {
+	}
+	for _, folder := range folders {
+		for _, file := range listStateFolder(folder) {
+			if !file.Type().IsRegular() || !strings.HasPrefix(file.Name(), "state.json") {
 				continue
 			}
-			if err == nil {
-				err = os.Chmod(path, stateFileMode)
-			}
-			if err != nil {
+			path := filepath.Join(folder, file.Name())
+			if err := os.Chmod(path, stateFileMode); err != nil {
 				log.Warn("⚠️ Other users may be able to read the state file %s: %v", path, err)
 			}
 		}
 	}
+}
+
+func listStateFolder(folder string) []os.DirEntry {
+	entries, err := os.ReadDir(folder)
+	if err != nil && !os.IsNotExist(err) {
+		log.Warn("⚠️ Other users may be able to read state files in %s, which can't be listed: %v", folder, err)
+	}
+	return entries
 }
 
 // persistStateLocked persists the current state to disk
@@ -806,7 +811,11 @@ func writeFileSynced(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(data)
+	// A file already there, left by a crash, keeps its old mode when opened.
+	err = file.Chmod(perm)
+	if err == nil {
+		_, err = file.Write(data)
+	}
 	if err == nil {
 		err = file.Sync()
 	}

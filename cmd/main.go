@@ -1051,7 +1051,13 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		return nil, err
 	}
 	statePath := env.NamespacedStatePath(instanceDir)
-	models.RestrictStateFiles(configDir)
+	configDirs, err := env.AllConfigDirs(configDir)
+	if err != nil {
+		log.Warn("⚠️ Other users may be able to read state files in an older config folder: %v", err)
+	}
+	for _, dir := range configDirs {
+		models.RestrictStateFiles(dir)
+	}
 
 	// Restore app state from persisted data
 	appState, agentID, err := handlers.RestoreAppState(statePath)
