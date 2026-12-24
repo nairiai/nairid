@@ -700,6 +700,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
 		return mh.endJobFolderJob(payload.JobID)
 	}
+	if !mh.oneRepoJobCanGoOn(jobData) {
+		return mh.endOneRepoJob(*jobData, payload.ProcessedMessageID)
+	}
 
 	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
 	// The job keeps the first thread link it got, across replies and restarts.
@@ -791,7 +794,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			}
 		} else {
 			// Regular branch mode: switch to the job's branch before continuing
-			if err := mh.gitUseCase.SwitchToJobBranch(jobData.BranchName); err != nil {
+			if err := mh.gitUseCase.SwitchToJobBranch(jobData.BranchName); errors.Is(err, usecases.ErrJobBranchGone) {
+				return mh.endOneRepoJob(*jobData, payload.ProcessedMessageID)
+			} else if err != nil {
 				log.Error("❌ Failed to switch to job branch %s: %v", jobData.BranchName, err)
 				return folderNotPrepared("failed to switch to the job's branch", fmt.Errorf("failed to switch to job branch %s: %w", jobData.BranchName, err))
 			}
