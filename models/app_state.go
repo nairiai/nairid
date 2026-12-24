@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -713,6 +714,35 @@ func (a *AppState) GetAllOutboxMessages() []OutboxMessage {
 	return result
 }
 
+// stateFileMode keeps the agent user out: the state holds the messages of every job.
+const stateFileMode = 0600
+
+// RestrictStateFiles takes other users' access from the state files older versions wrote, in every instance
+// of the config folder and set-aside ones too, as nothing may write those again.
+func RestrictStateFiles(configDir string) {
+	folder := os.DirFS(configDir)
+	// Versions before v0.0.105 kept one state file in the config folder itself.
+	for _, pattern := range []string{"state.json*", "instances/*/state.json*"} {
+		names, err := fs.Glob(folder, pattern)
+		if err != nil {
+			log.Warn("⚠️ Failed to list the state files in %s: %v", configDir, err)
+		}
+		for _, name := range names {
+			path := filepath.Join(configDir, name)
+			info, err := os.Lstat(path)
+			if err == nil && (!info.Mode().IsRegular() || info.Mode().Perm()&0077 == 0) {
+				continue
+			}
+			if err == nil {
+				err = os.Chmod(path, stateFileMode)
+			}
+			if err != nil {
+				log.Warn("⚠️ Other users may be able to read the state file %s: %v", path, err)
+			}
+		}
+	}
+}
+
 // persistStateLocked persists the current state to disk
 // MUST be called with mutex already locked
 func (a *AppState) persistStateLocked() error {
@@ -744,7 +774,7 @@ func (a *AppState) persistStateLocked() error {
 
 	// Write to temporary file first, synced so a host crash can't leave an empty file behind the rename
 	tempPath := a.statePath + ".tmp"
-	if err := writeFileSynced(tempPath, data, 0644); err != nil {
+	if err := writeFileSynced(tempPath, data, stateFileMode); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
 
