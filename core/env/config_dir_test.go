@@ -3,6 +3,7 @@ package env
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -106,5 +107,22 @@ func TestInDefaultConfigDir(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAllConfigDirsHasBothDefaultFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	eksecd, nairid := filepath.Join(home, ".config", "eksecd"), filepath.Join(home, ".config", "nairid")
+	for configDir, want := range map[string][]string{
+		eksecd:       {eksecd, nairid},
+		nairid:       {nairid, eksecd},
+		"/elsewhere": {"/elsewhere", nairid, eksecd},
+	} {
+		got, err := AllConfigDirs(configDir)
+		if err != nil || !slices.Equal(got, want) {
+			t.Errorf("AllConfigDirs(%s) = %v, %v, want %v", configDir, got, err, want)
+		}
 	}
 }

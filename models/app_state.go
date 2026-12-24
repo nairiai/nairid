@@ -722,6 +722,41 @@ func (a *AppState) GetAllOutboxMessages() []OutboxMessage {
 	return result
 }
 
+// stateFileMode keeps the agent user out: the state holds the messages of every job.
+const stateFileMode = 0600
+
+// RestrictStateFiles takes other users' access from the state files older versions wrote in a config folder:
+// those of every instance and set-aside ones too, as nothing may write those again.
+func RestrictStateFiles(configDir string) {
+	// Versions before v0.0.105 kept one state file in the config folder itself.
+	folders := []string{configDir}
+	instancesDir := filepath.Join(configDir, "instances")
+	for _, instance := range listStateFolder(instancesDir) {
+		if instance.IsDir() {
+			folders = append(folders, filepath.Join(instancesDir, instance.Name()))
+		}
+	}
+	for _, folder := range folders {
+		for _, file := range listStateFolder(folder) {
+			if !file.Type().IsRegular() || !strings.HasPrefix(file.Name(), "state.json") {
+				continue
+			}
+			path := filepath.Join(folder, file.Name())
+			if err := os.Chmod(path, stateFileMode); err != nil {
+				log.Warn("⚠️ Other users may be able to read the state file %s: %v", path, err)
+			}
+		}
+	}
+}
+
+func listStateFolder(folder string) []os.DirEntry {
+	entries, err := os.ReadDir(folder)
+	if err != nil && !os.IsNotExist(err) {
+		log.Warn("⚠️ Other users may be able to read state files in %s, which can't be listed: %v", folder, err)
+	}
+	return entries
+}
+
 // persistStateLocked persists the current state to disk
 // MUST be called with mutex already locked
 func (a *AppState) persistStateLocked() error {
@@ -753,7 +788,7 @@ func (a *AppState) persistStateLocked() error {
 
 	// Write to temporary file first, synced so a host crash can't leave an empty file behind the rename
 	tempPath := a.statePath + ".tmp"
-	if err := writeFileSynced(tempPath, data, 0644); err != nil {
+	if err := writeFileSynced(tempPath, data, stateFileMode); err != nil {
 		return fmt.Errorf("failed to write temp state file: %w", err)
 	}
 
@@ -785,7 +820,11 @@ func writeFileSynced(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(data)
+	// A file already there, left by a crash, keeps its old mode when opened.
+	err = file.Chmod(perm)
+	if err == nil {
+		_, err = file.Write(data)
+	}
 	if err == nil {
 		err = file.Sync()
 	}

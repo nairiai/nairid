@@ -44,6 +44,21 @@ func DefaultConfigDir() (string, error) {
 	return legacy, nil
 }
 
+// AllConfigDirs is configDir and both folders in ~/.config that may hold nairid's older data. They may not exist.
+func AllConfigDirs(configDir string) ([]string, error) {
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return []string{configDir}, fmt.Errorf("failed to get home directory: %w", err)
+	}
+	dirs := []string{configDir}
+	for _, name := range []string{configDirName, legacyConfigDirName} {
+		if dir := filepath.Join(homeDir, ".config", name); dir != configDir {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs, nil
+}
+
 // InDefaultConfigDir turns a path in ~/.config/eksecd or ~/.config/nairid into the same path in DefaultConfigDir.
 // The backend and older records may use either name. Any other path comes back as it is.
 func InDefaultConfigDir(path string) (string, error) {
