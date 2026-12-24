@@ -1,3 +1,20 @@
+## [v0.0.153] - 2026-12-24
+
+Includes everything in v0.0.152, which was only published as a pre-release. Read its rollback note below too.
+
+### Improvements
+
+- After an outage of the backend, waiting replies are sent again within 10 seconds of the reconnect ([#340](https://github.com/nairiai/nairid/pull/340))
+
+### Bugfixes
+
+- Files an agent sends are no longer lost when their upload fails: they are kept, up to 200 MB in total, and uploaded before their reply. If a file can't be uploaded, the reply names it ([#340](https://github.com/nairiai/nairid/pull/340))
+- Only nairid's own user can read its state files, which hold the messages of every job. Files that older versions left are restricted at start ([#339](https://github.com/nairiai/nairid/pull/339))
+
+### Upgrade and rollback
+
+- An older version sends a waiting reply without its files, and makes the state file readable for other users again
+
 ## [v0.0.152] - 2026-12-24
 
 First of two releases for the rename of nairid's folders from eksecd to nairid. This one reads the new names, and moves nothing. A new install still gets its folders under the old names. It is the version to go back to from the next one.
