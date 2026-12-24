@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"nairid/core/env"
 	"nairid/core/log"
 
 	toml "github.com/pelletier/go-toml/v2"
@@ -113,12 +114,11 @@ type MCPProcessor interface {
 
 // GetEksecdMCPDir returns the path to the eksecd MCP directory
 func GetEksecdMCPDir() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	configDir, err := env.DefaultConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return "", err
 	}
-
-	return filepath.Join(homeDir, ".config", "eksecd", "mcp"), nil
+	return filepath.Join(configDir, "mcp"), nil
 }
 
 // GetMCPConfigFiles returns a list of JSON files in the eksecd MCP directory

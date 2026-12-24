@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"nairid/core/env"
 	"nairid/core/log"
 )
 
@@ -35,11 +36,11 @@ type downloadedFile struct {
 
 // ArtifactsETagPath is where the record of the last full download lives.
 func ArtifactsETagPath() (string, error) {
-	homeDir, err := os.UserHomeDir()
+	configDir, err := env.DefaultConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("failed to get home directory: %w", err)
+		return "", err
 	}
-	return filepath.Join(homeDir, ".config", "eksecd", "artifacts-etag.json"), nil
+	return filepath.Join(configDir, "artifacts-etag.json"), nil
 }
 
 // ArtifactsETag returns the ETag to send as If-None-Match: the last full download's, if this nairid
@@ -111,14 +112,19 @@ func readArtifactsRecord() (*artifactsETagRecord, error) {
 func checkDownloadedFiles(files []downloadedFile) error {
 	recorded := make(map[string]bool, len(files))
 	for _, file := range files {
-		sum, err := fileSHA256(file.Path)
+		// The folder may have had its other name when the record was written.
+		path, err := env.InDefaultConfigDir(file.Path)
 		if err != nil {
-			return fmt.Errorf("%s can't be read: %w", file.Path, err)
+			return err
+		}
+		sum, err := fileSHA256(path)
+		if err != nil {
+			return fmt.Errorf("%s can't be read: %w", path, err)
 		}
 		if sum != file.SHA256 {
-			return fmt.Errorf("%s changed", file.Path)
+			return fmt.Errorf("%s changed", path)
 		}
-		recorded[file.Path] = true
+		recorded[path] = true
 	}
 	for _, folder := range []func() (string, error){GetEksecdRulesDir, GetEksecdMCPDir, GetEksecdSkillsDir} {
 		dir, err := folder()
@@ -149,7 +155,7 @@ func RememberArtifactsETag(version, setup, etag string, locations []string) erro
 		Key: artifactsKey(version, setup), ETag: etag, Files: make([]downloadedFile, 0, len(locations)),
 	}
 	for _, location := range locations {
-		expanded, err := ExpandHomeDir(location)
+		expanded, err := expandArtifactLocation(location)
 		if err != nil {
 			return err
 		}

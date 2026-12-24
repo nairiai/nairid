@@ -55,7 +55,7 @@ func NewEnvManager() (*EnvManager, error) {
 }
 
 // GetConfigDir returns the config directory path, either from NAIRI_CONFIG_DIR
-// environment variable (or legacy EKSEC_CONFIG_DIR) or the default ~/.config/eksecd
+// environment variable (or legacy EKSEC_CONFIG_DIR) or DefaultConfigDir
 func GetConfigDir() (string, error) {
 	// Check if NAIRI_CONFIG_DIR is set, fall back to legacy EKSEC_CONFIG_DIR
 	configDir := os.Getenv("NAIRI_CONFIG_DIR")
@@ -79,13 +79,10 @@ func GetConfigDir() (string, error) {
 		return configDir, nil
 	}
 
-	// Default to ~/.config/eksecd
-	homeDir, err := os.UserHomeDir()
+	configDir, err := DefaultConfigDir()
 	if err != nil {
 		return "", err
 	}
-
-	configDir = filepath.Join(homeDir, ".config", "eksecd")
 
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		return "", fmt.Errorf("failed to create config directory: %w", err)

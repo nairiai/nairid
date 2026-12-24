@@ -486,14 +486,24 @@ func ExpandHomeDir(path string) (string, error) {
 	return path, nil
 }
 
+// expandArtifactLocation is where the backend's location is on this machine. It may name nairid's folder by its
+// old or its new name.
+func expandArtifactLocation(location string) (string, error) {
+	expandedPath, err := ExpandHomeDir(location)
+	if err != nil {
+		return "", fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+	}
+	return env.InDefaultConfigDir(expandedPath)
+}
+
 // FetchArtifact downloads the attachment to be saved at location. With stdioOnly, it filters MCP
 // downloads before remote credentials reach disk.
 func FetchArtifact(
 	client *clients.AgentsApiClient, attachmentID string, location string, stdioOnly bool,
 ) ([]byte, error) {
-	expandedPath, err := ExpandHomeDir(location)
+	expandedPath, err := expandArtifactLocation(location)
 	if err != nil {
-		return nil, fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+		return nil, err
 	}
 
 	// Fetch attachment using existing mechanism (returns base64-encoded content)
@@ -529,9 +539,9 @@ func FetchArtifact(
 
 // StoreArtifact saves a downloaded artifact at location, expanding ~ to the user's home.
 func StoreArtifact(location string, content []byte) error {
-	expandedPath, err := ExpandHomeDir(location)
+	expandedPath, err := expandArtifactLocation(location)
 	if err != nil {
-		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+		return err
 	}
 
 	// Create parent directory if it doesn't exist
@@ -553,9 +563,9 @@ var renameStagedArtifact = os.Rename
 
 // MoveStagedArtifact moves a downloaded artifact from staged to location, expanding ~ to the user's home.
 func MoveStagedArtifact(staged, location string) error {
-	expandedPath, err := ExpandHomeDir(location)
+	expandedPath, err := expandArtifactLocation(location)
 	if err != nil {
-		return fmt.Errorf("failed to expand home directory in path %s: %w", location, err)
+		return err
 	}
 	dir := filepath.Dir(expandedPath)
 	if err := os.MkdirAll(dir, 0755); err != nil {
