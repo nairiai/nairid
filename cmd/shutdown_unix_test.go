@@ -21,6 +21,8 @@ import (
 	"time"
 
 	ioserver "github.com/zishang520/socket.io/servers/socket/v3"
+
+	"nairid/internal/testsupport"
 )
 
 func TestShutdownContextEndsOnSIGTERMAndSIGINT(t *testing.T) {
@@ -258,7 +260,7 @@ func newShutdownBackend(t *testing.T, acceptSocket bool) *shutdownBackend {
 		}
 		socketHandler.ServeHTTP(w, r)
 	})
-	b.srv = httptest.NewServer(mux)
+	b.srv = testsupport.NewDelayedServer(mux)
 	t.Cleanup(func() {
 		io.Close(nil)
 		b.srv.Close()

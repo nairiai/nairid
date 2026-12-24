@@ -21,6 +21,8 @@ import (
 	"github.com/zishang520/socket.io/parsers/engine/v3/packet"
 	ioserver "github.com/zishang520/socket.io/servers/socket/v3"
 	"github.com/zishang520/socket.io/v3/pkg/types"
+
+	"nairid/internal/testsupport"
 )
 
 // fakeEngine is a polling-only Engine.IO server that holds every poll until the test answers it.
@@ -297,7 +299,7 @@ func TestUpgradeAndRoundTrip(t *testing.T) {
 		})
 		next(nil)
 	})
-	srv := httptest.NewServer(io.ServeHandler(nil))
+	srv := testsupport.NewDelayedServer(io.ServeHandler(nil))
 	t.Cleanup(func() {
 		io.Close(nil)
 		// The server leaves some requests of closed sessions unanswered, and Close would wait for them.
