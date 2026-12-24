@@ -1,6 +1,6 @@
 ## [v0.0.152] - 2026-12-24
 
-First of two releases for the rename of nairid's folders from eksecd to nairid. This one reads the new names and still creates everything under the old ones, so nothing on a machine moves. It is the version to go back to from the next one.
+First of two releases for the rename of nairid's folders from eksecd to nairid. This one reads the new names, and moves nothing. A new install still gets its folders under the old names. It is the version to go back to from the next one.
 
 ### Improvements
 
@@ -15,6 +15,7 @@ First of two releases for the rename of nairid's folders from eksecd to nairid. 
 ### Upgrade and rollback
 
 - The state file is unchanged: 0.0.151 and this version load each other's state files
+- A machine that has only `~/.config/nairid`, which 0.0.90 made, now keeps its state there. 0.0.151 does not look in it, so before going back to 0.0.151 on such a machine, stop nairid and rename the folder to `~/.config/eksecd`. Otherwise 0.0.151 starts without its jobs and deletes their worktrees
 
 ## [v0.0.151] - 2026-12-22
 
