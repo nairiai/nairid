@@ -1241,6 +1241,9 @@ func errorMessageText(err error) string {
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
 		return "nairid encountered error: " + timeoutErr.UserMessage()
 	}
+	if killedErr, ok := core.IsAgentKilled(err); ok {
+		return "nairid encountered error: " + killedErr.UserMessage()
+	}
 	return fmt.Sprintf("nairid encountered error: %v", clients.RedactURLCredentials(err.Error()))
 }
 

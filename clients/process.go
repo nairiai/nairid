@@ -165,6 +165,9 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 	if name == "claude" {
 		filteredEnv = append(filteredEnv, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 	}
+	if name == "opencode" {
+		filteredEnv = disableNpmAudit(filteredEnv)
+	}
 	if repoMode.Load() {
 		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
 	}
@@ -202,6 +205,19 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 	cmd := exec.CommandContext(ctx, "sudo", sudoArgs...)
 	configureProcessGroup(cmd)
 	return cmd
+}
+
+// disableNpmAudit keeps OpenCode from running out of memory: it installs its plugin package with npm inside
+// its own process, and npm's audit of that package's thousands of versions can take over 1 GB and block it
+// for over a minute. A value the operator set stays.
+func disableNpmAudit(env []string) []string {
+	for _, e := range env {
+		key, _, _ := strings.Cut(e, "=")
+		if strings.EqualFold(key, "npm_config_audit") {
+			return env
+		}
+	}
+	return append(env, "npm_config_audit=false")
 }
 
 // BuildAgentCommandWithContextAndWorkDir creates a context-bound exec.Cmd in the specified working directory.
