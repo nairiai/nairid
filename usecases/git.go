@@ -529,63 +529,50 @@ func (g *GitUseCase) BranchExists(branchName string) (bool, error) {
 // =============================================================================
 
 // GetWorktreeBasePath returns the base path for nairid worktrees.
-// When a namespace is set, worktrees are isolated under ~/.eksec_worktrees/<namespace>/
+// When a namespace is set, worktrees are isolated under ~/.nairi_worktrees/<namespace>/
 // to prevent multiple nairid instances on the same machine from interfering with each other.
 // If AGENT_EXEC_USER is set (managed mode), worktrees are stored in that user's home
 // directory to ensure they persist on the mounted volume.
 func (g *GitUseCase) GetWorktreeBasePath() (string, error) {
-	return g.worktreeBasePathIn(worktreesDirName)
+	home, err := agentHome()
+	if err != nil {
+		return "", err
+	}
+	inUse, _ := worktreeDirNames.inUse(home, g.namespace)
+	return filepath.Join(home, inUse, g.namespace), nil
 }
 
-func (g *GitUseCase) worktreeBasePathIn(dirName string) (string, error) {
-	var basePath string
-
-	// In managed mode, use the agent execution user's home for persistent storage
-	if execUser := os.Getenv("AGENT_EXEC_USER"); execUser != "" {
-		basePath = filepath.Join("/home", execUser, dirName)
-	} else {
-		// Default: use current user's home directory
-		homeDir, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("failed to get home directory: %w", err)
-		}
-		basePath = filepath.Join(homeDir, dirName)
+// NamespaceLockPath is the folder whose lock allows one nairid per namespace. It keeps the old name wherever the
+// worktrees are, because older versions lock that one.
+func (g *GitUseCase) NamespaceLockPath() (string, error) {
+	home, err := agentHome()
+	if err != nil {
+		return "", err
 	}
-
-	// Namespace the worktree directory to isolate per-instance state
-	if g.namespace != "" {
-		basePath = filepath.Join(basePath, g.namespace)
-	}
-
-	return basePath, nil
+	return filepath.Join(home, worktreeDirNames.old, g.namespace), nil
 }
 
-// WorktreeBasePaths is every folder this agent's worktrees may be in: GetWorktreeBasePath, then the one a later
-// release makes them in, which is there only after a rollback. The clean-ups delete in all of them, so the later
-// one counts only as a folder of its own, reached through no link: it could lead to the first one or to another
-// agent's.
+// WorktreeBasePaths is every folder this agent's worktrees may be in: GetWorktreeBasePath, then the one under the
+// other name, which holds the jobs from before an upgrade or a rollback. The clean-ups delete in all of them, so the
+// second one counts only as a folder of its own, reached through no link: it could lead to the first one or to
+// another agent's.
 func (g *GitUseCase) WorktreeBasePaths() ([]string, error) {
-	inUse, err := g.GetWorktreeBasePath()
+	home, err := agentHome()
 	if err != nil {
 		return nil, err
 	}
-	later, err := g.worktreeBasePathIn(laterWorktreesDirName)
-	if err != nil {
-		return nil, err
-	}
-	folders := []string{later}
-	if g.namespace != "" {
-		folders = append(folders, filepath.Dir(later))
-	}
-	for _, folder := range folders {
+	inUseName, otherName := worktreeDirNames.inUse(home, g.namespace)
+	inUse := filepath.Join(home, inUseName, g.namespace)
+	other := filepath.Join(home, otherName, g.namespace)
+	for _, folder := range []string{filepath.Join(home, otherName), other} {
 		if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
 			return []string{inUse}, nil
 		}
 	}
-	if isSameFolder(inUse, later) {
+	if isSameFolder(inUse, other) {
 		return []string{inUse}, nil
 	}
-	return []string{inUse, later}, nil
+	return []string{inUse, other}, nil
 }
 
 // isSameFolder says whether two paths lead to one folder on disk, through a link or a mount.
@@ -633,41 +620,19 @@ func (g *GitUseCase) PrepareForNewConversationWithWorktree(jobID, conversationHi
 	}
 	g.InstallPushGuard()
 
-	// Check if a worktree already exists for this jobID and clean it up
-	// This handles cases where start_conversation is sent multiple times for the same job
-	// (e.g., due to message retries or race conditions)
 	worktreeBasePath, err := g.GetWorktreeBasePath()
 	if err != nil {
 		log.Error("❌ Failed to get worktree base path: %v", err)
 		return "", "", fmt.Errorf("failed to get worktree base path: %w", err)
 	}
-
-	existingWorktreePath := filepath.Join(worktreeBasePath, jobID)
-	// A follow-up on a job the lost state forgot arrives here as a new conversation.
-	hold := g.appState.CleanupHold()
-	if hold != "" {
-		if err := g.keepExistingWorktree(existingWorktreePath); err != nil {
-			log.Error("❌ Failed to keep existing worktree for jobID %s: %v", jobID, err)
-			return "", "", fmt.Errorf("failed to keep existing worktree: %w", err)
-		}
+	basePaths, err := g.WorktreeBasePaths()
+	if err != nil {
+		return "", "", fmt.Errorf("failed to get the worktree base paths: %w", err)
 	}
-	if hold == "" && g.gitClient.WorktreeExists(existingWorktreePath) {
-		log.Warn("⚠️ Worktree already exists for jobID %s at %s - cleaning up before creating new one", jobID, existingWorktreePath)
-
-		// Get the branch name from the existing worktree for cleanup
-		existingBranch, branchErr := g.gitClient.GetCurrentBranchInWorktree(existingWorktreePath)
-		if branchErr != nil {
-			log.Warn("⚠️ Failed to get branch name from existing worktree: %v", branchErr)
-			existingBranch = "" // Will skip branch deletion
+	for _, basePath := range basePaths {
+		if err := g.clearExistingWorktree(jobID, filepath.Join(basePath, jobID)); err != nil {
+			return "", "", err
 		}
-
-		// Clean up the existing worktree
-		if cleanupErr := g.CleanupJobWorktree(existingWorktreePath, existingBranch); cleanupErr != nil {
-			log.Error("❌ Failed to cleanup existing worktree for jobID %s: %v", jobID, cleanupErr)
-			return "", "", fmt.Errorf("failed to cleanup existing worktree: %w", cleanupErr)
-		}
-
-		log.Info("✅ Successfully cleaned up existing worktree for jobID %s", jobID)
 	}
 
 	// Generate random branch name
@@ -945,6 +910,37 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 	}
 
 	log.Info("✅ Successfully cleaned up job worktree: %s", worktreePath)
+	return nil
+}
+
+// clearExistingWorktree makes room for a new worktree of jobID where an earlier one still is.
+// This handles cases where start_conversation is sent multiple times for the same job
+// (e.g., due to message retries or race conditions)
+func (g *GitUseCase) clearExistingWorktree(jobID, path string) error {
+	// A follow-up on a job the lost state forgot arrives here as a new conversation.
+	if g.appState.CleanupHold() != "" {
+		if err := g.keepExistingWorktree(path); err != nil {
+			log.Error("❌ Failed to keep existing worktree for jobID %s: %v", jobID, err)
+			return fmt.Errorf("failed to keep existing worktree: %w", err)
+		}
+		return nil
+	}
+	if !g.gitClient.WorktreeExists(path) {
+		return nil
+	}
+	log.Warn("⚠️ Worktree already exists for jobID %s at %s - cleaning up before creating new one", jobID, path)
+
+	// Get the branch name from the existing worktree for cleanup
+	branch, err := g.gitClient.GetCurrentBranchInWorktree(path)
+	if err != nil {
+		log.Warn("⚠️ Failed to get branch name from existing worktree: %v", err)
+		branch = "" // Will skip branch deletion
+	}
+	if err := g.CleanupJobWorktree(path, branch); err != nil {
+		log.Error("❌ Failed to cleanup existing worktree for jobID %s: %v", jobID, err)
+		return fmt.Errorf("failed to cleanup existing worktree: %w", err)
+	}
+	log.Info("✅ Successfully cleaned up existing worktree for jobID %s", jobID)
 	return nil
 }
 

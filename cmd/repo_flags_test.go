@@ -693,7 +693,7 @@ func TestRepoFlags_AJobGetsAJobFolderMadeFromTheFolders(t *testing.T) {
 	}
 	done()
 
-	if want := filepath.Join(os.Getenv("HOME"), ".eksec_jobs", "github.com__acme__api", "job_1"); folder != want {
+	if want := filepath.Join(os.Getenv("HOME"), ".nairi_jobs", "github.com__acme__api", "job_1"); folder != want {
 		t.Errorf("the job folder is %s, want %s", folder, want)
 	}
 	if len(repos) != 2 || repos[0].ClonePath != api || repos[1].ClonePath != web ||
@@ -726,7 +726,7 @@ func TestRepoFlags_AJobGetsAJobFolderMadeFromTheFolders(t *testing.T) {
 func TestRepoFlags_AFolderWhereNairidDeletesFoldersStopsTheStart(t *testing.T) {
 	g, parent := repoFlagsTest(t)
 	api := g.githubRepo(t, parent, "acme/api")
-	inside := g.githubRepo(t, filepath.Join(os.Getenv("HOME"), ".eksec_worktrees"), "acme/web")
+	inside := g.githubRepo(t, filepath.Join(os.Getenv("HOME"), ".nairi_worktrees"), "acme/web")
 	folders, err := checkRepoFolders([]string{api, inside}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -739,7 +739,7 @@ func TestRepoFlags_AFolderWhereNairidDeletesFoldersStopsTheStart(t *testing.T) {
 	err = guardRepoFolders(start.gitUseCase, folders)
 
 	want := "the --repo folders cannot hold jobs: the clone of acme/web may not be in " +
-		filepath.Join(os.Getenv("HOME"), ".eksec_worktrees") + ", where nairid deletes folders"
+		filepath.Join(os.Getenv("HOME"), ".nairi_worktrees") + ", where nairid deletes folders"
 	if err == nil || err.Error() != want {
 		t.Errorf("got %v\nwant %s", err, want)
 	}
@@ -1218,7 +1218,7 @@ func TestRepoFlags_ARefusedStartWithAJobToRecoverChangesNoFolder(t *testing.T) {
 			return d
 		}},
 		{"inside a folder where nairid deletes folders", func(t *testing.T, g *recordingGit, p string, d []string) []string {
-			return fourth(d, g.clonedRepo(t, filepath.Join(os.Getenv("HOME"), ".eksec_worktrees"), "acme/docs3"))
+			return fourth(d, g.clonedRepo(t, filepath.Join(os.Getenv("HOME"), ".nairi_worktrees"), "acme/docs3"))
 		}},
 		{"a home repo on gitlab.com", func(t *testing.T, g *recordingGit, p string, d []string) []string {
 			flags := slices.Clone(d)
@@ -1306,7 +1306,7 @@ func ownView(t *testing.T, g *recordingGit, dir string) string {
 		}
 	}
 	for _, block := range strings.Split(run("worktree", "list", "--porcelain"), "\n\n") {
-		if !strings.Contains(block, ".eksec_jobs") {
+		if !strings.Contains(block, ".nairi_jobs") {
 			view.WriteString(block + "\n\n")
 		}
 	}

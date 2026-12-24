@@ -27,17 +27,22 @@ func TestDefaultConfigDir(t *testing.T) {
 		setUp func(t *testing.T, current, legacy string)
 		want  string
 	}{
-		{"fresh install", func(*testing.T, string, string) {}, "eksecd"},
+		{"fresh install", func(*testing.T, string, string) {}, "nairid"},
 		{"old folder only", func(t *testing.T, _, legacy string) { folder(t, legacy) }, "eksecd"},
 		{"new folder only", func(t *testing.T, current, _ string) { folder(t, current) }, "nairid"},
 		{"a leftover of 0.0.90 beside the old folder", func(t *testing.T, current, legacy string) {
 			folder(t, current)
 			folder(t, legacy)
 		}, "eksecd"},
-		{"rolled back after the move", func(t *testing.T, current, legacy string) {
+		{"moved", func(t *testing.T, current, legacy string) {
 			folder(t, current)
 			link(t, "nairid", legacy)
 		}, "nairid"},
+		{"moved, and the folder was deleted since", func(t *testing.T, _, legacy string) { link(t, "nairid", legacy) }, "nairid"},
+		{"a move that stopped before the swap", func(t *testing.T, current, legacy string) {
+			folder(t, legacy)
+			link(t, "nairid", current)
+		}, "eksecd"},
 		{"the new name links to the old folder", func(t *testing.T, current, legacy string) {
 			folder(t, legacy)
 			link(t, "eksecd", current)

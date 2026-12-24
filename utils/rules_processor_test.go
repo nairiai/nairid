@@ -110,7 +110,7 @@ Write tests.`
 func TestGetRuleFiles_EmptyDirectory(t *testing.T) {
 	// Create temporary nairid rules directory
 	tempDir := t.TempDir()
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(rulesDir, 0755); err != nil {
 		t.Fatalf("Failed to create rules directory: %v", err)
@@ -135,7 +135,7 @@ func TestGetRuleFiles_EmptyDirectory(t *testing.T) {
 func TestGetRuleFiles_WithMarkdownFiles(t *testing.T) {
 	// Create temporary nairid rules directory
 	tempDir := t.TempDir()
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(rulesDir, 0755); err != nil {
 		t.Fatalf("Failed to create rules directory: %v", err)
@@ -229,7 +229,7 @@ func TestClaudeCodeRulesProcessor_WithRules(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -289,7 +289,7 @@ func TestClaudeCodeRulesProcessor_RemovesStaleRules(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 	claudeRulesDir := filepath.Join(tempDir, ".claude", "rules")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
@@ -372,7 +372,7 @@ func TestOpenCodeRulesProcessor_WithRules(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(workDir, 0755); err != nil {
 		t.Fatalf("Failed to create work directory: %v", err)
@@ -473,7 +473,7 @@ func TestOpenCodeRulesProcessor_CleansOldArtifacts(t *testing.T) {
 	// Create temporary directories
 	tempDir := t.TempDir()
 	workDir := filepath.Join(tempDir, "workspace")
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 	opencodeRulesDir := filepath.Join(tempDir, ".config", "opencode", "rules")
 	opencodeConfigDir := filepath.Join(tempDir, ".config", "opencode")
 
@@ -562,7 +562,7 @@ func TestCodexRulesProcessor_NoRules(t *testing.T) {
 
 func TestCodexRulesProcessor_WithRules(t *testing.T) {
 	tempDir := t.TempDir()
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(rulesDir, 0755); err != nil {
 		t.Fatalf("Failed to create rules directory: %v", err)
@@ -633,7 +633,7 @@ Write tests for everything.`
 func TestCodexRulesProcessor_WithTargetHomeDir(t *testing.T) {
 	tempDir := t.TempDir()
 	targetHome := filepath.Join(tempDir, "target-home")
-	rulesDir := filepath.Join(tempDir, ".config", "eksecd", "rules")
+	rulesDir := filepath.Join(tempDir, ".config", "nairid", "rules")
 
 	if err := os.MkdirAll(rulesDir, 0755); err != nil {
 		t.Fatalf("Failed to create rules directory: %v", err)

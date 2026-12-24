@@ -23,22 +23,6 @@ import (
 // ErrDiskAlmostFull means a job's folders were not made because the disk is almost full. Nothing was made.
 var ErrDiskAlmostFull = errors.New("the disk is almost full, so the job's folders were not made")
 
-// jobFoldersDirName sits next to .eksec_worktrees, never in it: the clean-up there deletes every folder that
-// has no .git, and a job folder has none. No earlier version of nairid writes to it.
-const jobFoldersDirName = ".eksec_jobs"
-
-// worktreesDirName holds the worktrees of jobs with one repo, as GetWorktreeBasePath makes them.
-const worktreesDirName = ".eksec_worktrees"
-
-// A later release makes new job folders and worktrees under these names. This one makes nothing there; it only
-// goes on with, and cleans up, what is there after a rollback.
-const (
-	laterJobFoldersDirName = ".nairi_jobs"
-	laterWorktreesDirName  = ".nairi_worktrees"
-)
-
-var allJobFoldersDirNames = []string{jobFoldersDirName, laterJobFoldersDirName}
-
 // JobFolderFiles names the files nairid itself puts at the top of a job folder, next to the owner folders. The
 // clean-up counts one as safe to lose only while it holds what nairid wrote.
 var JobFolderFiles = []string{claudeRulesFile, agentsRulesFile}
@@ -57,7 +41,7 @@ type AgentRepo struct {
 }
 
 // JobFolders lays out the jobs of an agent with two or more repos: <root>/<job id>/<owner>/<repo>, a fresh
-// worktree of each repo's clone, where root is <home>/.eksec_jobs/<namespace>. Make one per agent, at start,
+// worktree of each repo's clone, where root is <home>/.nairi_jobs/<namespace>. Make one per agent, at start,
 // after the spare-folder pool.
 //
 // Locks, so that two jobs cannot wait on each other: a clone lock is always taken alone, never while mu or
@@ -68,6 +52,7 @@ type AgentRepo struct {
 // pool's two instead, its repo lock to fetch or prune and its branch lock to add a worktree or delete a branch,
 // because the pool resets that clone and makes branches in it.
 type JobFolders struct {
+	dirName         string // the one of jobFolderDirNames new job folders go in
 	home            string
 	namespace       string
 	root            string
@@ -104,34 +89,23 @@ func withLock(lock sync.Locker, step func() error) error {
 	return step()
 }
 
-// jobFoldersHome is the home the job folders go in: the agent user's in managed mode, as for worktrees.
-func jobFoldersHome() (string, error) {
-	if execUser := clients.AgentExecUser(); execUser != "" {
-		return filepath.Join(agentHomesDir, execUser), nil
-	}
-	return os.UserHomeDir()
-}
-
-// JobFoldersRoot is the folder the job folders of this agent go in, <home>/.eksec_jobs/<namespace>.
+// JobFoldersRoot is the folder the job folders of this agent go in, <home>/.nairi_jobs/<namespace>.
 func (g *GitUseCase) JobFoldersRoot() (string, error) {
-	home, err := jobFoldersHome()
+	roots, err := g.AllJobFoldersRoots()
 	if err != nil {
-		return "", fmt.Errorf("failed to get the home folder for job folders: %w", err)
+		return "", err
 	}
-	return filepath.Join(home, jobFoldersDirName, g.namespace), nil
+	return roots[0], nil
 }
 
-// AllJobFoldersRoots is JobFoldersRoot, then the root a later release uses.
+// AllJobFoldersRoots is JobFoldersRoot, then the root under the other name.
 func (g *GitUseCase) AllJobFoldersRoots() ([]string, error) {
-	home, err := jobFoldersHome()
+	home, err := agentHome()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the home folder for job folders: %w", err)
 	}
-	var roots []string
-	for _, dirName := range allJobFoldersDirNames {
-		roots = append(roots, filepath.Join(home, dirName, g.namespace))
-	}
-	return roots, nil
+	inUse, other := jobFolderDirNames.inUse(home, g.namespace)
+	return []string{filepath.Join(home, inUse, g.namespace), filepath.Join(home, other, g.namespace)}, nil
 }
 
 // NewJobFolders sets up the job folders of an agent with these repos, home first. It writes nothing.
@@ -148,14 +122,16 @@ func (g *GitUseCase) NewJobFolders(repos []AgentRepo) (*JobFolders, error) {
 	if !repoContext.IsRepoMode || filepath.Clean(repos[0].ClonePath) != homeClone {
 		return nil, errors.New("the first repo must be the home repo, the one nairid was started in")
 	}
-	home, err := jobFoldersHome()
+	home, err := agentHome()
 	if err != nil {
 		return nil, fmt.Errorf("failed to get the home folder for job folders: %w", err)
 	}
+	dirName, _ := jobFolderDirNames.inUse(home, g.namespace)
 	folders := &JobFolders{
+		dirName:         dirName,
 		home:            home,
 		namespace:       g.namespace,
-		root:            filepath.Join(home, jobFoldersDirName, g.namespace),
+		root:            filepath.Join(home, dirName, g.namespace),
 		appState:        g.appState,
 		diskUsedPercent: utils.DiskUsedPercent,
 		making:          make(map[string]bool),
@@ -224,9 +200,7 @@ func foldersNairidDeletesIn(home string) ([]string, error) {
 		return nil, fmt.Errorf("failed to resolve the home folder %s: %w", home, err)
 	}
 	var folders []string
-	for _, name := range []string{
-		jobFoldersDirName, worktreesDirName, laterJobFoldersDirName, laterWorktreesDirName,
-	} {
+	for _, name := range slices.Concat(jobFolderDirNames.all(), worktreeDirNames.all()) {
 		folders = append(folders, filepath.Join(home, name), filepath.Join(resolvedHome, name))
 		if resolved, err := filepath.EvalSymlinks(filepath.Join(home, name)); err == nil {
 			folders = append(folders, resolved)
@@ -235,7 +209,7 @@ func foldersNairidDeletesIn(home string) ([]string, error) {
 	return folders, nil
 }
 
-// checkRootPath refuses any root but <home>/.eksec_jobs/<namespace>: never empty, /, the home folder or a
+// checkRootPath refuses any root but <home>/<a name of job folders>/<namespace>: never empty, /, the home folder or a
 // folder nairid does not own.
 func (f *JobFolders) checkRootPath() error {
 	if !filepath.IsAbs(f.home) || filepath.Clean(f.home) != f.home || filepath.Dir(f.home) == f.home {
@@ -245,7 +219,7 @@ func (f *JobFolders) checkRootPath() error {
 		strings.IndexFunc(f.namespace, notAllowedInRepoName) >= 0 || isWindowsDeviceName(f.namespace) {
 		return fmt.Errorf("refusing job folders for the namespace %q", f.namespace)
 	}
-	if want := filepath.Join(f.home, jobFoldersDirName, f.namespace); f.root != want {
+	if want := filepath.Join(f.home, f.dirName, f.namespace); f.root != want || !slices.Contains(jobFolderDirNames.all(), f.dirName) {
 		return fmt.Errorf("refusing %q as the root of the job folders, which is %s", f.root, want)
 	}
 	return nil
@@ -255,10 +229,10 @@ func (f *JobFolders) checkRootPath() error {
 // anything but a plain folder at any level stops it. It returns the root and its path with the home folder's
 // own links resolved. A root that does not exist gives fs.ErrNotExist.
 func (f *JobFolders) openJobsRoot() (*os.Root, string, error) {
-	return f.openJobsRootIn(jobFoldersDirName)
+	return f.openJobsRootIn(f.dirName)
 }
 
-// openJobsRootIn is openJobsRoot for one of allJobFoldersDirNames.
+// openJobsRootIn is openJobsRoot for one of jobFolderDirNames.
 func (f *JobFolders) openJobsRootIn(dirName string) (*os.Root, string, error) {
 	if err := f.checkRootPath(); err != nil {
 		return nil, "", err
@@ -506,7 +480,7 @@ func (f *JobFolders) removeMadeFolder(jobID string, made []models.JobRepo) error
 				continue
 			}
 			if f.personsClones {
-				errs = append(errs, f.forgetJobWorktrees(clone, jobFoldersDirName, []string{jobID}))
+				errs = append(errs, f.forgetJobWorktrees(clone, f.dirName, []string{jobID}))
 				continue
 			}
 			errs = append(errs,
@@ -618,7 +592,7 @@ func (f *JobFolders) CleanupOrphanedJobFolders() error {
 	ctx, cancel := context.WithTimeout(context.Background(), JobFolderCleanupTimeLimit)
 	defer cancel()
 	var errs []error
-	for _, dirName := range allJobFoldersDirNames {
+	for _, dirName := range jobFolderDirNames.all() {
 		errs = append(errs, f.cleanupOrphanedJobFoldersIn(ctx, dirName))
 	}
 	return errors.Join(errs...)
@@ -932,7 +906,7 @@ func (f *JobFolders) ownedLocked(rootPath, name string) bool {
 
 func (f *JobFolders) ownedBySavedJob(rootPath, name string) bool {
 	folders := []string{filepath.Join(rootPath, name)}
-	for _, dirName := range allJobFoldersDirNames {
+	for _, dirName := range jobFolderDirNames.all() {
 		folders = append(folders, filepath.Join(f.home, dirName, f.namespace, name))
 	}
 	for _, job := range f.appState.GetAllJobs() {

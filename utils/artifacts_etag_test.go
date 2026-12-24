@@ -11,7 +11,7 @@ const (
 	testSetup   = "backend=http://127.0.0.1 agent=ag_123 key=0000 gateway=true stdio_only=true"
 )
 
-var testLocations = []string{"~/.config/eksecd/rules/style.md", "~/.config/eksecd/mcp/servers.json"}
+var testLocations = []string{"~/.config/nairid/rules/style.md", "~/.config/nairid/mcp/servers.json"}
 
 // downloadTestArtifacts writes a rule and an MCP config the way a full download does and records it.
 func downloadTestArtifacts(t *testing.T) (rule, mcp string) {
@@ -19,8 +19,8 @@ func downloadTestArtifacts(t *testing.T) (rule, mcp string) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", "")
-	rule = filepath.Join(home, ".config", "eksecd", "rules", "style.md")
-	mcp = filepath.Join(home, ".config", "eksecd", "mcp", "servers.json")
+	rule = filepath.Join(home, ".config", "nairid", "rules", "style.md")
+	mcp = filepath.Join(home, ".config", "nairid", "mcp", "servers.json")
 	writeTestFile(t, rule, "Use tabs.\n")
 	writeTestFile(t, mcp, `{"mcpServers":{}}`)
 	if err := RememberArtifactsETag(testVersion, testSetup, `"etag_1"`, testLocations); err != nil {
@@ -122,7 +122,7 @@ func TestKeptArtifacts_ReadsAnEarlierReleasesRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", "")
-	writeTestFile(t, filepath.Join(home, ".config", "eksecd", "artifacts-etag.json"),
+	writeTestFile(t, filepath.Join(home, ".config", "nairid", "artifacts-etag.json"),
 		`{"key":"nairid=0.0.148 `+testSetup+`","etag":"\"etag_1\"","files":[]}`)
 
 	if err := KeptArtifacts(testSetup); err != nil {
@@ -137,23 +137,23 @@ func TestKeptArtifacts_ReadsAnEarlierReleasesRecord(t *testing.T) {
 // The record holds full paths, so it must still match after the folder changed its name, either way.
 func TestKeptArtifacts_AfterTheConfigFolderWasRenamed(t *testing.T) {
 	rule, _ := downloadTestArtifacts(t)
-	eksecd := filepath.Dir(filepath.Dir(rule))
-	nairid := filepath.Join(filepath.Dir(eksecd), "nairid")
-	if err := os.Rename(eksecd, nairid); err != nil {
+	nairid := filepath.Dir(filepath.Dir(rule))
+	eksecd := filepath.Join(filepath.Dir(nairid), "eksecd")
+	if err := os.Rename(nairid, eksecd); err != nil {
 		t.Fatal(err)
 	}
 	if err := KeptArtifacts(testSetup); err != nil {
-		t.Errorf("moved to nairid: %v", err)
+		t.Errorf("moved to eksecd: %v", err)
 	}
 
 	if err := RememberArtifactsETag(testVersion, testSetup, `"etag_1"`, testLocations); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Rename(nairid, eksecd); err != nil {
+	if err := os.Rename(eksecd, nairid); err != nil {
 		t.Fatal(err)
 	}
 	if err := KeptArtifacts(testSetup); err != nil {
-		t.Errorf("moved back to eksecd: %v", err)
+		t.Errorf("moved to nairid: %v", err)
 	}
 }
 
@@ -168,7 +168,7 @@ func TestArtifactsETag_NoArtifactsRecordedNeedsEmptyFolders(t *testing.T) {
 		t.Fatalf("ArtifactsETag() = %q with no artifact folders, want the recorded ETag", got)
 	}
 
-	writeTestFile(t, filepath.Join(home, ".config", "eksecd", "skills", "left-over.zip"), "zip")
+	writeTestFile(t, filepath.Join(home, ".config", "nairid", "skills", "left-over.zip"), "zip")
 	if got := ArtifactsETag(testVersion, testSetup); got != "" {
 		t.Errorf("ArtifactsETag() = %q with a skill nairid did not download, want none", got)
 	}

@@ -19,8 +19,8 @@ func TestCleanupOrphanedJobFolders_NeverWaitsOnAFIFO(t *testing.T) {
 		fifo    func(f *jobFoldersFixture, folder string, repos []models.JobRepo) string
 		keepJob bool
 	}{
-		{".eksec_jobs", func(f *jobFoldersFixture, _ string, _ []models.JobRepo) string {
-			return filepath.Join(f.home, ".eksec_jobs")
+		{".nairi_jobs", func(f *jobFoldersFixture, _ string, _ []models.JobRepo) string {
+			return filepath.Join(f.home, ".nairi_jobs")
 		}, false},
 		{"the root", func(f *jobFoldersFixture, _ string, _ []models.JobRepo) string { return f.root() }, false},
 		{"a job folder", func(f *jobFoldersFixture, _ string, _ []models.JobRepo) string {
@@ -78,7 +78,7 @@ func TestOpenJobsRoot_FollowsNoLinkPutInPlaceOfALevelAfterItWasChecked(t *testin
 	_, repos, done := f.makeJobFolder(t, folders, "job_1")
 	f.pushJobBranches(t, repos)
 	done()
-	jobs := filepath.Join(f.home, ".eksec_jobs")
+	jobs := filepath.Join(f.home, ".nairi_jobs")
 	elsewhere := filepath.Join(f.home, "elsewhere")
 	victim := filepath.Join(elsewhere, "backend-bot", "job_v", "victim.txt")
 	writeFileIn(t, victim, "the user's file")
@@ -104,9 +104,9 @@ func TestOpenJobsRoot_FollowsNoLinkPutInPlaceOfALevelAfterItWasChecked(t *testin
 		t.Fatal(err)
 	}
 	swap()
-	if opened, err := openDirIn(home, ".eksec_jobs"); err == nil {
+	if opened, err := openDirIn(home, ".nairi_jobs"); err == nil {
 		_ = opened.Close()
-		t.Error("the walk opened .eksec_jobs after it became a link")
+		t.Error("the walk opened .nairi_jobs after it became a link")
 	}
 	_ = home.Close()
 	unswap()
@@ -122,7 +122,7 @@ func TestOpenJobsRoot_FollowsNoLinkPutInPlaceOfALevelAfterItWasChecked(t *testin
 		t.Fatal(err)
 	}
 	if !pathExists(victim) {
-		t.Error("a removal through an opened root followed a link put in place of .eksec_jobs since")
+		t.Error("a removal through an opened root followed a link put in place of .nairi_jobs since")
 	}
 }
 
@@ -140,11 +140,11 @@ func TestOpenCheckedDir_RefusesALinkPutInPlaceBetweenTheCheckAndTheOpen(t *testi
 		t.Fatal(err)
 	}
 	defer func() { _ = home.Close() }()
-	jobs := filepath.Join(f.home, ".eksec_jobs")
+	jobs := filepath.Join(f.home, ".nairi_jobs")
 	elsewhere := filepath.Join(f.home, "elsewhere")
 	writeFileIn(t, filepath.Join(elsewhere, "backend-bot", "job_v", "victim.txt"), "the user's file")
 
-	checked, err := home.Lstat(".eksec_jobs")
+	checked, err := home.Lstat(".nairi_jobs")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +159,12 @@ func TestOpenCheckedDir_RefusesALinkPutInPlaceBetweenTheCheckAndTheOpen(t *testi
 		_ = os.Rename(jobs+".real", jobs)
 	}()
 
-	opened, err := openCheckedDir(".eksec_jobs", checked, func(dirOnly string) (*os.Root, error) {
-		return home.OpenRoot(".eksec_jobs" + dirOnly)
+	opened, err := openCheckedDir(".nairi_jobs", checked, func(dirOnly string) (*os.Root, error) {
+		return home.OpenRoot(".nairi_jobs" + dirOnly)
 	})
 	if err == nil {
 		_ = opened.Close()
-		t.Error("the walk opened the folder a link put in place of .eksec_jobs after it was checked")
+		t.Error("the walk opened the folder a link put in place of .nairi_jobs after it was checked")
 	}
 }
 

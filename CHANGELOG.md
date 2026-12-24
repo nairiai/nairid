@@ -1,3 +1,21 @@
+## [v0.0.154] - 2026-12-24
+
+Second of two releases for the rename of nairid's folders from eksecd to nairid. This one uses the new names. Nothing has to be changed by hand.
+
+### Improvements
+
+- At start nairid moves `~/.config/eksecd` to `~/.config/nairid` and leaves a link at the old name, so scripts, prompts and older versions that use the old path keep working. The same goes for `/tmp/eksecd/attachments`, now `/tmp/nairid/attachments`
+- New job worktrees go in `~/.nairi_worktrees` and new job folders in `~/.nairi_jobs`. Existing ones stay where they are until their jobs end, and the clean-ups cover both
+- Daemon logs are named `nairid-*.log`. The old `eksecd-*.log` files are still removed after 7 days
+
+### Upgrade and rollback
+
+- nairid keeps using the old config folder, and logs why, while another nairid runs on the machine, when the folder is a mounted volume, and where the system can't swap two names in one step, such as on Windows. It tries again at each start. A folder set with `NAIRI_CONFIG_DIR` or `EKSEC_CONFIG_DIR` is never moved
+- New worktrees and job folders stay under the old names where those are a mounted volume or a link
+- A leftover `~/.config/nairid` from 0.0.90 beside `~/.config/eksecd` is renamed to `~/.config/nairid.set-aside-<number>`. Nothing in it is used, and nairid never deletes it
+- Commands that don't follow links, such as `find ~/.config/eksecd` or `find /tmp/eksecd/attachments`, find nothing at the old paths. End the path with a slash, or use the new one
+- To go back, use 0.0.153 or 0.0.152: they find the config, worktrees and job folders under the new names, and continue their jobs. Older versions don't continue or clean up work in `~/.nairi_worktrees` and `~/.nairi_jobs`
+
 ## [v0.0.153] - 2026-12-24
 
 Includes everything in v0.0.152, which was only published as a pre-release. Read its rollback note below too.

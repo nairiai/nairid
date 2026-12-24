@@ -12,15 +12,53 @@ import (
 	"nairid/models"
 )
 
-// These cover a rollback: a later release made worktrees and job folders under ~/.nairi_*, and this one runs again.
+// These cover an upgrade: an older release made worktrees and job folders under ~/.eksec_*, and jobs still use them.
 
-func (f cleanupHoldFixture) laterBase(t *testing.T) string {
-	t.Helper()
-	later := filepath.Join(filepath.Dir(f.base), ".nairi_worktrees")
-	if err := os.MkdirAll(later, 0o755); err != nil {
+func TestDirNames_InUse(t *testing.T) {
+	names := dirNames{old: ".eksec_x", new: ".nairi_x"}
+	for name, tt := range map[string]struct {
+		setUp func(t *testing.T, home string)
+		want  string
+	}{
+		"fresh":      {func(*testing.T, string) {}, names.new},
+		"old folder": {func(t *testing.T, home string) { writeFileIn(t, filepath.Join(home, names.old, "a", "j", "f"), "") }, names.new},
+		"old name is a link": {func(t *testing.T, home string) {
+			replaceWithNewLink(t, filepath.Join(home, names.old), t.TempDir())
+		}, names.old},
+		"the agent's folder in it is a link": {func(t *testing.T, home string) {
+			replaceWithNewLink(t, filepath.Join(home, names.old, "a"), t.TempDir())
+		}, names.old},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			tt.setUp(t, home)
+			if inUse, other := names.inUse(home, "a"); inUse != tt.want || other == inUse {
+				t.Errorf("inUse = %s, other = %s, want %s in use", inUse, other, tt.want)
+			}
+		})
+	}
+}
+
+// A follow-up the lost state forgot starts as a new conversation, also when its worktree is in the old folder.
+func TestClearExistingWorktree_InTheOldFolder(t *testing.T) {
+	f := newCleanupHoldFixture(t)
+	f.base = f.oldBase(t)
+	path, _ := f.addJobWorktree(t, "job_1", "nairid/old")
+	if err := f.gitUseCase.clearExistingWorktree("job_1", path); err != nil {
 		t.Fatal(err)
 	}
-	return later
+	if pathExists(path) {
+		t.Error("the old worktree of the restarted job was kept beside the new one")
+	}
+}
+
+func (f cleanupHoldFixture) oldBase(t *testing.T) string {
+	t.Helper()
+	old := filepath.Join(filepath.Dir(f.base), ".eksec_worktrees")
+	if err := os.MkdirAll(old, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return old
 }
 
 func (f cleanupHoldFixture) trackJob(t *testing.T, jobID, path, branch string) {
@@ -32,10 +70,10 @@ func (f cleanupHoldFixture) trackJob(t *testing.T, jobID, path, branch string) {
 	}
 }
 
-func TestCleanupOrphanedWorktrees_InTheLaterFolder(t *testing.T) {
+func TestCleanupOrphanedWorktrees_InTheOldFolder(t *testing.T) {
 	f := newCleanupHoldFixture(t)
 	spareHere, _ := f.addJobWorktree(t, "pool-here", "nairid/pool-ready-here")
-	f.base = f.laterBase(t)
+	f.base = f.oldBase(t)
 	_, liveWork := f.addJobWorktree(t, "job_live", "nairid/live")
 	orphan, _ := f.addJobWorktree(t, "job_ended", "nairid/ended")
 	spareThere, _ := f.addJobWorktree(t, "pool-there", "nairid/pool-ready-there")
@@ -58,23 +96,23 @@ func TestCleanupOrphanedWorktrees_InTheLaterFolder(t *testing.T) {
 
 // Seen under its other name, every live worktree would look like no job's and be deleted.
 func TestCleanupOrphanedWorktrees_BothNamesAreOneFolder(t *testing.T) {
-	for _, linked := range []string{".nairi_worktrees", ".eksec_worktrees"} {
-		for _, saved := range []string{".nairi_worktrees", ".eksec_worktrees"} {
+	for _, linked := range []string{".eksec_worktrees", ".nairi_worktrees"} {
+		for _, saved := range []string{".eksec_worktrees", ".nairi_worktrees"} {
 			t.Run(linked+" is a link, the job is saved in "+saved, func(t *testing.T) {
 				f := newCleanupHoldFixture(t)
 				home := filepath.Dir(f.base)
 				path, work := f.addJobWorktree(t, "job_live", "nairid/live")
 				spare, _ := f.addJobWorktree(t, "pool-1", "nairid/pool-ready-1")
 				f.trackJob(t, "job_live", filepath.Join(home, saved, filepath.Base(path)), "nairid/live")
-				later := filepath.Join(home, ".nairi_worktrees")
-				if linked == ".eksec_worktrees" {
-					if err := os.Rename(f.base, later); err != nil {
+				old := filepath.Join(home, ".eksec_worktrees")
+				if linked == ".nairi_worktrees" {
+					if err := os.Rename(f.base, old); err != nil {
 						t.Fatal(err)
 					}
-					replaceWithNewLink(t, f.base, later)
-					f.repairWorktrees(t, later)
+					replaceWithNewLink(t, f.base, old)
+					f.repairWorktrees(t, old)
 				} else {
-					replaceWithNewLink(t, later, f.base)
+					replaceWithNewLink(t, old, f.base)
 				}
 
 				f.runAllCleanup(t)
@@ -112,11 +150,12 @@ func (f cleanupHoldFixture) repairWorktrees(t *testing.T, base string) {
 	}
 }
 
-// Agent a must not clean up agent b's worktrees through a link in the later folder: b's jobs are not in a's state.
-func TestCleanupOrphanedWorktrees_LaterFolderLinksToAnotherAgent(t *testing.T) {
+// Agent a must not clean up agent b's worktrees through a link under the name not in use: b's jobs are not in a's
+// state. The old name is in use here, as a link to a volume.
+func TestCleanupOrphanedWorktrees_OtherFolderLinksToAnotherAgent(t *testing.T) {
 	for name, link := range map[string]func(home string) (string, string){
 		"the agent's folder": func(home string) (string, string) {
-			return filepath.Join(home, ".nairi_worktrees", "a"), filepath.Join(home, ".eksec_worktrees", "b")
+			return filepath.Join(home, ".nairi_worktrees", "a"), filepath.Join(home, ".nairi_worktrees", "b")
 		},
 		"the folder above": func(home string) (string, string) {
 			return filepath.Join(home, ".nairi_worktrees"), filepath.Join(home, "elsewhere")
@@ -126,6 +165,10 @@ func TestCleanupOrphanedWorktrees_LaterFolderLinksToAnotherAgent(t *testing.T) {
 			f := newCleanupHoldFixture(t)
 			home := filepath.Dir(f.base)
 			f.gitUseCase.SetNamespace("a")
+			if err := os.RemoveAll(f.base); err != nil {
+				t.Fatal(err)
+			}
+			replaceWithNewLink(t, filepath.Join(home, ".eksec_worktrees"), t.TempDir())
 			path, target := link(home)
 			othersJob := filepath.Join(target, "job_b")
 			if name == "the folder above" {
@@ -147,7 +190,7 @@ func TestCleanupOrphanedWorktrees_LaterFolderLinksToAnotherAgent(t *testing.T) {
 // where nairid runs nor from the path it was reached by.
 func TestCleanupStaleJobWorktrees_KeepsAWorktreeWithARelativeLink(t *testing.T) {
 	for _, homeIsALink := range []bool{false, true} {
-		for _, dirName := range []string{".eksec_worktrees", ".nairi_worktrees"} {
+		for _, dirName := range []string{".nairi_worktrees", ".eksec_worktrees"} {
 			t.Run(fmt.Sprintf("%s, home is a link: %v", dirName, homeIsALink), func(t *testing.T) {
 				f := newCleanupHoldFixture(t)
 				home := filepath.Dir(f.base)
@@ -198,10 +241,10 @@ func makeGitLinkRelative(t *testing.T, worktree string) {
 	}
 }
 
-// moveToLaterRoot puts a job folder where a later release would have made it.
-func (f *jobFoldersFixture) moveToLaterRoot(t *testing.T, folder string, repos []models.JobRepo) (string, []models.JobRepo) {
+// moveToOldRoot puts a job folder where an older release would have made it.
+func (f *jobFoldersFixture) moveToOldRoot(t *testing.T, folder string, repos []models.JobRepo) (string, []models.JobRepo) {
 	t.Helper()
-	moved := filepath.Join(f.home, ".nairi_jobs", "backend-bot", filepath.Base(folder))
+	moved := filepath.Join(f.home, ".eksec_jobs", "backend-bot", filepath.Base(folder))
 	movedRepos := slices.Clone(repos)
 	for i, repo := range repos {
 		inside, err := filepath.Rel(folder, repo.WorktreePath)
@@ -225,19 +268,19 @@ func (f *jobFoldersFixture) moveToLaterRoot(t *testing.T, folder string, repos [
 	return moved, movedRepos
 }
 
-func TestJobFolders_InTheLaterRoot(t *testing.T) {
+func TestJobFolders_InTheOldRoot(t *testing.T) {
 	f := newJobFoldersFixture(t)
 	folders := f.jobFolders(t)
-	inLaterRoot := func(jobID string) (string, []models.JobRepo) {
+	inOldRoot := func(jobID string) (string, []models.JobRepo) {
 		folder, repos, done := f.makeJobFolder(t, folders, jobID)
 		done()
-		return f.moveToLaterRoot(t, folder, repos)
+		return f.moveToOldRoot(t, folder, repos)
 	}
-	live, liveRepos := inLaterRoot("j_live")
+	live, liveRepos := inOldRoot("j_live")
 	f.saveJob(t, "j_live", live, liveRepos)
-	ended, endedRepos := inLaterRoot("j_ended")
+	ended, endedRepos := inOldRoot("j_ended")
 	f.pushJobBranches(t, endedRepos)
-	unsaved, unsavedRepos := inLaterRoot("j_unsaved")
+	unsaved, unsavedRepos := inOldRoot("j_unsaved")
 	f.pushJobBranches(t, unsavedRepos)
 	writeFileIn(t, filepath.Join(unsavedRepos[0].WorktreePath, "work.txt"), "not on GitHub")
 
@@ -265,10 +308,10 @@ func TestJobFolders_ForgetsWorktreesOnlyInTheRootItCleaned(t *testing.T) {
 	folders.personsClones = true
 	folder, repos, done := f.makeJobFolder(t, folders, "j1")
 	done()
-	_, repos = f.moveToLaterRoot(t, folder, repos)
+	_, repos = f.moveToOldRoot(t, folder, repos)
 
 	for _, clone := range folders.clones {
-		if err := folders.forgetJobWorktrees(clone, jobFoldersDirName, []string{"j1"}); err != nil {
+		if err := folders.forgetJobWorktrees(clone, folders.dirName, []string{"j1"}); err != nil {
 			t.Fatal(err)
 		}
 	}

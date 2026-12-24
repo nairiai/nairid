@@ -3,10 +3,12 @@ package utils
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/gofrs/flock"
 )
@@ -68,7 +70,7 @@ func NewDirLock(path string) (*DirLock, error) {
 	// Get system temp directory
 	tempDir := os.TempDir()
 
-	// Create eksecd subdirectory in temp
+	// The old name stays: the lock keeps out other versions of nairid only when all of them take the same file.
 	eksecdTempDir := filepath.Join(tempDir, "eksecd")
 	if err := os.MkdirAll(eksecdTempDir, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create eksecd temp directory: %w", err)
@@ -88,12 +90,17 @@ func NewDirLock(path string) (*DirLock, error) {
 }
 
 // ErrDirLocked means another process holds the lock of the directory.
-var ErrDirLocked = errors.New("another eksecd instance is already running in this path")
+var ErrDirLocked = errors.New("another nairid instance is already running in this path")
 
 // TryLock attempts to acquire the directory lock
 // Returns nil if successful, error if lock is already held or other error occurs
 func (dl *DirLock) TryLock() error {
 	locked, err := dl.lockFile.TryLock()
+	if err == nil && !locked {
+		// Another nairid may be in OtherInstanceRunning, which holds each lock for a moment.
+		time.Sleep(100 * time.Millisecond)
+		locked, err = dl.lockFile.TryLock()
+	}
 	if err != nil {
 		return fmt.Errorf("failed to try lock: %w", err)
 	}
@@ -128,4 +135,35 @@ func (dl *DirLock) Unlock() error {
 // GetLockPath returns the path to the lock file (for debugging/testing)
 func (dl *DirLock) GetLockPath() string {
 	return dl.lockPath
+}
+
+// OtherInstanceRunning gives an error when another nairid with the same temp folder may be running, in any folder:
+// when some lock other than dl is held, or can't be checked.
+func (dl *DirLock) OtherInstanceRunning() error {
+	dir := filepath.Dir(dl.lockPath)
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("failed to look for other nairid instances: %w", err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		if path == dl.lockPath || filepath.Ext(path) != ".lock" {
+			continue
+		}
+		lock := flock.New(path, flock.SetFlag(os.O_RDONLY))
+		free, err := lock.TryRLock()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("failed to check for another nairid instance: %w", err)
+		}
+		if !free {
+			return fmt.Errorf("another nairid is running, which holds %s", path)
+		}
+		if err := lock.Unlock(); err != nil {
+			return fmt.Errorf("failed to let go of %s: %w", path, err)
+		}
+	}
+	return nil
 }

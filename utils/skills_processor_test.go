@@ -491,15 +491,15 @@ func findSubstring(s, substr string) bool {
 }
 
 func TestGetSkillFiles(t *testing.T) {
-	// Create a temporary directory to simulate ~/.config/eksecd/skills/
+	// Create a temporary directory to simulate ~/.config/nairid/skills/
 	tmpDir := t.TempDir()
 
 	// Override the home directory for testing
 	originalHome := os.Getenv("HOME")
 	t.Setenv("HOME", tmpDir)
 
-	// Create the .config/eksecd/skills structure
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	// Create the .config/nairid/skills structure
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	if err := os.MkdirAll(eksecdSkillsDir, 0755); err != nil {
 		t.Fatalf("Failed to create skills directory: %v", err)
 	}
@@ -674,7 +674,7 @@ func TestClaudeCodeSkillsProcessor_MacOSZip(t *testing.T) {
 	_ = os.Unsetenv("AGENT_EXEC_USER")
 
 	tmpDir := t.TempDir()
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	claudeSkillsDir := filepath.Join(tmpDir, ".claude", "skills")
 
 	originalHome := os.Getenv("HOME")
@@ -742,7 +742,7 @@ func TestClaudeCodeSkillsProcessor_MacOSZip(t *testing.T) {
 func TestClaudeCodeSkillsProcessor_Integration(t *testing.T) {
 	// Create temporary directories
 	tmpDir := t.TempDir()
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	claudeSkillsDir := filepath.Join(tmpDir, ".claude", "skills")
 
 	// Override home directory
@@ -794,7 +794,7 @@ func TestClaudeCodeSkillsProcessor_Integration(t *testing.T) {
 func TestOpenCodeSkillsProcessor_Integration(t *testing.T) {
 	// Create temporary directories
 	tmpDir := t.TempDir()
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	opencodeSkillsDir := filepath.Join(tmpDir, ".config", "opencode", "skill")
 
 	// Override home directory
@@ -852,7 +852,7 @@ func TestOpenCodeSkillsProcessor_Integration(t *testing.T) {
 
 func TestCodexSkillsProcessor_Integration(t *testing.T) {
 	tmpDir := t.TempDir()
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	codexSkillsDir := filepath.Join(tmpDir, ".codex", "skills")
 
 	originalHome := os.Getenv("HOME")
@@ -897,7 +897,7 @@ func TestCodexSkillsProcessor_Integration(t *testing.T) {
 
 func TestCodexSkillsProcessor_WithRootDirectory(t *testing.T) {
 	tmpDir := t.TempDir()
-	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "eksecd", "skills")
+	eksecdSkillsDir := filepath.Join(tmpDir, ".config", "nairid", "skills")
 	codexSkillsDir := filepath.Join(tmpDir, ".codex", "skills")
 
 	originalHome := os.Getenv("HOME")

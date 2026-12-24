@@ -22,7 +22,7 @@ func startMCPBesideEnvVars(t *testing.T, backend *fakeBackend) (*agentMCPStart, 
 
 func assertRuleDownloadedTo(t *testing.T, home string) {
 	t.Helper()
-	if _, err := os.Stat(filepath.Join(home, ".config", "eksecd", "rules", "style.md")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, ".config", "nairid", "rules", "style.md")); err != nil {
 		t.Errorf("expected the rule downloaded into %s: %v", home, err)
 	}
 }

@@ -49,6 +49,7 @@ type CmdRunner struct {
 	cliAgent        services.CLIAgent
 	appState        *models.AppState
 	rotatingWriter  *log.RotatingWriter
+	daemonLogsDir   string
 	envManager      *env.EnvManager
 	agentID         string
 	agentsApiClient *clients.AgentsApiClient
@@ -558,7 +559,7 @@ func (c *agentMCPConfig) refresh() error {
 	return nil
 }
 
-// processAgentRules processes rules from eksecd directory based on agent type
+// processAgentRules processes rules from nairid's config directory based on agent type
 // targetHomeDir specifies the home directory to deploy rules to.
 // If empty, uses the current user's home directory.
 func processAgentRules(agentType, workDir, targetHomeDir string) error {
@@ -584,7 +585,7 @@ func processAgentRules(agentType, workDir, targetHomeDir string) error {
 	return nil
 }
 
-// processMCPConfigs processes MCP configs from eksecd directory based on agent type
+// processMCPConfigs processes MCP configs from nairid's config directory based on agent type
 // targetHomeDir specifies the home directory to deploy configs to.
 // If empty, uses the current user's home directory.
 func processMCPConfigs(agentType, workDir, targetHomeDir string, mcpSetup agentMCPSetup) error {
@@ -619,7 +620,7 @@ func newMCPProcessor(agentType, workDir string, mcpSetup agentMCPSetup) (utils.M
 	return nil, fmt.Errorf("unknown agent type: %s", agentType)
 }
 
-// processSkills processes skills from eksecd directory based on agent type
+// processSkills processes skills from nairid's config directory based on agent type
 // targetHomeDir specifies the home directory to deploy skills to.
 // If empty, uses the current user's home directory.
 func processSkills(agentType, targetHomeDir string) error {
@@ -1172,6 +1173,11 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		if err := clients.EnsureWorktreeBaseDir(worktreeBasePath); err != nil {
 			log.Warn("⚠️ Failed to prepare worktree base directory: %v", err)
 		}
+		if basePaths, err := gitUseCase.WorktreeBasePaths(); err == nil && len(basePaths) > 1 {
+			if err := clients.EnsureWorktreeBaseDir(basePaths[1]); err != nil {
+				log.Warn("⚠️ Failed to prepare the worktree directory under its other name: %v", err)
+			}
+		}
 
 		worktreePool = usecases.NewWorktreePool(
 			gitUseCase.GetGitClient(),
@@ -1352,6 +1358,9 @@ func main() {
 			fmt.Fprintf(os.Stderr, "Warning: Failed to release directory lock: %v\n", unlockErr)
 		}
 	}()
+
+	// Before anything reads or writes there.
+	moveRenamedDirs(dirLock)
 
 	// Determine permission mode based on flag
 	permissionMode := "acceptEdits"
@@ -1859,16 +1868,27 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 	}
 }
 
+// moveRenamedDirs moves nairid's folders from their old eksecd names to the new ones. One that can't move now stays
+// in use under its old name.
+func moveRenamedDirs(dirLock *utils.DirLock) {
+	if err := env.MoveDefaultConfigDir(dirLock.OtherInstanceRunning); err != nil {
+		log.Warn("⚠️ The config folder is not fully moved to its new name: %v", err)
+	}
+	if err := env.AttachmentsDir.Move(dirLock.OtherInstanceRunning); err != nil {
+		log.Warn("⚠️ The attachments folder is not fully moved to its new name: %v", err)
+	}
+}
+
 // acquireNamespaceLock creates and acquires a lock on the worktree namespace directory.
 // Returns the lock (caller must defer Unlock), or nil if the lock could not be created
-// (e.g., GetWorktreeBasePath failed). Returns an error if another instance holds the lock.
+// (e.g., NamespaceLockPath failed). Returns an error if another instance holds the lock.
 func acquireNamespaceLock(cr *CmdRunner) (*utils.DirLock, error) {
-	worktreeBasePath, err := cr.gitUseCase.GetWorktreeBasePath()
+	path, err := cr.gitUseCase.NamespaceLockPath()
 	if err != nil {
 		return nil, nil // non-fatal: can't determine path, skip locking
 	}
 
-	lock, err := utils.NewDirLock(worktreeBasePath)
+	lock, err := utils.NewDirLock(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create namespace lock: %w", err)
 	}
@@ -1898,8 +1918,11 @@ func (cr *CmdRunner) setupProgramLogging() (string, error) {
 		logsDir = filepath.Join(configDir, "logs")
 	}
 
+	cr.daemonLogsDir = logsDir
+
 	if !log.FilesEnabled() {
 		log.RemoveExpiredFiles(logsDir, daemonLogPrefix+"-", ".log", "", time.Now())
+		log.RemoveExpiredFiles(logsDir, oldDaemonLogPrefix+"-", ".log", "", time.Now())
 		return "", nil
 	}
 
@@ -1963,7 +1986,10 @@ func (cr *CmdRunner) startPingRoutine(ctx context.Context, socketClient *socket.
 }
 
 // daemonLogPrefix starts the name of each daemon log file.
-const daemonLogPrefix = "eksecd"
+const daemonLogPrefix = "nairid"
+
+// oldDaemonLogPrefix starts the names of the daemon logs older versions left.
+const oldDaemonLogPrefix = "eksecd"
 
 // sessionLogPrefixes start the names of the CLI session logs to remove when log files are off. cursor-session- stays
 // after the Cursor harness went, so its old logs, which hold prompts, are still removed.
@@ -2016,6 +2042,10 @@ func (cr *CmdRunner) cleanupEndedJobs(reportUnsupported *bool) {
 		cr.removeWhatEndedJobsLeft(reportUnsupported)
 	}
 
+	if cr.daemonLogsDir != "" {
+		expired := time.Now().AddDate(0, 0, -log.FileRetentionDays)
+		log.RemoveExpiredFiles(cr.daemonLogsDir, oldDaemonLogPrefix+"-", ".log", "", expired)
+	}
 	if err := cr.cliAgent.CleanupOldLogs(log.FileRetentionDays); err != nil {
 		log.Warn("⚠️ Periodic session log cleanup failed: %v", err)
 	}
