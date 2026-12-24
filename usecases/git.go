@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -560,8 +561,9 @@ func (g *GitUseCase) worktreeBasePathIn(dirName string) (string, error) {
 }
 
 // WorktreeBasePaths is every folder this agent's worktrees may be in: GetWorktreeBasePath, then the one a later
-// release makes them in, which is there only after a rollback. A second name for the first folder is left out:
-// its worktrees would look like no job's.
+// release makes them in, which is there only after a rollback. The clean-ups delete in all of them, so the later
+// one counts only as a folder of its own, reached through no link: it could lead to the first one or to another
+// agent's.
 func (g *GitUseCase) WorktreeBasePaths() ([]string, error) {
 	inUse, err := g.GetWorktreeBasePath()
 	if err != nil {
@@ -571,12 +573,26 @@ func (g *GitUseCase) WorktreeBasePaths() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	inUseInfo, inUseErr := os.Stat(inUse)
-	laterInfo, laterErr := os.Stat(later)
-	if inUseErr == nil && laterErr == nil && os.SameFile(inUseInfo, laterInfo) {
+	folders := []string{later}
+	if g.namespace != "" {
+		folders = append(folders, filepath.Dir(later))
+	}
+	for _, folder := range folders {
+		if info, err := os.Lstat(folder); err != nil || !info.IsDir() {
+			return []string{inUse}, nil
+		}
+	}
+	if isSameFolder(inUse, later) {
 		return []string{inUse}, nil
 	}
 	return []string{inUse, later}, nil
+}
+
+// isSameFolder says whether two paths lead to one folder on disk, through a link or a mount.
+func isSameFolder(a, b string) bool {
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	return aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo)
 }
 
 // GetMaxConcurrency returns the max concurrency setting from environment
@@ -1029,9 +1045,11 @@ func (g *GitUseCase) cleanupOrphanedWorktreesIn(worktreeBasePath string, poolIsH
 	// Get all tracked jobs
 	trackedJobs := g.appState.GetAllJobs()
 	trackedWorktrees := make(map[string]bool)
+	var trackedPaths []string // the state may name a worktree by another path than the one scanned here
 	for _, jobData := range trackedJobs {
 		if jobData.WorktreePath != "" {
 			trackedWorktrees[jobData.WorktreePath] = true
+			trackedPaths = append(trackedPaths, jobData.WorktreePath)
 		}
 	}
 
@@ -1050,7 +1068,9 @@ func (g *GitUseCase) cleanupOrphanedWorktreesIn(worktreeBasePath string, poolIsH
 		}
 
 		worktreePath := filepath.Join(worktreeBasePath, entry.Name())
-		if !trackedWorktrees[worktreePath] {
+		if !trackedWorktrees[worktreePath] && !slices.ContainsFunc(trackedPaths, func(tracked string) bool {
+			return isSameFolder(tracked, worktreePath)
+		}) {
 			log.Info("🗑️ Found orphaned worktree: %s", worktreePath)
 
 			// Remove the worktree via git first

@@ -2,8 +2,10 @@ package usecases
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"nairid/models"
@@ -13,14 +15,11 @@ import (
 
 func (f cleanupHoldFixture) laterBase(t *testing.T) string {
 	t.Helper()
-	paths, err := f.gitUseCase.WorktreeBasePaths()
-	if err != nil {
+	later := filepath.Join(filepath.Dir(f.base), ".nairi_worktrees")
+	if err := os.MkdirAll(later, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 2 || paths[0] != f.base {
-		t.Fatalf("WorktreeBasePaths = %q, want %s and the later one", paths, f.base)
-	}
-	return paths[1]
+	return later
 }
 
 func (f cleanupHoldFixture) trackJob(t *testing.T, jobID, path, branch string) {
@@ -56,25 +55,121 @@ func TestCleanupOrphanedWorktrees_InTheLaterFolder(t *testing.T) {
 	}
 }
 
-// Seen under its second name, every live worktree would look like no job's and be deleted.
+// Seen under its other name, every live worktree would look like no job's and be deleted.
 func TestCleanupOrphanedWorktrees_BothNamesAreOneFolder(t *testing.T) {
+	for _, linked := range []string{".nairi_worktrees", ".eksec_worktrees"} {
+		for _, saved := range []string{".nairi_worktrees", ".eksec_worktrees"} {
+			t.Run(linked+" is a link, the job is saved in "+saved, func(t *testing.T) {
+				f := newCleanupHoldFixture(t)
+				home := filepath.Dir(f.base)
+				path, work := f.addJobWorktree(t, "job_live", "nairid/live")
+				spare, _ := f.addJobWorktree(t, "pool-1", "nairid/pool-ready-1")
+				f.trackJob(t, "job_live", filepath.Join(home, saved, filepath.Base(path)), "nairid/live")
+				later := filepath.Join(home, ".nairi_worktrees")
+				if linked == ".eksec_worktrees" {
+					if err := os.Rename(f.base, later); err != nil {
+						t.Fatal(err)
+					}
+					replaceWithNewLink(t, f.base, later)
+					f.repairWorktrees(t, later)
+				} else {
+					replaceWithNewLink(t, later, f.base)
+				}
+
+				f.runAllCleanup(t)
+
+				for _, kept := range []string{work, spare} {
+					if !pathExists(kept) {
+						t.Errorf("%s was deleted", kept)
+					}
+				}
+			})
+		}
+	}
+}
+
+func replaceWithNewLink(t *testing.T, path, target string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f cleanupHoldFixture) repairWorktrees(t *testing.T, base string) {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(base, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", append([]string{"worktree", "repair"}, paths...)...)
+	cmd.Dir = f.mainRepo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git worktree repair: %v: %s", err, out)
+	}
+}
+
+// Agent a must not clean up agent b's worktrees through a link in the later folder: b's jobs are not in a's state.
+func TestCleanupOrphanedWorktrees_LaterFolderLinksToAnotherAgent(t *testing.T) {
+	for name, link := range map[string]func(home string) (string, string){
+		"the agent's folder": func(home string) (string, string) {
+			return filepath.Join(home, ".nairi_worktrees", "a"), filepath.Join(home, ".eksec_worktrees", "b")
+		},
+		"the folder above": func(home string) (string, string) {
+			return filepath.Join(home, ".nairi_worktrees"), filepath.Join(home, "elsewhere")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newCleanupHoldFixture(t)
+			home := filepath.Dir(f.base)
+			f.gitUseCase.SetNamespace("a")
+			path, target := link(home)
+			othersJob := filepath.Join(target, "job_b")
+			if name == "the folder above" {
+				othersJob = filepath.Join(target, "a", "job_b")
+			}
+			writeFileIn(t, filepath.Join(othersJob, "work.txt"), "b's work")
+			replaceWithNewLink(t, path, target)
+
+			f.runAllCleanup(t)
+
+			if !pathExists(filepath.Join(othersJob, "work.txt")) {
+				t.Error("another agent's work was deleted")
+			}
+		})
+	}
+}
+
+// git writes such links with worktree.useRelativePaths. They count from the worktree, not from where nairid runs.
+func TestCleanupStaleJobWorktrees_KeepsAWorktreeWithARelativeLink(t *testing.T) {
 	f := newCleanupHoldFixture(t)
-	later := f.laterBase(t)
-	path, work := f.addJobWorktree(t, "job_live", "nairid/live")
-	spare, _ := f.addJobWorktree(t, "pool-1", "nairid/pool-ready-1")
-	f.trackJob(t, "job_live", path, "nairid/live")
-	if err := os.MkdirAll(filepath.Dir(later), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(f.base, later); err != nil {
-		t.Fatal(err)
-	}
-
-	f.runAllCleanup(t)
-
-	for _, kept := range []string{work, spare} {
-		if !pathExists(kept) {
-			t.Errorf("%s was deleted", kept)
+	for _, base := range []string{f.base, f.laterBase(t)} {
+		f.base = base
+		path, work := f.addJobWorktree(t, "job_"+filepath.Base(base)[1:6], "nairid/live-"+filepath.Base(base)[1:6])
+		link := filepath.Join(path, ".git")
+		content, err := os.ReadFile(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gitDir := strings.TrimSpace(strings.TrimPrefix(string(content), "gitdir: "))
+		realPath, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		relative, err := filepath.Rel(realPath, gitDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(link, []byte("gitdir: "+relative+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.gitUseCase.CleanupStaleJobWorktrees(); err != nil {
+			t.Fatal(err)
+		}
+		if !pathExists(work) {
+			t.Errorf("the work in %s was deleted", path)
 		}
 	}
 }

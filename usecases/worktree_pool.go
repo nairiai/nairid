@@ -753,6 +753,9 @@ func cleanupStaleJobWorktreesIn(basePath string) error {
 			}
 
 			gitdirPath := strings.TrimPrefix(gitdirLine, "gitdir: ")
+			if !filepath.IsAbs(gitdirPath) { // as git writes it with worktree.useRelativePaths
+				gitdirPath = filepath.Join(wtPath, gitdirPath)
+			}
 
 			// Check if the referenced gitdir exists
 			if _, err := os.Stat(gitdirPath); os.IsNotExist(err) {
