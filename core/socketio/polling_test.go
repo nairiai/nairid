@@ -288,23 +288,20 @@ func TestStuckPauseClosesSocket(t *testing.T) {
 
 func TestUpgradeAndRoundTrip(t *testing.T) {
 	io := ioserver.NewServer(nil, nil)
-	err := io.On("connection", func(clients ...any) {
-		client, ok := clients[0].(*ioserver.Socket)
-		if !ok {
-			return
-		}
+	// As middleware, since "connection" fires only after the client has connected and may already have sent its echo.
+	io.Use(func(client *ioserver.Socket, next func(*ioserver.ExtendedError)) {
 		_ = client.On("echo", func(args ...any) {
 			if ack, ok := args[len(args)-1].(func([]any, error)); ok {
 				ack(args[:len(args)-1], nil)
 			}
 		})
+		next(nil)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	srv := httptest.NewServer(io.ServeHandler(nil))
 	t.Cleanup(func() {
 		io.Close(nil)
+		// The server leaves some requests of closed sessions unanswered, and Close would wait for them.
+		srv.CloseClientConnections()
 		srv.Close()
 	})
 
