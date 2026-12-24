@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"nairid/core"
 	"nairid/core/log"
 	"nairid/models"
+	"nairid/utils"
 )
 
 // OutgoingMessage represents a message to be sent via Socket.IO or HTTP
@@ -23,6 +25,8 @@ type OutgoingMessage struct {
 	Data  any
 	// outboxID is set when the message is persisted in the outbox and must be removed once delivered.
 	outboxID string
+	// waitsForFiles is set when the outbox entry still has files to upload.
+	waitsForFiles bool
 }
 
 // outboxStore persists replies so a container restart cannot lose them before delivery.
@@ -35,6 +39,11 @@ type outboxStore interface {
 const (
 	outboxRetryInterval = 60 * time.Second
 	outboxMaxBackoff    = 10 * time.Minute
+	// reconnectSpread keeps the agents a backend restart cut off from all sending at once.
+	reconnectSpread = 10 * time.Second
+	// maxUploadFailures counts only tries while connected, so an outage never costs a reply its file. With the
+	// backoff between them, a broken upload holds a reply back for about 3 minutes.
+	maxUploadFailures = 3
 )
 
 // httpSubmitter sends messages via the HTTP API (for testability).
@@ -68,6 +77,7 @@ type MessageSender struct {
 	kick          chan struct{}
 	done          chan struct{}
 	idleReporter  *IdleReporter
+	unsentFiles   *utils.UnsentFiles
 }
 
 // Compile-time interface assertions
@@ -129,6 +139,11 @@ func (ms *MessageSender) SetOutbox(store outboxStore) {
 	ms.outbox = store
 }
 
+// SetUnsentFiles sets where the files of undelivered replies wait. Must be called before Run.
+func (ms *MessageSender) SetUnsentFiles(files *utils.UnsentFiles) {
+	ms.unsentFiles = files
+}
+
 // SetIdleReporter tells r when the outbox gains or loses a reply. Must be called before Run.
 func (ms *MessageSender) SetIdleReporter(r *IdleReporter) {
 	ms.idleReporter = r
@@ -159,7 +174,24 @@ func (ms *MessageSender) processQueue() {
 	log.Info("📤 MessageSender: Queue closed, exiting")
 }
 
+// Reconnected resends the undelivered replies soon, past their backoff, instead of when that ends.
+func (ms *MessageSender) Reconnected() {
+	if ms.outbox == nil || len(ms.outbox.GetAllOutboxMessages()) == 0 {
+		return
+	}
+	time.AfterFunc(rand.N(reconnectSpread), func() {
+		if !ms.connectionState.IsConnected() {
+			return
+		}
+		ms.pendingMu.Lock()
+		clear(ms.retryAt)
+		ms.pendingMu.Unlock()
+		ms.kickRetrier()
+	})
+}
+
 func (ms *MessageSender) runOutboxRetrier() {
+	ms.removeLeftoverFiles()
 	ms.resendOutbox()
 	ticker := time.NewTicker(outboxRetryInterval)
 	defer ticker.Stop()
@@ -188,9 +220,9 @@ func (ms *MessageSender) send(msg OutgoingMessage) {
 		ms.sendHTTPWithRetry(msg)
 		return
 	}
-	if ms.waitsBehindOlder(msg.outboxID) {
-		// The retrier sends it after its job's older replies, so this loop never waits on them.
-		log.Info("📤 MessageSender: Outbox message %s waits for older replies of its job", msg.outboxID)
+	if msg.waitsForFiles || ms.waitsBehindOlder(msg.outboxID) {
+		// The retrier sends it after its files and its job's older replies, so this loop never waits on them.
+		log.Info("📤 MessageSender: Outbox message %s waits for its files or older replies of its job", msg.outboxID)
 		ms.settleOutbox(msg.outboxID, false)
 		ms.kickRetrier()
 		return
@@ -320,6 +352,11 @@ func (ms *MessageSender) settleOutbox(id string, delivered bool) {
 		if err := ms.outbox.RemoveOutboxMessage(id); err != nil {
 			log.Warn("⚠️ MessageSender: Failed to remove delivered message %s from outbox: %v", id, err)
 		}
+		if ms.unsentFiles != nil {
+			if err := ms.unsentFiles.Remove(id); err != nil {
+				log.Warn("⚠️ MessageSender: Failed to remove the files of delivered message %s: %v", id, err)
+			}
+		}
 		ms.idleReporter.Changed()
 	}
 	ms.pendingMu.Lock()
@@ -382,6 +419,10 @@ func (ms *MessageSender) resendEntry(entry models.OutboxMessage) bool {
 	if !ms.retryDue(entry.ID) || !ms.markPending(entry.ID) {
 		return false
 	}
+	if err := ms.uploadFiles(&entry); err != nil {
+		ms.settleAttempt(OutgoingMessage{outboxID: entry.ID}, err)
+		return false
+	}
 	var data models.BaseMessage
 	if err := json.Unmarshal(entry.Data, &data); err != nil {
 		log.Error("❌ MessageSender: Dropping unreadable outbox message %s: %v", entry.ID, err)
@@ -390,6 +431,66 @@ func (ms *MessageSender) resendEntry(entry models.OutboxMessage) bool {
 	}
 	log.Info("📤 MessageSender: Resending outbox message %s (queued %s)", entry.ID, entry.QueuedAt.Format(time.RFC3339))
 	return ms.deliverOnce(OutgoingMessage{Event: entry.Event, Data: data, outboxID: entry.ID})
+}
+
+// uploadFiles uploads the files entry still waits for and stores each result, so a restart never uploads one
+// twice. An error means the reply has to wait. A file that can't be uploaded leaves a note in the reply.
+func (ms *MessageSender) uploadFiles(entry *models.OutboxMessage) error {
+	for len(entry.Files) > 0 {
+		file := entry.Files[0]
+		attachmentID, err := ms.unsentFiles.Upload(entry.ID, file)
+		if utils.UploadCanSucceedLater(err) {
+			if !ms.connectionState.IsConnected() {
+				return fmt.Errorf("uploading %s: %w", file.Name, err)
+			}
+			file.Failures++
+			if file.Failures < maxUploadFailures {
+				entry.Files = append([]models.UnsentFile{file}, entry.Files[1:]...)
+				ms.storeEntry(*entry)
+				return fmt.Errorf("uploading %s: %w", file.Name, err)
+			}
+		}
+
+		var reply struct {
+			models.BaseMessage
+			Payload models.AssistantMessagePayload `json:"payload"`
+		}
+		if err := json.Unmarshal(entry.Data, &reply); err != nil {
+			return fmt.Errorf("reading the reply: %w", err)
+		}
+		if err != nil {
+			log.Warn("⚠️ MessageSender: Giving up on file %s of outbox message %s: %v", file.Name, entry.ID, err)
+			reply.Payload.Message += utils.MissingFileNote(file.Name, err)
+		} else {
+			reply.Payload.AttachmentIDs = append(reply.Payload.AttachmentIDs, attachmentID)
+		}
+		data, err := json.Marshal(reply)
+		if err != nil {
+			return fmt.Errorf("writing the reply: %w", err)
+		}
+		entry.Data, entry.Files = data, entry.Files[1:]
+		ms.storeEntry(*entry)
+	}
+	return nil
+}
+
+func (ms *MessageSender) storeEntry(entry models.OutboxMessage) {
+	if err := ms.outbox.AddOutboxMessage(entry); err != nil {
+		log.Warn("⚠️ MessageSender: Failed to store outbox message %s: %v", entry.ID, err)
+	}
+}
+
+func (ms *MessageSender) removeLeftoverFiles() {
+	if ms.outbox == nil || ms.unsentFiles == nil {
+		return
+	}
+	waiting := map[string]bool{}
+	for _, entry := range ms.outbox.GetAllOutboxMessages() {
+		waiting[entry.ID] = true
+	}
+	if err := ms.unsentFiles.RemoveLeftovers(func(id string) bool { return waiting[id] }); err != nil {
+		log.Warn("⚠️ MessageSender: Failed to remove leftover files: %v", err)
+	}
 }
 
 func outboxJobID(raw json.RawMessage) string {
@@ -575,13 +676,17 @@ func (ms *MessageSender) QueueMessage(event string, data any) {
 // QueueMessageWith is QueueMessage for a reply that must reach disk in one write with the caller's
 // own state. persist does that write and gets the outbox entry, nil when there is no outbox. A
 // failed write sends nothing: the disk still has the turn running, so a restart would answer again.
-func (ms *MessageSender) QueueMessageWith(event string, data any, persist func(entry *models.OutboxMessage) error) error {
+func (ms *MessageSender) QueueMessageWith(
+	event string, data any, files []models.UnsentFile, persist func(entry *models.OutboxMessage) error,
+) error {
 	log.Info("📥 MessageSender: Queueing message for event '%s'", event)
 	msg := OutgoingMessage{Event: event, Data: data}
 	entry := ms.newOutboxEntry(event, data)
 	if entry != nil {
 		ms.markPending(entry.ID)
+		entry.Files = files
 		msg.outboxID = entry.ID
+		msg.waitsForFiles = len(files) > 0
 	}
 	if err := persist(entry); err != nil {
 		ms.settleOutbox(msg.outboxID, false)

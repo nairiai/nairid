@@ -311,18 +311,17 @@ func (c *AgentsApiClient) UploadAttachment(fileName string, content io.Reader) (
 
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute request: %w", err)
+		return nil, fmt.Errorf("%w: %w", ErrRequestFailed, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusCreated {
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return nil, statusError(resp)
 	}
 
 	var uploadResp UploadAttachmentResponse
-	if err := json.NewDecoder(resp.Body).Decode(&uploadResp); err != nil {
-		return nil, fmt.Errorf("failed to decode response: %w", err)
+	if err := readJSON(resp, &uploadResp); err != nil {
+		return nil, err
 	}
 
 	return &uploadResp, nil

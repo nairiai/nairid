@@ -259,10 +259,36 @@ func (mh *MessageHandler) HandleMessage(msg models.BaseMessage) {
 // finishTurnWithReply stores the reply and the finished job in one write, then sends the reply.
 // After a crash either both are on disk and the reply goes out once, or neither is and the turn
 // runs again. The reply is sent even if the write fails, since memory holds the same state.
-func (mh *MessageHandler) finishTurnWithReply(job models.JobData, reply models.BaseMessage) error {
-	return mh.messageSender.QueueMessageWith("cc_message", reply, func(entry *models.OutboxMessage) error {
+func (mh *MessageHandler) finishTurnWithReply(
+	job models.JobData, reply models.BaseMessage, unsent []models.UnsentFile,
+) error {
+	return mh.messageSender.QueueMessageWith("cc_message", reply, unsent, func(entry *models.OutboxMessage) error {
 		return mh.appState.CompleteTurn(job, entry, time.Now())
 	})
+}
+
+// collectOutboundFiles uploads the files the turn left for its reply and empties the job's folder.
+func (mh *MessageHandler) collectOutboundFiles(jobID, replyID string) utils.OutboundFiles {
+	found, err := utils.ScanOutboundAttachments(jobID)
+	if err != nil {
+		log.Warn("Failed to scan outbound attachments for job %s: %v", jobID, err)
+		return utils.OutboundFiles{}
+	}
+	var files utils.OutboundFiles
+	if len(found) > 0 {
+		log.Info("Found %d outbound attachment(s) for job %s, uploading...", len(found), jobID)
+		files, err = utils.UploadOutboundAttachments(mh.agentsApiClient, mh.messageSender.unsentFiles, jobID, replyID)
+		if err != nil {
+			log.Warn("Failed to upload outbound attachments for job %s: %v", jobID, err)
+		} else {
+			log.Info("Uploaded %d outbound attachment(s) for job %s: %v", len(files.AttachmentIDs), jobID, files.AttachmentIDs)
+		}
+	}
+	// Also when only skipped entries were found, so they are not found and logged again next turn.
+	if err := utils.ClearOutboundAttachments(jobID); err != nil {
+		log.Warn("Failed to clear outbound attachments for job %s: %v", jobID, err)
+	}
+	return files
 }
 
 func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg models.BaseMessage) error {
@@ -585,39 +611,19 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		return fmt.Errorf("error starting %s session: %w", mh.claudeService.AgentName(), err)
 	}
 
-	// Upload outbound attachments if the agent produced any files
-	var attachmentIDs []string
-	outboundFiles, scanErr := utils.ScanOutboundAttachments(payload.JobID)
-	if scanErr != nil {
-		log.Warn("Failed to scan outbound attachments for job %s: %v", payload.JobID, scanErr)
-	} else if len(outboundFiles) > 0 {
-		log.Info("Found %d outbound attachment(s) for job %s, uploading...", len(outboundFiles), payload.JobID)
-		uploadedIDs, uploadErr := utils.UploadOutboundAttachments(mh.agentsApiClient, payload.JobID)
-		if uploadErr != nil {
-			log.Warn("Failed to upload outbound attachments for job %s: %v", payload.JobID, uploadErr)
-		} else {
-			attachmentIDs = uploadedIDs
-			log.Info("Uploaded %d outbound attachment(s) for job %s: %v", len(attachmentIDs), payload.JobID, attachmentIDs)
-		}
-	}
-	// Also when only skipped entries were found, so they are not found and logged again next turn.
-	if scanErr == nil {
-		if clearErr := utils.ClearOutboundAttachments(payload.JobID); clearErr != nil {
-			log.Warn("Failed to clear outbound attachments for job %s: %v", payload.JobID, clearErr)
-		}
-	}
-
 	// Send assistant response back first
+	assistantMsgID := core.NewID("msg")
+	outbound := mh.collectOutboundFiles(payload.JobID, assistantMsgID)
 	assistantPayload := models.AssistantMessagePayload{
 		JobID:              payload.JobID,
-		Message:            claudeResult.Output,
+		Message:            claudeResult.Output + outbound.Notes,
 		ProcessedMessageID: payload.ProcessedMessageID,
-		AttachmentIDs:      attachmentIDs,
+		AttachmentIDs:      outbound.AttachmentIDs,
 	}
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
 	assistantMsg := models.BaseMessage{
-		ID:      core.NewID("msg"),
+		ID:      assistantMsgID,
 		Type:    models.MessageTypeAssistantMessage,
 		Payload: assistantPayload,
 	}
@@ -648,11 +654,12 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if claudeResult.SessionID == "" {
 		completedJob.StartPayload = startPayload
 	}
-	if err := mh.finishTurnWithReply(completedJob, assistantMsg); err != nil {
+	if err := mh.finishTurnWithReply(completedJob, assistantMsg, outbound.Unsent); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)
 		return fmt.Errorf("failed to persist final job state: %w", err)
 	}
-	log.Info("🤖 Queued assistant response (message ID: %s, attachments: %d)", assistantMsg.ID, len(attachmentIDs))
+	log.Info("🤖 Queued assistant response (message ID: %s, attachments: %d, still to upload: %d)",
+		assistantMsg.ID, len(outbound.AttachmentIDs), len(outbound.Unsent))
 	log.Info("💾 Persisted final job state with completed status")
 
 	// runTurn acks the message and takes it off the recovery queue. Follow-ups waiting behind
@@ -995,39 +1002,19 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		return fmt.Errorf("error continuing %s session: %w", mh.claudeService.AgentName(), err)
 	}
 
-	// Upload outbound attachments if the agent produced any files
-	var outboundAttachmentIDs []string
-	outboundFiles, scanErr := utils.ScanOutboundAttachments(payload.JobID)
-	if scanErr != nil {
-		log.Warn("Failed to scan outbound attachments for job %s: %v", payload.JobID, scanErr)
-	} else if len(outboundFiles) > 0 {
-		log.Info("Found %d outbound attachment(s) for job %s, uploading...", len(outboundFiles), payload.JobID)
-		uploadedIDs, uploadErr := utils.UploadOutboundAttachments(mh.agentsApiClient, payload.JobID)
-		if uploadErr != nil {
-			log.Warn("Failed to upload outbound attachments for job %s: %v", payload.JobID, uploadErr)
-		} else {
-			outboundAttachmentIDs = uploadedIDs
-			log.Info("Uploaded %d outbound attachment(s) for job %s: %v", len(outboundAttachmentIDs), payload.JobID, outboundAttachmentIDs)
-		}
-	}
-	// Also when only skipped entries were found, so they are not found and logged again next turn.
-	if scanErr == nil {
-		if clearErr := utils.ClearOutboundAttachments(payload.JobID); clearErr != nil {
-			log.Warn("Failed to clear outbound attachments for job %s: %v", payload.JobID, clearErr)
-		}
-	}
-
 	// Send assistant response back first
+	assistantMsgID := core.NewID("msg")
+	outbound := mh.collectOutboundFiles(payload.JobID, assistantMsgID)
 	assistantPayload := models.AssistantMessagePayload{
 		JobID:              payload.JobID,
-		Message:            claudeResult.Output,
+		Message:            claudeResult.Output + outbound.Notes,
 		ProcessedMessageID: payload.ProcessedMessageID,
-		AttachmentIDs:      outboundAttachmentIDs,
+		AttachmentIDs:      outbound.AttachmentIDs,
 	}
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
 	assistantMsg := models.BaseMessage{
-		ID:      core.NewID("msg"),
+		ID:      assistantMsgID,
 		Type:    models.MessageTypeAssistantMessage,
 		Payload: assistantPayload,
 	}
@@ -1056,11 +1043,12 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
 		LastTurnAt:         time.Now(),
 	}
-	if err := mh.finishTurnWithReply(completedJob, assistantMsg); err != nil {
+	if err := mh.finishTurnWithReply(completedJob, assistantMsg, outbound.Unsent); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)
 		return fmt.Errorf("failed to persist final job state: %w", err)
 	}
-	log.Info("🤖 Queued assistant response (message ID: %s, attachments: %d)", assistantMsg.ID, len(outboundAttachmentIDs))
+	log.Info("🤖 Queued assistant response (message ID: %s, attachments: %d, still to upload: %d)",
+		assistantMsg.ID, len(outbound.AttachmentIDs), len(outbound.Unsent))
 	log.Info("💾 Persisted final job state with completed status")
 
 	// runTurn acks the message and takes it off the recovery queue. Follow-ups waiting behind

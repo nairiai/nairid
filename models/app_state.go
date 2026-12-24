@@ -236,6 +236,15 @@ type OutboxMessage struct {
 	Event    string          `json:"event"`
 	Data     json.RawMessage `json:"data"`
 	QueuedAt time.Time       `json:"queued_at"`
+	// Files are uploaded before the reply is sent. nairid keeps their content on disk until then.
+	Files []UnsentFile `json:"files,omitempty"`
+}
+
+// UnsentFile is a file of a reply whose upload failed and is tried again.
+type UnsentFile struct {
+	Name     string `json:"name"`
+	StoredAs string `json:"stored_as"` // its name in the reply's folder of unsent files
+	Failures int    `json:"failures,omitempty"`
 }
 
 // PersistedState represents the state that gets persisted to disk

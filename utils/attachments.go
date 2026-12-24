@@ -15,6 +15,7 @@ import (
 	"nairid/clients"
 	"nairid/core/env"
 	"nairid/core/log"
+	"nairid/models"
 )
 
 // DetermineFileExtensionFromMagicBytes inspects the first few bytes of content
@@ -257,36 +258,54 @@ func ScanOutboundAttachments(jobID string) ([]string, error) {
 	return paths, nil
 }
 
-// UploadOutboundAttachments scans the outbound attachments directory for a job,
-// uploads each regular file to the backend, and returns the attachment IDs.
-func UploadOutboundAttachments(client *clients.AgentsApiClient, jobID string) ([]string, error) {
+// OutboundFiles is what became of the files a turn left for its reply.
+type OutboundFiles struct {
+	AttachmentIDs []string
+	Unsent        []models.UnsentFile // kept on disk, to upload before the reply is sent
+	Notes         string              // for the reply: the files it will not have
+}
+
+// UploadOutboundAttachments scans the outbound attachments directory for a job and uploads each regular file
+// to the backend. A file whose upload may work later is kept in unsent for the reply.
+func UploadOutboundAttachments(
+	client *clients.AgentsApiClient, unsent *UnsentFiles, jobID, replyID string,
+) (OutboundFiles, error) {
+	var files OutboundFiles
 	folder, _, err := openOutboundFolder(jobID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to scan outbound attachments: %w", err)
+		return files, fmt.Errorf("failed to scan outbound attachments: %w", err)
 	}
 	defer func() { _ = folder.Close() }()
 
 	names, _, err := regularFileNames(folder)
 	if err != nil {
-		return nil, fmt.Errorf("failed to scan outbound attachments: %w", err)
+		return files, fmt.Errorf("failed to scan outbound attachments: %w", err)
 	}
 
-	var attachmentIDs []string
-	for _, name := range names {
-		resp, err := uploadRegularFile(client, folder, name)
+	for number, name := range names {
+		resp, err := uploadRegularFile(client, folder, name, name)
+		if err == nil {
+			files.AttachmentIDs = append(files.AttachmentIDs, resp.AttachmentID)
+			continue
+		}
+		if UploadCanSucceedLater(err) {
+			log.Warn("\u26a0\ufe0f Outbound attachment %s not uploaded, trying again before the reply is sent: %v", name, err)
+			var kept models.UnsentFile
+			if kept, err = unsent.keep(folder, name, replyID, number); err == nil {
+				files.Unsent = append(files.Unsent, kept)
+				continue
+			}
+		}
 		var tooLarge *fileTooLargeError
 		if errors.As(err, &tooLarge) {
 			log.Warn("Skipping outbound attachment %s: %v", name, tooLarge)
-			continue
-		}
-		if err != nil {
+		} else {
 			log.Warn("\u26a0\ufe0f Failed to upload outbound attachment %s: %v", name, err)
-			continue
 		}
-		attachmentIDs = append(attachmentIDs, resp.AttachmentID)
+		files.Notes += MissingFileNote(name, err)
 	}
 
-	return attachmentIDs, nil
+	return files, nil
 }
 
 // openOutboundFolder opens a job's outbound folder only if no part of it below the attachments root is a link,
@@ -358,24 +377,36 @@ func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
 	return names, skipped, nil
 }
 
-func uploadRegularFile(client *clients.AgentsApiClient, folder *os.Root, name string) (*clients.UploadAttachmentResponse, error) {
-	checked, err := folder.Lstat(name)
-	if err != nil {
-		return nil, err
-	}
-	if !checked.Mode().IsRegular() {
-		return nil, errNotRegularFile
-	}
-	file, err := openSameRegularFile(folder, name, checked)
+// uploadRegularFile uploads the file called stored in folder under the given name.
+func uploadRegularFile(
+	client *clients.AgentsApiClient, folder *os.Root, stored, name string,
+) (*clients.UploadAttachmentResponse, error) {
+	file, size, err := openRegularFile(folder, stored)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
+	return uploadUpToLimit(client, name, file, size)
+}
+
+func openRegularFile(folder *os.Root, name string) (*os.File, int64, error) {
+	checked, err := folder.Lstat(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	if !checked.Mode().IsRegular() {
+		return nil, 0, errNotRegularFile
+	}
+	file, err := openSameRegularFile(folder, name, checked)
+	if err != nil {
+		return nil, 0, err
+	}
 	opened, err := file.Stat()
 	if err != nil {
-		return nil, err
+		_ = file.Close()
+		return nil, 0, err
 	}
-	return uploadUpToLimit(client, name, file, opened.Size())
+	return file, opened.Size(), nil
 }
 
 const maxOutboundFileBytes = 50 * 1024 * 1024

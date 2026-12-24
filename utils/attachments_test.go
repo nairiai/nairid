@@ -923,7 +923,7 @@ func TestUploadOutboundAttachments_WithMockServer(t *testing.T) {
 	defer server.Close()
 
 	client := clients.NewAgentsApiClient("test-key", server.URL, "test-agent")
-	ids, err := UploadOutboundAttachments(client, "upload-job")
+	ids, err := uploadedIDs(t, client, "upload-job")
 	if err != nil {
 		t.Fatalf("Expected no error, got: %v", err)
 	}
@@ -953,7 +953,7 @@ func TestUploadOutboundAttachments_EmptyDir(t *testing.T) {
 	}()
 
 	client := clients.NewAgentsApiClient("test-key", "http://localhost:9999", "test-agent")
-	ids, err := UploadOutboundAttachments(client, "empty-upload-job")
+	ids, err := uploadedIDs(t, client, "empty-upload-job")
 	if err != nil {
 		t.Fatalf("Expected no error for empty dir, got: %v", err)
 	}

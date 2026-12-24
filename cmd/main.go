@@ -1071,6 +1071,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	connectionState := handlers.NewConnectionState()
 	messageSender := handlers.NewMessageSender(connectionState, agentsApiClient)
 	messageSender.SetOutbox(appState)
+	messageSender.SetUnsentFiles(utils.NewUnsentFiles(filepath.Join(instanceDir, "unsent-files"), agentsApiClient))
 
 	gitUseCase := usecases.NewGitUseCase(gitClient, appState)
 	gitUseCase.SetNamespace(instanceNamespace)
@@ -1716,6 +1717,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		log.Info("✅ Connected to Socket.IO server, socket ID: %s", socketClient.Id())
 		cr.connectionState.SetConnected(true)
 		cr.idleReporter.Connected(socketClient)
+		cr.messageSender.Reconnected()
 		cr.startup.socketConnected()
 		connected <- true
 	})
