@@ -949,6 +949,17 @@ func TestClaudeService_handleClaudeClientError(t *testing.T) {
 			expectedResult: "Claude error message",
 		},
 		{
+			name: "error result without a text names the reason, not the agent's last progress note",
+			inputError: &core.ErrClaudeCommandErr{
+				Agent: "Claude",
+				Output: `{"type":"assistant","message":{"id":"msg_1","type":"message","content":[{"type":"text","text":"Let me run the tests."}]},"session_id":"s1"}
+{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["connection closed"],"session_id":"s1"}`,
+				Err: fmt.Errorf("exit status 1"),
+			},
+			operation:       "test operation",
+			expectedContain: "test operation: Claude ended without an answer: error_during_execution: connection closed",
+		},
+		{
 			name: "claude command error with invalid output",
 			inputError: &core.ErrClaudeCommandErr{
 				Agent:  "Claude",

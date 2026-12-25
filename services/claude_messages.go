@@ -101,6 +101,7 @@ type ResultMessage struct {
 	DurationAPIMs int         `json:"duration_api_ms"`
 	NumTurns      int         `json:"num_turns"`
 	Result        string      `json:"result"`
+	Errors        []string    `json:"errors"` // set instead of Result by the error_* subtypes
 	SessionID     string      `json:"session_id"`
 	TotalCostUsd  float64     `json:"total_cost_usd"`
 	Usage         ClaudeUsage `json:"usage"`
