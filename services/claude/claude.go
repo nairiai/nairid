@@ -606,6 +606,12 @@ func (c *ClaudeService) handleClaudeClientError(err error, operation string) err
 				log.Info("✅ Successfully extracted Claude result message from error: %s", resultMsg.Result)
 				return fmt.Errorf("%s: %s", operation, resultMsg.Result)
 			}
+			// The agent's last text would be a progress note here, not the reason.
+			if strings.HasPrefix(resultMsg.Subtype, "error") {
+				reason := strings.Join(append([]string{resultMsg.Subtype}, resultMsg.Errors...), ": ")
+				log.Error("❌ Claude ended without an answer: %s", reason)
+				return fmt.Errorf("%s: Claude ended without an answer: %s", operation, reason)
+			}
 		}
 	}
 
