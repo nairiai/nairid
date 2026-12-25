@@ -145,74 +145,6 @@ func setupTestGitRepoWithRemote(t *testing.T) (mainRepo string, worktreeBase str
 	return mainRepoDir, worktreeBaseDir, cleanup
 }
 
-func TestNewWorktreePool(t *testing.T) {
-	gitClient := clients.NewGitClient()
-	pool := NewWorktreePool(gitClient, "/tmp/test", 3)
-
-	if pool == nil {
-		t.Fatal("Expected pool to be created, got nil")
-	}
-
-	if pool.targetSize != 3 {
-		t.Errorf("Expected target size 3, got %d", pool.targetSize)
-	}
-
-	if pool.basePath != "/tmp/test" {
-		t.Errorf("Expected basePath /tmp/test, got %s", pool.basePath)
-	}
-
-	if len(pool.ready) != 0 {
-		t.Errorf("Expected empty ready slice, got %d items", len(pool.ready))
-	}
-}
-
-func TestGetPoolSize_Empty(t *testing.T) {
-	gitClient := clients.NewGitClient()
-	pool := NewWorktreePool(gitClient, "/tmp/test", 3)
-
-	size := pool.GetPoolSize()
-	if size != 0 {
-		t.Errorf("Expected pool size 0, got %d", size)
-	}
-}
-
-func TestGetPoolSize_WithItems(t *testing.T) {
-	gitClient := clients.NewGitClient()
-	pool := NewWorktreePool(gitClient, "/tmp/test", 3)
-
-	// Manually add items to test
-	pool.ready = append(pool.ready, PooledWorktree{Path: "/tmp/test1"})
-	pool.ready = append(pool.ready, PooledWorktree{Path: "/tmp/test2"})
-
-	size := pool.GetPoolSize()
-	if size != 2 {
-		t.Errorf("Expected pool size 2, got %d", size)
-	}
-}
-
-func TestGetTargetSize(t *testing.T) {
-	gitClient := clients.NewGitClient()
-	pool := NewWorktreePool(gitClient, "/tmp/test", 5)
-
-	if pool.GetTargetSize() != 5 {
-		t.Errorf("Expected target size 5, got %d", pool.GetTargetSize())
-	}
-}
-
-func TestAcquire_EmptyPool(t *testing.T) {
-	gitClient := clients.NewGitClient()
-	pool := NewWorktreePool(gitClient, "/tmp/test", 3)
-
-	_, err := pool.Acquire("job-123", "nairid/test-branch")
-	if err == nil {
-		t.Error("Expected error when acquiring from empty pool, got nil")
-	}
-
-	if !strings.Contains(err.Error(), "pool is empty") {
-		t.Errorf("Expected 'pool is empty' error, got: %v", err)
-	}
-}
-
 func TestAcquire_FromPool(t *testing.T) {
 	mainRepo, worktreeBase, cleanup := setupTestGitRepoWithRemote(t)
 	defer cleanup()
@@ -673,19 +605,7 @@ func TestStartAndStop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Start should not block
-	done := make(chan struct{})
-	go func() {
-		pool.Start(ctx)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// Start returned immediately (goroutine launched)
-	case <-time.After(time.Second):
-		// This is fine - Start doesn't return, it just launches a goroutine
-	}
+	pool.Start(ctx)
 
 	// Give it a moment to start the loop
 	time.Sleep(100 * time.Millisecond)

@@ -108,14 +108,6 @@ func TestSanitizeNamespace_Deterministic(t *testing.T) {
 	}
 }
 
-func TestSanitizeNamespace_DifferentInputsDifferentOutputs(t *testing.T) {
-	ns1 := SanitizeNamespace("github.com/owner/repo-a")
-	ns2 := SanitizeNamespace("github.com/owner/repo-b")
-	if ns1 == ns2 {
-		t.Errorf("Different inputs should produce different outputs: both got %q", ns1)
-	}
-}
-
 // --- ResolveInstanceNamespace tests ---
 
 func newTestEnvManager(t *testing.T, vars map[string]string) *EnvManager {

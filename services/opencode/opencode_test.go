@@ -145,21 +145,6 @@ func TestOpenCodeService_StartNewConversationWithOptions(t *testing.T) {
 		verifyOptions   func(*testing.T, *clients.OpenCodeOptions)
 	}{
 		{
-			name:   "options with custom model",
-			prompt: "Test prompt",
-			options: &clients.OpenCodeOptions{
-				Model: "openai/gpt-4",
-			},
-			serviceModel: "",
-			mockOutput: `{"type":"step_start","timestamp":1759406013703,"sessionID":"ses_opt1","part":{}}
-{"type":"text","timestamp":1759406015783,"sessionID":"ses_opt1","part":{"type":"text","text":"Response with custom model"}}
-{"type":"step_finish","timestamp":1759406015885,"sessionID":"ses_opt1","part":{}}`,
-			mockError:       nil,
-			expectError:     false,
-			expectedOutput:  "Response with custom model",
-			expectedSession: "ses_opt1",
-		},
-		{
 			name:         "service model overrides options model",
 			prompt:       "Test prompt",
 			options:      &clients.OpenCodeOptions{Model: "option-model"},

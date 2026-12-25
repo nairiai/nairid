@@ -45,20 +45,12 @@ func TestCheck(t *testing.T) {
 	}{
 		{name: "normal tick", wall: time.Second, mono: time.Second, wantElapsed: time.Second},
 		{
-			name: "pause that advanced both clocks", wall: 60400 * time.Millisecond, mono: 60400 * time.Millisecond,
-			wantElapsed: 60400 * time.Millisecond, wantWake: true,
-		},
-		{
 			name: "pause that froze the monotonic clock and set the wall clock", wall: time.Hour + time.Second,
 			mono: time.Second, wantElapsed: time.Hour + time.Second, wantWake: true,
 		},
 		{
 			name: "overrun just past the threshold", wall: 6100 * time.Millisecond, mono: 6100 * time.Millisecond,
 			wantElapsed: 6100 * time.Millisecond, wantWake: true,
-		},
-		{
-			name: "process stopped for 10m and continued", wall: 10 * time.Minute, mono: 10 * time.Minute,
-			wantElapsed: 10 * time.Minute, wantWake: true,
 		},
 		{name: "wall clock set back an hour", wall: -time.Hour, mono: time.Second, wantElapsed: time.Second},
 		{

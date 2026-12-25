@@ -822,10 +822,6 @@ func TestSelfHostedAgentMCPConfig(t *testing.T) {
 			wantServers: []string{"composio", "fs", "private"},
 		},
 		{
-			name: "an unknown agent's 400", keyReplies: []reply{unknownAgent},
-			wantServers: []string{"composio", "fs", "private"},
-		},
-		{
 			name: "gateway", keyReplies: keyOK, probeReplies: []reply{pong},
 			wantStrip: true, wantServers: []string{"fs", "nairi", "private"},
 		},

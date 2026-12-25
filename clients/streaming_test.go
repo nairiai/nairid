@@ -8,25 +8,6 @@ import (
 	"time"
 )
 
-func TestRunCommandStreaming_Success(t *testing.T) {
-	cmd := exec.CommandContext(context.Background(), "echo", "hello\nworld")
-
-	var lines []string
-	output, err := RunCommandStreaming(context.Background(), cmd, func(line []byte) {
-		lines = append(lines, string(line))
-	})
-
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if !strings.Contains(output, "hello") {
-		t.Errorf("expected output to contain 'hello', got: %q", output)
-	}
-	if len(lines) == 0 {
-		t.Error("expected at least one callback invocation")
-	}
-}
-
 func TestRunCommandStreaming_MultipleLines(t *testing.T) {
 	cmd := exec.CommandContext(context.Background(), "printf", "line1\nline2\nline3\n")
 

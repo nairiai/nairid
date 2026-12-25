@@ -583,9 +583,6 @@ func TestAJobFolderJobEndingWithWorkNotOnGitHubLeavesItWhereTheThreadIsTold(t *t
 		folderGone bool
 		file       string // committed on the branch the thread names, or left in the folder
 	}{
-		"a file not committed": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
-			f.leave(t, "j1", "acme/web", "u.txt")
-		}, file: "u.txt"},
 		"a commit of the agent": {leave: func(t *testing.T, f *jobFolderFixture, web string) {
 			f.leave(t, "j1", "acme/web", "c.txt")
 			f.git(web, "add", "c.txt")

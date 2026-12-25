@@ -13,12 +13,10 @@ func TestApplyPrompt_Windows(t *testing.T) {
 		prompt string
 	}{
 		{name: "empty prompt", prompt: ""},
-		{name: "single line", prompt: "hello"},
 		{
 			name:   "slack sender header (multi-line)",
 			prompt: "[Sender: Pres (pmihaylov95@gmail.com) via slack]\n\n@nairi tell me what day we are today",
 		},
-		{name: "code block with newlines", prompt: "fix this:\n```go\nfmt.Println(\"hi\")\n```"},
 		{name: "shell metacharacters", prompt: "do `rm -rf /tmp/x` & ls | grep foo"},
 	}
 

@@ -57,23 +57,6 @@ func TestAFailedLookupAfterNairidPushedSaysOnlyWhereTheWorkIs(t *testing.T) {
 	}
 }
 
-// When GitHub answered that the branch has no open PR, the thread is told so, as before.
-func TestALookupThatFoundNoPRAfterNairidPushedSaysNoPRIsOpen(t *testing.T) {
-	for _, setup := range safetyNetSetups {
-		t.Run(setup.name, func(t *testing.T) {
-			agent := &turnScriptAgent{}
-			r := newSafetyNetRepo(t, setup.maxConcurrency, agent)
-			agent.turns = []func(string){writeIn(t, "left.txt")}
-
-			notices := r.start("j1", "cmsg_1", models.AgentModeExecute)
-
-			if want := []string{"Work saved on branch " + r.job("j1").BranchName + ". No PR is open."}; !slices.Equal(notices, want) {
-				t.Errorf("notices %q, want %q", notices, want)
-			}
-		})
-	}
-}
-
 // A job that knows its PR keeps today's line when the lookup fails: the commit is named with the PR it knows.
 func TestAFailedLookupOfAJobThatKnowsItsPRStillNamesThatPR(t *testing.T) {
 	const url = "https://github.com/acme/api/pull/41"

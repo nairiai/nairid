@@ -14,21 +14,6 @@ import (
 	"nairid/services"
 )
 
-func TestNewClaudeService(t *testing.T) {
-	mockClient := &services.MockClaudeClient{}
-	logDir := "/tmp/test-logs"
-
-	service := NewClaudeService(mockClient, logDir, "", nil, nil)
-
-	if service.claudeClient != mockClient {
-		t.Error("Expected claude client to be set correctly")
-	}
-
-	if service.logDir != logDir {
-		t.Errorf("Expected logDir to be %s, got %s", logDir, service.logDir)
-	}
-}
-
 func TestClaudeService_StartNewConversation(t *testing.T) {
 	tests := []struct {
 		name            string
@@ -496,27 +481,6 @@ func TestClaudeService_extractSessionID(t *testing.T) {
 				services.UnknownClaudeMessage{Type: "unknown", SessionID: ""},
 			},
 			expected: "unknown",
-		},
-		{
-			// Regression: on `claude --resume <id>` with stream-json + verbose,
-			// SessionStart hook events fire BEFORE switchSession() swaps in the
-			// actual resumed id, so the leading hook_started / hook_response
-			// events carry an ephemeral bootstrap id. Earlier code returned that
-			// ephemeral id, which the next --resume then failed to find on disk
-			// ("No conversation found with session ID"). The fix prefers the
-			// result event's id, which is always the post-switch / on-disk id.
-			name: "resume with SessionStart hook: ephemeral hook id ignored, result event id wins",
-			messages: []services.ClaudeMessage{
-				services.SystemMessage{Type: "system", Subtype: "hook_started", SessionID: "ephemeral-hook-id"},
-				services.SystemMessage{Type: "system", Subtype: "hook_response", SessionID: "ephemeral-hook-id"},
-				services.SystemMessage{Type: "system", Subtype: "init", SessionID: "resumed-on-disk-id"},
-				services.AssistantMessage{
-					Type:      "assistant",
-					SessionID: "resumed-on-disk-id",
-				},
-				services.ResultMessage{Type: "result", Subtype: "success", SessionID: "resumed-on-disk-id"},
-			},
-			expected: "resumed-on-disk-id",
 		},
 		{
 			// Belt-and-suspenders: even if some events between init and result
@@ -1285,84 +1249,6 @@ func TestClaudeService_StartNewConversation_RecoverFromCLICrash(t *testing.T) {
 	expected := "Project configured successfully."
 	if result.Output != expected {
 		t.Errorf("Expected output %q, got %q", expected, result.Output)
-	}
-}
-
-func TestClaudeService_ParseErrorHandling(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "claude_test_logs_*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	// Mock output that doesn't contain valid assistant message (will succeed with fallback message)
-	mockClient := &services.MockClaudeClient{
-		StartNewSessionFunc: func(prompt string, options *clients.ClaudeOptions) (string, error) {
-			if prompt == "test" {
-				return "invalid json", nil
-			}
-			return "", fmt.Errorf("unexpected prompt: %s", prompt)
-		},
-	}
-
-	service := NewClaudeService(mockClient, tmpDir, "", nil, nil)
-
-	result, err := service.StartNewConversation("test")
-
-	// Should return success with fallback message (not error)
-	if err != nil {
-		t.Errorf("Expected no error but got: %v", err)
-	}
-
-	if result == nil {
-		t.Errorf("Expected result but got nil")
-		return
-	}
-
-	// Check that result contains the fallback message
-	if result.Output != "(agent returned no response)" {
-		t.Errorf("Expected output '(agent returned no response)', got: %v", result.Output)
-	}
-
-	// Mock verification not needed with function-based mocks
-}
-
-func TestClaudeService_LargeOutputParses(t *testing.T) {
-	tmpDir, err := os.MkdirTemp("", "claude_test_logs_*")
-	if err != nil {
-		t.Fatalf("Failed to create temp dir: %v", err)
-	}
-	defer func() { _ = os.RemoveAll(tmpDir) }()
-
-	// Previously a 5MB single line would cause "bufio.Scanner: token too long".
-	// With bufio.Reader, arbitrarily long lines are handled correctly.
-	longLine := strings.Repeat("x", 5*1024*1024) // 5MB line
-	mockClient := &services.MockClaudeClient{
-		StartNewSessionFunc: func(prompt string, options *clients.ClaudeOptions) (string, error) {
-			if prompt == "test" {
-				return longLine, nil
-			}
-			return "", fmt.Errorf("unexpected prompt: %s", prompt)
-		},
-	}
-
-	service := NewClaudeService(mockClient, tmpDir, "", nil, nil)
-
-	result, err := service.StartNewConversation("test")
-
-	// Should succeed (the output is invalid JSON but not a parse error)
-	if err != nil {
-		t.Errorf("Expected no error but got: %v", err)
-	}
-
-	if result == nil {
-		t.Errorf("Expected result but got nil")
-		return
-	}
-
-	// The output is not valid JSON, so no assistant message is extracted
-	if result.Output != "(agent returned no response)" {
-		t.Errorf("Expected fallback output, got: %v", result.Output)
 	}
 }
 

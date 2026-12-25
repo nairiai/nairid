@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -88,12 +89,17 @@ func TestWakeDropsTheConnectionAndReconnectsAtOnce(t *testing.T) {
 	backend := newShutdownBackend(t, true)
 	var connections, disconnects atomic.Int32
 	backend.onConnect = func(client *ioserver.Socket) {
-		_ = client.On("disconnect", func(...any) { disconnects.Add(1) })
+		// The server library sometimes reports one disconnect twice.
+		var once sync.Once
+		_ = client.On("disconnect", func(...any) { once.Do(func() { disconnects.Add(1) }) })
 		connections.Add(1)
 	}
 	cr := newWakeTestRunner(t, backend.srv.URL)
 	runConnectionLoop(t, cr, backend.srv.URL)
-	waitUntil(t, "the first connection", func() bool { return cr.connectionState.IsConnected() })
+	// The client is connected before the backend's handler runs, which must be there to see the disconnect.
+	waitUntil(t, "the first connection", func() bool {
+		return connections.Load() == 1 && cr.connectionState.IsConnected()
+	})
 
 	cr.onWake(time.Hour)
 

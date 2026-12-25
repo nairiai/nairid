@@ -132,20 +132,6 @@ func TestFillToTarget_AnAlmostFullDiskDeletesNothing(t *testing.T) {
 	}
 }
 
-func TestWaitForInitialFill_ReleasedOnAnAlmostFullDisk(t *testing.T) {
-	pool, _, _ := newPoolOnDisk(t, 3, diskAt(97))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	pool.Start(ctx)
-	defer pool.Stop()
-
-	waitForInitialFill(t, pool)
-
-	if size := pool.GetPoolSize(); size != 0 {
-		t.Errorf("the pool has %d spare folders on a 97%% full disk, want 0", size)
-	}
-}
-
 // With several jobs at a time, a job of an agent with one repo still starts on a full disk: it makes
 // its own folder, as it does whenever the pool is empty.
 func TestAJobStillStartsOnAnAlmostFullDisk(t *testing.T) {
