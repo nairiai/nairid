@@ -263,6 +263,8 @@ func newShutdownBackend(t *testing.T, acceptSocket bool) *shutdownBackend {
 	b.srv = testsupport.NewDelayedServer(mux)
 	t.Cleanup(func() {
 		io.Close(nil)
+		// The server leaves some requests of closed sessions unanswered, and Close would wait for them.
+		b.srv.CloseClientConnections()
 		b.srv.Close()
 	})
 	return b
