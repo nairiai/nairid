@@ -605,19 +605,7 @@ func TestStartAndStop(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	// Start should not block
-	done := make(chan struct{})
-	go func() {
-		pool.Start(ctx)
-		close(done)
-	}()
-
-	select {
-	case <-done:
-		// Start returned immediately (goroutine launched)
-	case <-time.After(time.Second):
-		// This is fine - Start doesn't return, it just launches a goroutine
-	}
+	pool.Start(ctx)
 
 	// Give it a moment to start the loop
 	time.Sleep(100 * time.Millisecond)

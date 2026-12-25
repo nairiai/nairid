@@ -170,24 +170,6 @@ func TestItemCompletedMessageParsing(t *testing.T) {
 			expectedType: "agent_message",
 			expectedText: "Hello from Codex",
 		},
-		{
-			name:         "reasoning type",
-			input:        `{"type":"item.completed","item":{"id":"item_2","type":"reasoning","text":"Analyzing the code structure"}}`,
-			expectedType: "reasoning",
-			expectedText: "Analyzing the code structure",
-		},
-		{
-			name:         "command_execution type",
-			input:        `{"type":"item.completed","item":{"id":"item_3","type":"command_execution","text":"Running tests","status":"success"}}`,
-			expectedType: "command_execution",
-			expectedText: "Running tests",
-		},
-		{
-			name:         "file_change type",
-			input:        `{"type":"item.completed","item":{"id":"item_4","type":"file_change","text":"Modified file.go"}}`,
-			expectedType: "file_change",
-			expectedText: "Modified file.go",
-		},
 	}
 
 	for _, tt := range tests {

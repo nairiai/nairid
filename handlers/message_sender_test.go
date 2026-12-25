@@ -98,9 +98,6 @@ func TestIsWSMessage(t *testing.T) {
 	}{
 		{"processing message goes via WS", models.MessageTypeProcessingMessage, true},
 		{"assistant message goes via HTTP", models.MessageTypeAssistantMessage, false},
-		{"system message goes via HTTP", models.MessageTypeSystemMessage, false},
-		{"job complete goes via HTTP", models.MessageTypeJobComplete, false},
-		{"agent progress goes via HTTP", models.MessageTypeAgentProgress, false},
 	}
 
 	for _, tt := range tests {

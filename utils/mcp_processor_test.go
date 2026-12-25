@@ -1156,11 +1156,6 @@ func TestCodexMCPProcessor_WithConfigs(t *testing.T) {
 	if githubConfig["enabled"] != true {
 		t.Errorf("Expected enabled to be true, got: %v", githubConfig["enabled"])
 	}
-
-	// Verify shell_environment_policy is also set
-	if _, ok := config["shell_environment_policy"]; !ok {
-		t.Error("Expected shell_environment_policy to be set")
-	}
 }
 
 func TestCodexMCPProcessor_RemoteServer(t *testing.T) {

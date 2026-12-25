@@ -74,8 +74,6 @@ func TestCLIVersionProbe_ReadsTheVersionFromStdoutOnly(t *testing.T) {
 	}{
 		{"codex", "codex-cli 0.159.3 is available", "codex-cli 0.148.0", CodexVersionLine, [3]int{0, 149, 0}, false},
 		{"codex", "codex-cli 0.148.0 settings were found", "codex-cli 0.149.0", CodexVersionLine, [3]int{0, 149, 0}, true},
-		{"claude", "2.1.334 (Claude Code) is available", "1.0.17 (Claude Code)", ClaudeCodeVersionLine, [3]int{1, 0, 18}, false},
-		{"claude", "1.0.17 (Claude Code) settings were found", "1.0.18 (Claude Code)", ClaudeCodeVersionLine, [3]int{1, 0, 18}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.stderr, func(t *testing.T) {

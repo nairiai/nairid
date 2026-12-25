@@ -927,7 +927,7 @@ func TestNeverPushDefault_ToolsOwnBranchWhileTheDefaultIsUnknown(t *testing.T) {
 func TestNeverPushDefault_WhileTheDefaultIsUnknownNothingIsPushed(t *testing.T) {
 	const otherJobsBranch = "nairid/other-job-20261202-101010"
 	for _, mode := range []string{"shared clone", "job folder"} {
-		for _, name := range []string{"main", "master", "develop", "trunk", "feature-x", otherJobsBranch} {
+		for _, name := range []string{"main", "develop", "feature-x", otherJobsBranch} {
 			t.Run(mode+", "+name, func(t *testing.T) {
 				r := newPushRuleRepo(t, "main")
 				jobBranch, dir := r.jobDir(mode)

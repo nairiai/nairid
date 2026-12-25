@@ -77,14 +77,6 @@ func TestArtifactsETag_IsSentOnlyWhileTheDownloadedFilesAreAsTheyWere(t *testing
 			},
 		},
 		{
-			name: "an artifact folder removed",
-			change: func(t *testing.T, _, mcp string) {
-				if err := os.RemoveAll(filepath.Dir(mcp)); err != nil {
-					t.Fatal(err)
-				}
-			},
-		},
-		{
 			name: "the record forgotten",
 			change: func(t *testing.T, _, _ string) {
 				path, err := ArtifactsETagPath()

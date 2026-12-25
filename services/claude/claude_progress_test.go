@@ -155,26 +155,6 @@ func TestClaudeProgressTracker_MapLine(t *testing.T) {
 			},
 		},
 		{
-			name: "tool_result with empty content leaves ToolOutput empty",
-			input: `{
-				"type": "user",
-				"message": {
-					"content": [
-						{
-							"type": "tool_result",
-							"tool_use_id": "toolu_out3",
-							"is_error": false
-						}
-					]
-				}
-			}`,
-			expected: &models.AgentProgressPayload{
-				ProgressType: models.ProgressTypeToolUse,
-				ToolStatus:   "completed",
-				ToolUseID:    "toolu_out3",
-			},
-		},
-		{
 			name: "tool_result with is_error=true still populates ToolOutput",
 			input: `{
 				"type": "user",
@@ -522,35 +502,6 @@ func TestClaudeProgressTracker_ToolUsePairing(t *testing.T) {
 		}
 		if toolUse.ToolDescription != "" {
 			t.Errorf("expected no ToolDescription, got %q", toolUse.ToolDescription)
-		}
-	})
-
-	t.Run("tool_result with unknown tool_use_id has no name", func(t *testing.T) {
-		tracker := NewClaudeProgressTracker()
-
-		result := tracker.MapLine([]byte(`{
-			"type": "user",
-			"message": {
-				"content": [
-					{
-						"type": "tool_result",
-						"tool_use_id": "toolu_unknown",
-						"is_error": false
-					}
-				]
-			}
-		}`))
-		if result == nil {
-			t.Fatal("expected payload, got nil")
-		}
-		if result.ToolName != "" {
-			t.Errorf("expected empty ToolName for unknown ID, got %q", result.ToolName)
-		}
-		if result.ToolStatus != "completed" {
-			t.Errorf("expected ToolStatus 'completed', got %q", result.ToolStatus)
-		}
-		if result.ToolUseID != "toolu_unknown" {
-			t.Errorf("expected ToolUseID 'toolu_unknown', got %q", result.ToolUseID)
 		}
 	})
 

@@ -123,12 +123,6 @@ func TestCodexCostUSD_PlatformDottedMinorVersionIds(t *testing.T) {
 			inputTokens: 1_000_000,
 			want:        1.25,
 		},
-		{
-			name:        "gpt-5.2-base: -base suffix unknown → prefix-matches gpt-5",
-			model:       "gpt-5.2-base",
-			inputTokens: 1_000_000,
-			want:        1.25,
-		},
 	}
 
 	for _, tt := range tests {

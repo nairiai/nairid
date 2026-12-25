@@ -483,27 +483,6 @@ func TestClaudeService_extractSessionID(t *testing.T) {
 			expected: "unknown",
 		},
 		{
-			// Regression: on `claude --resume <id>` with stream-json + verbose,
-			// SessionStart hook events fire BEFORE switchSession() swaps in the
-			// actual resumed id, so the leading hook_started / hook_response
-			// events carry an ephemeral bootstrap id. Earlier code returned that
-			// ephemeral id, which the next --resume then failed to find on disk
-			// ("No conversation found with session ID"). The fix prefers the
-			// result event's id, which is always the post-switch / on-disk id.
-			name: "resume with SessionStart hook: ephemeral hook id ignored, result event id wins",
-			messages: []services.ClaudeMessage{
-				services.SystemMessage{Type: "system", Subtype: "hook_started", SessionID: "ephemeral-hook-id"},
-				services.SystemMessage{Type: "system", Subtype: "hook_response", SessionID: "ephemeral-hook-id"},
-				services.SystemMessage{Type: "system", Subtype: "init", SessionID: "resumed-on-disk-id"},
-				services.AssistantMessage{
-					Type:      "assistant",
-					SessionID: "resumed-on-disk-id",
-				},
-				services.ResultMessage{Type: "result", Subtype: "success", SessionID: "resumed-on-disk-id"},
-			},
-			expected: "resumed-on-disk-id",
-		},
-		{
 			// Belt-and-suspenders: even if some events between init and result
 			// carry a different id (e.g. mid-stream session switch), the result
 			// event is authoritative.

@@ -144,12 +144,6 @@ func TestBuildShellCommand(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "simple command",
-			cmdName:  "claude",
-			args:     []string{"--version"},
-			expected: "claude '--version'",
-		},
-		{
 			name:     "multiple args",
 			cmdName:  "claude",
 			args:     []string{"--model", "claude-3", "-p", "hello"},

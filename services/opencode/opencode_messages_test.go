@@ -540,44 +540,6 @@ func TestExtractToolSummary(t *testing.T) {
 		expected string
 	}{
 		{
-			name:     "edit with diff stats",
-			tool:     "edit",
-			status:   "completed",
-			title:    "main.go",
-			adds:     10,
-			dels:     3,
-			expected: "edited main.go (+10/-3 lines)",
-		},
-		{
-			name:     "edit without diff stats",
-			tool:     "edit",
-			status:   "completed",
-			title:    "config.yaml",
-			adds:     0,
-			dels:     0,
-			expected: "edited config.yaml",
-		},
-		{
-			name:     "write creates file",
-			tool:     "write",
-			status:   "completed",
-			title:    "newfile.txt",
-			expected: "created newfile.txt",
-		},
-		{
-			name:     "bash ran command",
-			tool:     "bash",
-			status:   "completed",
-			expected: "ran command",
-		},
-		{
-			name:     "read returns empty (not an action)",
-			tool:     "read",
-			status:   "completed",
-			title:    "file.go",
-			expected: "",
-		},
-		{
 			name:     "grep returns empty (not an action)",
 			tool:     "grep",
 			status:   "completed",

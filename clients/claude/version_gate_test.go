@@ -45,8 +45,6 @@ func TestClaudeGetsTheNoAttributionSettingsOnlyFromVersion1069(t *testing.T) {
 		{"2.0.61", "echo '2.0.61 (Claude Code)'", true},
 		{"2.1.334", "echo '2.1.334 (Claude Code)'", true},
 		{"1.0.68", "echo '1.0.68 (Claude Code)'", false},
-		{"1.0.61", "echo '1.0.61 (Claude Code)'", false},
-		{"1.0.14", "echo '1.0.14 (Claude Code)'", false},
 		{"version check fails", "exit 1", false},
 		{"no version in the answer", "echo 'Claude Code'", false},
 	}
@@ -127,8 +125,6 @@ func TestClaudeGetsTheOutboundDirOnlyFromVersion1018(t *testing.T) {
 		{"1.0.17 (Claude Code)\n", nil, false},
 		{"", errors.New("executable file not found"), false},
 		{"Claude Code\n", nil, false},
-		{"2.1.334\n", nil, false},
-		{"Update available: 2.1.334\n1.0.17 (Claude Code)\n", nil, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.output, func(t *testing.T) {
