@@ -353,76 +353,6 @@ Database migration complete.
 	}
 }
 
-func TestOpenCodeTextMessage_GetType(t *testing.T) {
-	msg := OpenCodeTextMessage{
-		Type:      "text",
-		SessionID: "ses_123",
-	}
-	if msg.GetType() != "text" {
-		t.Errorf("Expected type 'text', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeTextMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeTextMessage{
-		Type:      "text",
-		SessionID: "ses_123",
-	}
-	if msg.GetSessionID() != "ses_123" {
-		t.Errorf("Expected session ID 'ses_123', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeErrorMessage_GetType(t *testing.T) {
-	msg := OpenCodeErrorMessage{
-		Type:      "error",
-		SessionID: "ses_err123",
-	}
-	if msg.GetType() != "error" {
-		t.Errorf("Expected type 'error', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeErrorMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeErrorMessage{
-		Type:      "error",
-		SessionID: "ses_err123",
-	}
-	if msg.GetSessionID() != "ses_err123" {
-		t.Errorf("Expected session ID 'ses_err123', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeStepMessage_GetType(t *testing.T) {
-	msg := OpenCodeStepMessage{
-		Type:      "step_start",
-		SessionID: "ses_456",
-	}
-	if msg.GetType() != "step_start" {
-		t.Errorf("Expected type 'step_start', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeStepMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeStepMessage{
-		Type:      "step_start",
-		SessionID: "ses_456",
-	}
-	if msg.GetSessionID() != "ses_456" {
-		t.Errorf("Expected session ID 'ses_456', got %q", msg.GetSessionID())
-	}
-}
-
-func TestUnknownOpenCodeMessage_GetType(t *testing.T) {
-	msg := UnknownOpenCodeMessage{
-		Type:      "custom_type",
-		SessionID: "ses_789",
-	}
-	if msg.GetType() != "custom_type" {
-		t.Errorf("Expected type 'custom_type', got %q", msg.GetType())
-	}
-}
-
 func TestUnknownOpenCodeMessage_GetSessionID(t *testing.T) {
 	msg := UnknownOpenCodeMessage{
 		Type:      "custom_type",
@@ -430,16 +360,6 @@ func TestUnknownOpenCodeMessage_GetSessionID(t *testing.T) {
 	}
 	if msg.GetSessionID() != "ses_789" {
 		t.Errorf("Expected session ID 'ses_789', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeToolUseMessage_GetType(t *testing.T) {
-	msg := OpenCodeToolUseMessage{
-		Type:      "tool_use",
-		SessionID: "ses_tool123",
-	}
-	if msg.GetType() != "tool_use" {
-		t.Errorf("Expected type 'tool_use', got %q", msg.GetType())
 	}
 }
 

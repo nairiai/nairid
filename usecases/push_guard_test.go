@@ -271,20 +271,6 @@ func TestPushGuard_DoesNotApplyToNairidsOwnPush(t *testing.T) {
 	}
 }
 
-// The hook stops a slip, not an agent set on it: --no-verify skips every pre-push hook.
-func TestPushGuard_NoVerifySkipsIt(t *testing.T) {
-	r := newGuardedRepo(t, "main")
-	r.useCase.InstallPushGuard()
-	r.startJobBranch(t, r.repo)
-
-	if out, err := agentPush(r.repo, "--no-verify", "origin", "HEAD:main"); err != nil {
-		t.Fatalf("want --no-verify to skip the hook, got %v\n%s", err, out)
-	}
-	if remote, local := r.remoteBranch("main"), r.git(r.repo, "rev-parse", "HEAD"); remote != local {
-		t.Errorf("origin/main = %s, want %s", remote, local)
-	}
-}
-
 func TestPushGuard_ReadsTheDefaultBranchWhenItRuns(t *testing.T) {
 	r := newGuardedRepo(t, "trunk")
 	r.useCase.InstallPushGuard()

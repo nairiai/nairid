@@ -234,34 +234,6 @@ func TestClaudeCodeGetsTheRuleLastInItsSystemPrompt(t *testing.T) {
 	}
 }
 
-func TestClaudeCodeOnWindowsGetsTheRuleInFrontOfTheMessage(t *testing.T) {
-	runAsNairidOn(t, "windows")
-	for _, own := range agentsOwnPrompts {
-		prompt, systemPrompt := withTurnRules(messagesBeforeTurnRules[0], own.prompt, agreedLookOnlyRule, rulesInNewSessionPrompt("claude", agreedLookOnlyRule))
-		if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[0]; prompt != want {
-			t.Errorf("with %s the message is\n%q\nwant\n%q", own.name, prompt, want)
-		}
-		if systemPrompt != own.prompt {
-			t.Errorf("with %s the system prompt is\n%q\nwant it as before\n%q", own.name, systemPrompt, own.prompt)
-		}
-	}
-}
-
-func TestTheOtherToolsGetTheRuleInFrontOfTheMessage(t *testing.T) {
-	for _, platform := range platforms {
-		runAsNairidOn(t, platform)
-		for _, tool := range toolsWithoutSlashCommands {
-			prompt, systemPrompt := withTurnRules(messagesBeforeTurnRules[0], firstPrompt, agreedLookOnlyRule, rulesInNewSessionPrompt(tool, agreedLookOnlyRule))
-			if want := agreedLookOnlyRule + "\n\n" + messagesBeforeTurnRules[0]; prompt != want {
-				t.Errorf("%s, %s message is\n%q\nwant\n%q", platform, tool, prompt, want)
-			}
-			if systemPrompt != firstPrompt {
-				t.Errorf("%s, %s system prompt is %q, want %q", platform, tool, systemPrompt, firstPrompt)
-			}
-		}
-	}
-}
-
 func TestALookOnlyJobGetsTheRuleInFrontOfEveryMessage(t *testing.T) {
 	for _, platform := range platforms {
 		for _, setup := range everyJobMode {

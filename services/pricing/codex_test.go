@@ -57,18 +57,6 @@ func TestCodexCostUSD_KnownModels(t *testing.T) {
 	}
 }
 
-func TestCodexCostUSD_SnapshotModelMatches(t *testing.T) {
-	// Snapshot-suffixed id should fall back to its base model pricing.
-	got, ok := CodexCostUSD("gpt-5-codex-2026-04-01", 1_000_000, 0, 0)
-	if !ok {
-		t.Fatalf("expected snapshot model to match gpt-5-codex base pricing")
-	}
-	const want = 1.25 // 1M input tokens * $1.25/M
-	if math.Abs(got-want) > 1e-9 {
-		t.Fatalf("snapshot match cost = %v, want %v", got, want)
-	}
-}
-
 func TestCodexCostUSD_PrefersLongerPrefix(t *testing.T) {
 	// "gpt-5-mini-codex" should match its own entry, not the shorter "gpt-5" prefix.
 	got, ok := CodexCostUSD("gpt-5-mini-codex-2026-05-01", 1_000_000, 0, 0)

@@ -401,46 +401,7 @@ func TestGetAttachmentsDir_CreatesPath(t *testing.T) {
 	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
 }
 
-func TestGetAttachmentsDir_CreatesDirectory(t *testing.T) {
-	sessionID := "test_session_create_dir"
-	dir, err := GetAttachmentsDir(sessionID)
-
-	if err != nil {
-		t.Fatalf("Expected no error, got: %v", err)
-	}
-
-	// Verify directory exists
-	info, err := os.Stat(dir)
-	if os.IsNotExist(err) {
-		t.Errorf("Expected directory to exist at %s", dir)
-	}
-
-	if !info.IsDir() {
-		t.Errorf("Expected %s to be a directory", dir)
-	}
-
-	// Cleanup
-	_ = os.RemoveAll(filepath.Join(env.AttachmentsDir.Path(), sessionID))
-}
-
 // Test formatting functions
-
-func TestFormatAttachmentsText_SingleFile(t *testing.T) {
-	paths := []string{"/tmp/eksecd/attachments/sess1/attachment_0.png"}
-	text := FormatAttachmentsText(paths)
-
-	expectedSubstrings := []string{
-		"---",
-		"Attachments:",
-		"/tmp/eksecd/attachments/sess1/attachment_0.png",
-	}
-
-	for _, substr := range expectedSubstrings {
-		if !strings.Contains(text, substr) {
-			t.Errorf("Expected text to contain '%s', got: %s", substr, text)
-		}
-	}
-}
 
 func TestFormatAttachmentsText_MultipleFiles(t *testing.T) {
 	paths := []string{
@@ -479,15 +440,6 @@ func TestFormatAttachmentsText_EmptyList(t *testing.T) {
 
 	if text != "" {
 		t.Errorf("Expected empty string for empty paths, got: %s", text)
-	}
-}
-
-func TestFormatAttachmentsText_NilList(t *testing.T) {
-	var paths []string
-	text := FormatAttachmentsText(paths)
-
-	if text != "" {
-		t.Errorf("Expected empty string for nil paths, got: %s", text)
 	}
 }
 

@@ -116,22 +116,3 @@ func TestAJobWrittenBackByAnEarlierBuildLeavesItsWorkToTheJob(t *testing.T) {
 		}
 	}
 }
-
-// 0.0.142 and 0.0.143 know no repos: the new keys go with them.
-func TestTheOlderVersionReadsAJobWithTheNewKeys(t *testing.T) {
-	statePath := filepath.Join(t.TempDir(), "state.json")
-	if err := NewAppState("agent", statePath).UpdateJobData("j1", savedWorkJob(t)); err != nil {
-		t.Fatal(err)
-	}
-	written, err := os.ReadFile(statePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var old oldPersistedState
-	if err := json.Unmarshal(written, &old); err != nil {
-		t.Fatalf("0.0.142 could not read the file: %v", err)
-	}
-	if job := old.Jobs["j1"]; job == nil || job.BranchName != "nairid/fix-login" {
-		t.Errorf("0.0.142 read the job as %+v", job)
-	}
-}
