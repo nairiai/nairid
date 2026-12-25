@@ -26,7 +26,7 @@ brew upgrade presmihaylov/taps/nairid
 ```
 
 ### From Source
-You will need to have Go 1.24 installed:
+You will need to have Go 1.26 installed:
 ```bash
 git clone https://github.com/nairiai/nairid.git
 cd nairid
