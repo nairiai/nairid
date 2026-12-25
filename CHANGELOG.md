@@ -1,3 +1,21 @@
+## [v0.0.155] - 2026-12-25
+
+### Bugfixes
+
+- nairid no longer crashes when its connection to the backend closes just as it switches to a websocket ([#346](https://github.com/nairiai/nairid/pull/346))
+- A message sent right after nairid connects no longer stays unread ([#346](https://github.com/nairiai/nairid/pull/346))
+- OpenCode now runs without npm's audit, which could use over 1 GB of memory and get OpenCode killed on small machines ([#345](https://github.com/nairiai/nairid/pull/345))
+
+### Improvements
+
+- When an OpenCode or Codex run is killed from outside, the thread says that it most likely ran out of memory ([#345](https://github.com/nairiai/nairid/pull/345))
+- Built with Go 1.26.12, and with newer versions of socket.io and the other dependencies. `govulncheck` found 27 vulnerabilities in the code nairid uses before, and none now ([#346](https://github.com/nairiai/nairid/pull/346))
+
+### Upgrade and rollback
+
+- `npm install` run by an OpenCode agent no longer prints an audit summary. To keep the audit, set `npm_config_audit=true` in nairid's environment
+- Nothing changes in nairid's files and folders. To go back, use 0.0.154
+
 ## [v0.0.154] - 2026-12-24
 
 Second of two releases for the rename of nairid's folders from eksecd to nairid. This one uses the new names. Nothing has to be changed by hand.
