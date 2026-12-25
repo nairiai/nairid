@@ -133,6 +133,9 @@ func TestTheSafetyNetSavesEveryRepoOfAJobFolderJobOnEveryEndOfATurn(t *testing.T
 		for _, unsaved := range []string{"none", "one", "all"} {
 			for _, end := range []turnEnd{endOfTurn, stoppedTurn, timedOutTurn, failedTurn, restartRecovery} {
 				for _, remote := range []remoteCase{pushWorks, pushRefused, defaultUnknown} {
+					if unsaved == "none" && remote != pushWorks {
+						continue // nothing to push, so the remote does not matter
+					}
 					name := fmt.Sprintf("%d repos, unsaved in %s, %s, %s", repoCount, unsaved, end, remote)
 					t.Run(name, func(t *testing.T) {
 						runSafetyNetCase(t, fiveRepos[:repoCount], unsaved, end, remote)

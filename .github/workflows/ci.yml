@@ -22,9 +22,25 @@ jobs:
     - name: Build eksecd
       run: make build
 
+  # Each test runs in exactly one part: the handlers parts are the same pattern as -run and as -skip,
+  # and the last part takes every package that is not named before it.
   test:
-    name: Test eksecd
+    name: Test eksecd (${{ matrix.part }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - part: handlers, TestA*
+          command: go test -count=1 -run '^TestA' ./handlers
+        - part: handlers, the rest
+          command: go test -count=1 -skip '^TestA' ./handlers
+        - part: usecases
+          command: go test -count=1 ./usecases
+        - part: other packages
+          command: |
+            packages=$(go list ./... | grep -vxE 'nairid/(handlers|usecases)')
+            go test -count=1 $packages
     steps:
     - name: Checkout code
       uses: actions/checkout@v7
@@ -35,7 +51,8 @@ jobs:
         go-version-file: 'go.mod'
 
     - name: Run eksecd tests
-      run: make test
+      shell: bash
+      run: ${{ matrix.command }}
 
   lint:
     name: Lint eksecd

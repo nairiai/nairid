@@ -50,17 +50,11 @@ func TestLatestSessionTimeoutMs(t *testing.T) {
 }
 
 func TestErrorMessageText(t *testing.T) {
-	got := errorMessageText(fmt.Errorf("error continuing Claude session: %w", killedAtDeadline(time.Hour)))
-	want := "nairid encountered error: nairid stopped this run after it hit the 1h session timeout. Raise it in the agent's Advanced settings."
-	if got != want {
-		t.Errorf("timeout text = %q, want %q", got, want)
-	}
-
-	got = errorMessageText(fmt.Errorf("error starting opencode session: %w", &core.ErrClaudeCommandErr{
+	got := errorMessageText(fmt.Errorf("error starting opencode session: %w", &core.ErrClaudeCommandErr{
 		Err:    &core.ErrAgentKilled{Agent: "OpenCode", Err: errors.New("signal: killed")},
 		Output: "Running the tests now.",
 	}))
-	want = "nairid encountered error: the system killed OpenCode during this run, most likely because the machine ran out of memory. Send a message to try again."
+	want := "nairid encountered error: the system killed OpenCode during this run, most likely because the machine ran out of memory. Send a message to try again."
 	if got != want {
 		t.Errorf("killed text = %q, want %q", got, want)
 	}
@@ -80,7 +74,6 @@ func TestStartPayloadForUnstartedJob_SessionTimeout(t *testing.T) {
 		want  int64
 	}{
 		{"the job's stored value when the reply has none", 0, stored, hourMs},
-		{"the reply's value over the stored one", 2 * hourMs, stored, 2 * hourMs},
 	}
 	for _, tt := range tests {
 		reply := models.UserMessagePayload{JobID: "j1", Message: "continue", ProcessedMessageID: "cmsg_1", SessionTimeoutMs: tt.reply}

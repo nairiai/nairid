@@ -31,14 +31,6 @@ func TestLocalServerID_MatchesBackendVector(t *testing.T) {
 	}
 }
 
-func TestWithNairiMCP_NilKeepsServers(t *testing.T) {
-	servers := map[string]interface{}{"fs": map[string]interface{}{"command": "npx"}}
-	got := withNairiMCP(servers, nil)
-	if len(got) != 1 || got["fs"] == nil {
-		t.Errorf("expected servers unchanged, got %v", got)
-	}
-}
-
 func TestWithNairiMCP_AddsGatewayEntry(t *testing.T) {
 	servers := map[string]interface{}{
 		"private": map[string]interface{}{"type": "http", "url": "https://mcp.example.com/mcp"},

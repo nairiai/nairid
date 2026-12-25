@@ -282,7 +282,8 @@ func TestIdleCheck_WaitsForARunningTurn(t *testing.T) {
 	}
 
 	f.agent.release <- nil
-	eventually(t, "the reply", func() bool { return answered(f.box, "cmsg_0") && !f.handler.turns.IsRunning("j1") })
+	// The job can complete only once the dispatcher, too, is done with the message.
+	eventually(t, "the turn to finish", func() bool { return answered(f.box, "cmsg_0") && !f.hasChannel("j1") })
 	f.expectNotCompleted(t)
 	f.ageJob(t, inactiveForTooLong)
 

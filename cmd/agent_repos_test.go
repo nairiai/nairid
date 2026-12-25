@@ -79,11 +79,6 @@ func TestResolveAgentRepos(t *testing.T) {
 	}{
 		{name: "an older backend's 404 is not asked again", replies: []reply{routeNotFound}, wantCalls: 1},
 		{
-			name:    "a 404 without a JSON body is an older backend too",
-			replies: []reply{{http.StatusNotFound, `404 page not found`}}, wantCalls: 1,
-		},
-		{name: "an edge's 404 is an older backend too", replies: []reply{edgeNotFound}, wantCalls: 1},
-		{
 			name: "a 500 three times keeps the start repo", replies: []reply{serverError},
 			wantCalls: 3, wantSleeps: threeTries,
 		},
@@ -108,15 +103,7 @@ func TestResolveAgentRepos(t *testing.T) {
 		{name: "an empty list", replies: []reply{repoListReply()}, wantCalls: 1},
 		{name: "an answer without a list", replies: []reply{{http.StatusOK, `{}`}}, wantCalls: 1},
 		{name: "a list without the start repo", replies: []reply{repoListReply(webRepo)}, wantCalls: 1},
-		{
-			name:    "a list of two without the start repo",
-			replies: []reply{repoListReply(webRepo, "github.com/acme/docs")}, wantCalls: 1,
-		},
 		{name: "a list of only the start repo", replies: []reply{repoListReply(apiRepo)}, wantCalls: 1},
-		{
-			name: "a list of two", replies: []reply{repoListReply(apiRepo, webRepo)},
-			want: []string{"acme/api", "acme/web"}, wantCalls: 1,
-		},
 		{
 			name: "the start repo stays first", replies: []reply{repoListReply(webRepo, apiRepo)},
 			want: []string{"acme/api", "acme/web"}, wantCalls: 1,

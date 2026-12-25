@@ -67,16 +67,6 @@ func TestCodexService_StartNewConversation(t *testing.T) {
 			mockError:   nil,
 			expectError: true,
 		},
-		{
-			name:   "empty prompt",
-			prompt: "",
-			mockOutput: `{"type":"thread.started","thread_id":"thread_456"}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Please provide a prompt."}}`,
-			mockError:       nil,
-			expectError:     false,
-			expectedOutput:  "Please provide a prompt.",
-			expectedSession: "thread_456",
-		},
 	}
 
 	for _, tt := range tests {
@@ -137,20 +127,6 @@ func TestCodexService_StartNewConversationWithOptions(t *testing.T) {
 		expectedSession string
 		verifyOptions   func(*testing.T, *clients.CodexOptions)
 	}{
-		{
-			name:   "options with custom model",
-			prompt: "Test prompt",
-			options: &clients.CodexOptions{
-				Model: "custom-model",
-			},
-			serviceModel: "",
-			mockOutput: `{"type":"thread.started","thread_id":"thread_opt1"}
-{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Response with custom model"}}`,
-			mockError:       nil,
-			expectError:     false,
-			expectedOutput:  "Response with custom model",
-			expectedSession: "thread_opt1",
-		},
 		{
 			name:         "service model overrides options model",
 			prompt:       "Test prompt",

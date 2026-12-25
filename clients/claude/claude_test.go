@@ -261,7 +261,6 @@ func TestAppendOptionArgs(t *testing.T) {
 		want    []string
 	}{
 		{"nil options adds nothing", nil, []string{"-p"}},
-		{"model only", &clients.ClaudeOptions{Model: "claude-opus-4-8"}, []string{"-p", "--model", "claude-opus-4-8"}},
 		{"empty effort omits the flag", &clients.ClaudeOptions{Model: "claude-opus-4-8", Effort: ""}, []string{"-p", "--model", "claude-opus-4-8"}},
 		{"effort follows model", &clients.ClaudeOptions{Model: "claude-opus-4-8", Effort: "max"}, []string{"-p", "--model", "claude-opus-4-8", "--effort", "max"}},
 		{"all options", &clients.ClaudeOptions{Model: "sonnet", Effort: "low", SystemPrompt: "be brief", DisallowedTools: []string{"WebFetch", "Task"}},

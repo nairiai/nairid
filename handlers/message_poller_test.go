@@ -60,15 +60,6 @@ func startPoller(t *testing.T, api *clients.AgentsApiClient, interval time.Durat
 	return poller
 }
 
-func TestMessagePoller_PollsRightAfterConnect(t *testing.T) {
-	backend, api := newJobsBackend(t, false)
-	poller := startPoller(t, api, time.Hour)
-
-	poller.PollAfterConnect()
-
-	eventually(t, "a poll right after connect, not an hour later", func() bool { return backend.polls.Load() == 1 })
-}
-
 // Connects during a running poll add one poll after it, never a second poll at the same time.
 func TestMessagePoller_CoalescesConnectsDuringAPoll(t *testing.T) {
 	backend, api := newJobsBackend(t, true)

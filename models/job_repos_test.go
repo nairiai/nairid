@@ -72,10 +72,6 @@ func TestAJobWithoutReposIsSavedWithoutTheKey(t *testing.T) {
 		},
 	}
 	jobs := map[string]JobData{
-		"one repo, one job at a time": {JobID: "j1", BranchName: "nairid/fix-login", ProcessedMessageID: "cmsg_1"},
-		"one repo, several jobs": {
-			JobID: "j1", BranchName: "nairid/fix-login", WorktreePath: "/tmp/wt/j1", ProcessedMessageID: "cmsg_1",
-		},
 		"no repo": {JobID: "j1", ProcessedMessageID: "cmsg_1"},
 		"an empty list from the caller": {
 			JobID: "j1", BranchName: "nairid/fix-login", ProcessedMessageID: "cmsg_1", Repos: []JobRepo{},

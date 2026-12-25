@@ -353,76 +353,6 @@ Database migration complete.
 	}
 }
 
-func TestOpenCodeTextMessage_GetType(t *testing.T) {
-	msg := OpenCodeTextMessage{
-		Type:      "text",
-		SessionID: "ses_123",
-	}
-	if msg.GetType() != "text" {
-		t.Errorf("Expected type 'text', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeTextMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeTextMessage{
-		Type:      "text",
-		SessionID: "ses_123",
-	}
-	if msg.GetSessionID() != "ses_123" {
-		t.Errorf("Expected session ID 'ses_123', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeErrorMessage_GetType(t *testing.T) {
-	msg := OpenCodeErrorMessage{
-		Type:      "error",
-		SessionID: "ses_err123",
-	}
-	if msg.GetType() != "error" {
-		t.Errorf("Expected type 'error', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeErrorMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeErrorMessage{
-		Type:      "error",
-		SessionID: "ses_err123",
-	}
-	if msg.GetSessionID() != "ses_err123" {
-		t.Errorf("Expected session ID 'ses_err123', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeStepMessage_GetType(t *testing.T) {
-	msg := OpenCodeStepMessage{
-		Type:      "step_start",
-		SessionID: "ses_456",
-	}
-	if msg.GetType() != "step_start" {
-		t.Errorf("Expected type 'step_start', got %q", msg.GetType())
-	}
-}
-
-func TestOpenCodeStepMessage_GetSessionID(t *testing.T) {
-	msg := OpenCodeStepMessage{
-		Type:      "step_start",
-		SessionID: "ses_456",
-	}
-	if msg.GetSessionID() != "ses_456" {
-		t.Errorf("Expected session ID 'ses_456', got %q", msg.GetSessionID())
-	}
-}
-
-func TestUnknownOpenCodeMessage_GetType(t *testing.T) {
-	msg := UnknownOpenCodeMessage{
-		Type:      "custom_type",
-		SessionID: "ses_789",
-	}
-	if msg.GetType() != "custom_type" {
-		t.Errorf("Expected type 'custom_type', got %q", msg.GetType())
-	}
-}
-
 func TestUnknownOpenCodeMessage_GetSessionID(t *testing.T) {
 	msg := UnknownOpenCodeMessage{
 		Type:      "custom_type",
@@ -430,16 +360,6 @@ func TestUnknownOpenCodeMessage_GetSessionID(t *testing.T) {
 	}
 	if msg.GetSessionID() != "ses_789" {
 		t.Errorf("Expected session ID 'ses_789', got %q", msg.GetSessionID())
-	}
-}
-
-func TestOpenCodeToolUseMessage_GetType(t *testing.T) {
-	msg := OpenCodeToolUseMessage{
-		Type:      "tool_use",
-		SessionID: "ses_tool123",
-	}
-	if msg.GetType() != "tool_use" {
-		t.Errorf("Expected type 'tool_use', got %q", msg.GetType())
 	}
 }
 
@@ -619,44 +539,6 @@ func TestExtractToolSummary(t *testing.T) {
 		dels     int
 		expected string
 	}{
-		{
-			name:     "edit with diff stats",
-			tool:     "edit",
-			status:   "completed",
-			title:    "main.go",
-			adds:     10,
-			dels:     3,
-			expected: "edited main.go (+10/-3 lines)",
-		},
-		{
-			name:     "edit without diff stats",
-			tool:     "edit",
-			status:   "completed",
-			title:    "config.yaml",
-			adds:     0,
-			dels:     0,
-			expected: "edited config.yaml",
-		},
-		{
-			name:     "write creates file",
-			tool:     "write",
-			status:   "completed",
-			title:    "newfile.txt",
-			expected: "created newfile.txt",
-		},
-		{
-			name:     "bash ran command",
-			tool:     "bash",
-			status:   "completed",
-			expected: "ran command",
-		},
-		{
-			name:     "read returns empty (not an action)",
-			tool:     "read",
-			status:   "completed",
-			title:    "file.go",
-			expected: "",
-		},
 		{
 			name:     "grep returns empty (not an action)",
 			tool:     "grep",

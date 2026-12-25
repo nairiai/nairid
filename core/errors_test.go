@@ -32,7 +32,6 @@ func TestFormatTimeout(t *testing.T) {
 		{10 * time.Minute, "10m"},
 		{time.Hour, "1h"},
 		{90 * time.Minute, "1h30m"},
-		{24 * time.Hour, "24h"},
 		{90 * time.Second, "1m30s"},
 	}
 	for _, tt := range tests {

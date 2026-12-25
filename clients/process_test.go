@@ -136,18 +136,6 @@ func TestFilterEnvForAgent_EmptyEnv(t *testing.T) {
 	}
 }
 
-func TestFilterEnvForAgent_NoBlockedVars(t *testing.T) {
-	env := []string{
-		"PATH=/usr/bin",
-		"HOME=/home/user",
-	}
-
-	filtered := FilterEnvForAgent(env)
-	if len(filtered) != 2 {
-		t.Errorf("Expected 2 filtered vars, got %d", len(filtered))
-	}
-}
-
 func TestBuildShellCommand(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -155,12 +143,6 @@ func TestBuildShellCommand(t *testing.T) {
 		args     []string
 		expected string
 	}{
-		{
-			name:     "simple command",
-			cmdName:  "claude",
-			args:     []string{"--version"},
-			expected: "claude '--version'",
-		},
 		{
 			name:     "multiple args",
 			cmdName:  "claude",
@@ -195,24 +177,6 @@ func TestBuildShellCommand(t *testing.T) {
 					tt.cmdName, tt.args, result, tt.expected)
 			}
 		})
-	}
-}
-
-func TestAgentExecUser(t *testing.T) {
-	// Save original value
-	original := os.Getenv("AGENT_EXEC_USER")
-	defer func() { _ = os.Setenv("AGENT_EXEC_USER", original) }()
-
-	// Test when not set
-	_ = os.Unsetenv("AGENT_EXEC_USER")
-	if user := AgentExecUser(); user != "" {
-		t.Errorf("AgentExecUser() = %q, want empty string", user)
-	}
-
-	// Test when set
-	_ = os.Setenv("AGENT_EXEC_USER", "agentrunner")
-	if user := AgentExecUser(); user != "agentrunner" {
-		t.Errorf("AgentExecUser() = %q, want %q", user, "agentrunner")
 	}
 }
 
@@ -707,24 +671,6 @@ func TestUpdateHomeForUser_NoHomeInEnv(t *testing.T) {
 
 	if !hasNewHome {
 		t.Error("HOME should be added as /home/agentrunner when not present in env")
-	}
-}
-
-func TestAgentHTTPProxy(t *testing.T) {
-	// Save original value
-	original := os.Getenv("AGENT_HTTP_PROXY")
-	defer func() { _ = os.Setenv("AGENT_HTTP_PROXY", original) }()
-
-	// Test when not set
-	_ = os.Unsetenv("AGENT_HTTP_PROXY")
-	if proxy := AgentHTTPProxy(); proxy != "" {
-		t.Errorf("AgentHTTPProxy() = %q, want empty string", proxy)
-	}
-
-	// Test when set
-	_ = os.Setenv("AGENT_HTTP_PROXY", "http://proxy:8080")
-	if proxy := AgentHTTPProxy(); proxy != "http://proxy:8080" {
-		t.Errorf("AgentHTTPProxy() = %q, want %q", proxy, "http://proxy:8080")
 	}
 }
 

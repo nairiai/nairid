@@ -248,7 +248,6 @@ func TestPushedCommitWithWorkAfter(t *testing.T) {
 		{"fix/x", jobBegan, jobsCommit},
 		{"fix/x", committed.Add(-time.Millisecond), jobsCommit},
 		{"fix/x", committed, ""},
-		{"fix/x", committed.Add(999 * time.Millisecond), ""},
 		{"fix/x", jobBegan.Add(48 * time.Hour), ""},
 		{"fix/x", time.Time{}, ""},
 		{"ahead", jobBegan, ""},

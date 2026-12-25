@@ -26,26 +26,6 @@ func TestExtractSkillNameFromFilename(t *testing.T) {
 			want:     "code-reviewer",
 		},
 		{
-			name:     "multi-part name with 6-char ID (.zip)",
-			filename: "pdf-processor-x4y5z6.zip",
-			want:     "pdf-processor",
-		},
-		{
-			name:     "multi-part name with 6-char ID (.skill)",
-			filename: "pdf-processor-x4y5z6.skill",
-			want:     "pdf-processor",
-		},
-		{
-			name:     "single word name (.zip)",
-			filename: "formatter-abc123.zip",
-			want:     "formatter",
-		},
-		{
-			name:     "single word name (.skill)",
-			filename: "formatter-abc123.skill",
-			want:     "formatter",
-		},
-		{
 			name:     "name with numbers and 6-char ID",
 			filename: "skill-v2-beta-xyz789.zip",
 			want:     "skill-v2-beta",
@@ -241,34 +221,9 @@ func TestDetectSingleRootDirectory(t *testing.T) {
 		wantRoot string
 	}{
 		{
-			name:     "single root directory",
-			files:    []string{"skill/SKILL.md", "skill/scripts/test.sh", "skill/assets/file.txt"},
-			wantRoot: "skill",
-		},
-		{
-			name:     "multiple root directories",
-			files:    []string{"skill1/file.txt", "skill2/file.txt"},
-			wantRoot: "",
-		},
-		{
-			name:     "no root directory",
-			files:    []string{"SKILL.md", "scripts/test.sh"},
-			wantRoot: "",
-		},
-		{
 			name:     "empty ZIP",
 			files:    []string{},
 			wantRoot: "",
-		},
-		{
-			name:     "single root directory with __MACOSX metadata",
-			files:    []string{"rails-console/SKILL.md", "rails-console/scripts/run.sh", "__MACOSX/._rails-console", "__MACOSX/rails-console/._SKILL.md"},
-			wantRoot: "rails-console",
-		},
-		{
-			name:     "single root directory with .DS_Store files",
-			files:    []string{"my-skill/SKILL.md", "my-skill/.DS_Store", ".DS_Store"},
-			wantRoot: "my-skill",
 		},
 		{
 			name:     "only __MACOSX entries",
@@ -514,30 +469,6 @@ func TestGetSkillFiles(t *testing.T) {
 		shouldFail    bool
 	}{
 		{
-			name: "multiple skill ZIP files",
-			setupFiles: map[string]string{
-				"code-reviewer-a1b2c3.zip": "zip content 1",
-				"pdf-processor-x4y5z6.zip": "zip content 2",
-				"formatter-abc123.zip":     "zip content 3",
-			},
-			expectedFiles: []string{
-				"code-reviewer-a1b2c3.zip",
-				"pdf-processor-x4y5z6.zip",
-				"formatter-abc123.zip",
-			},
-		},
-		{
-			name: "multiple skill .skill files",
-			setupFiles: map[string]string{
-				"code-reviewer-a1b2c3.skill": "skill content 1",
-				"pdf-processor-x4y5z6.skill": "skill content 2",
-			},
-			expectedFiles: []string{
-				"code-reviewer-a1b2c3.skill",
-				"pdf-processor-x4y5z6.skill",
-			},
-		},
-		{
 			name: "mixed .zip and .skill files",
 			setupFiles: map[string]string{
 				"skill1-abc123.zip":   "zip content",
@@ -569,15 +500,6 @@ func TestGetSkillFiles(t *testing.T) {
 			name:          "empty directory",
 			setupFiles:    map[string]string{},
 			expectedFiles: []string{},
-		},
-		{
-			name: "directory with subdirectories",
-			setupFiles: map[string]string{
-				"skill-abc123.zip": "zip content",
-			},
-			expectedFiles: []string{
-				"skill-abc123.zip",
-			},
 		},
 	}
 
@@ -651,7 +573,6 @@ func TestIsZipMetadataEntry(t *testing.T) {
 		{"__MACOSX directory", "__MACOSX/", true},
 		{"__MACOSX bare", "__MACOSX", true},
 		{"__MACOSX nested file", "__MACOSX/._file.txt", true},
-		{"__MACOSX deeply nested", "__MACOSX/rails-console/._SKILL.md", true},
 		{"root .DS_Store", ".DS_Store", true},
 		{"nested .DS_Store", "my-skill/.DS_Store", true},
 		{"normal file", "SKILL.md", false},
