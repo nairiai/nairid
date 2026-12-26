@@ -36,6 +36,7 @@ func NewOpenCodePermissionsProcessor(workDir string) *OpenCodePermissionsProcess
 // This is required because OpenCode defaults to asking for permission on certain
 // operations (like accessing paths outside the project directory), which blocks
 // automated workflows.
+// It also turns OpenCode's snapshots off, unless the config already sets them.
 // targetHomeDir specifies the home directory to deploy config to.
 // If empty, uses the current user's home directory.
 func (p *OpenCodePermissionsProcessor) ProcessPermissions(targetHomeDir string) error {
@@ -93,6 +94,12 @@ func (p *OpenCodePermissionsProcessor) ProcessPermissions(targetHomeDir string) 
 	}
 
 	existingConfig["permission"] = permissions
+
+	// A snapshot diff holds every untracked file the agent wrote in memory, which can get OpenCode killed.
+	// nairid never uses OpenCode's undo, the only thing snapshots are for. A value the operator set stays.
+	if _, ok := existingConfig["snapshot"]; !ok {
+		existingConfig["snapshot"] = false
+	}
 
 	// Write updated config back
 	configJSON, err := json.MarshalIndent(existingConfig, "", "  ")

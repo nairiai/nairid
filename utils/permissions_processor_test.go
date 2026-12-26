@@ -146,6 +146,49 @@ func TestOpenCodePermissionsProcessor_PreservesExistingConfig(t *testing.T) {
 	}
 }
 
+func TestOpenCodePermissionsProcessor_Snapshot(t *testing.T) {
+	tests := map[string]struct {
+		existing string
+		want     bool
+	}{
+		"no config yet":             {want: false},
+		"config without a snapshot": {existing: `{"mcp":{}}`, want: false},
+		"operator turned it on":     {existing: `{"snapshot":true}`, want: true},
+		"operator turned it off":    {existing: `{"snapshot":false}`, want: false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			configPath := filepath.Join(home, ".config", "opencode", "opencode.json")
+			if tc.existing != "" {
+				if err := os.MkdirAll(filepath.Dir(configPath), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(configPath, []byte(tc.existing), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err := NewOpenCodePermissionsProcessor("/tmp/workdir").ProcessPermissions(""); err != nil {
+				t.Fatalf("ProcessPermissions failed: %v", err)
+			}
+
+			content, err := os.ReadFile(configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var config map[string]any
+			if err := json.Unmarshal(content, &config); err != nil {
+				t.Fatal(err)
+			}
+			if config["snapshot"] != tc.want {
+				t.Errorf("snapshot = %v, want %v", config["snapshot"], tc.want)
+			}
+		})
+	}
+}
+
 func TestNoOpPermissionsProcessor_ProcessPermissions(t *testing.T) {
 	processor := NewNoOpPermissionsProcessor()
 	err := processor.ProcessPermissions("")
