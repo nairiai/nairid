@@ -1,3 +1,15 @@
+## [v0.0.156] - 2026-12-26
+
+### Bugfixes
+
+- OpenCode now runs with its snapshots off. A snapshot held every new file an agent wrote in memory, which could get OpenCode killed on small machines ([#350](https://github.com/nairiai/nairid/pull/350))
+- When Claude ends without an answer, the thread now names the reason ([#349](https://github.com/nairiai/nairid/pull/349))
+
+### Upgrade and rollback
+
+- nairid writes `"snapshot": false` to OpenCode's config at start. A `snapshot` value you set yourself stays
+- Nothing else changes in nairid's files and folders. To go back, use 0.0.155
+
 ## [v0.0.155] - 2026-12-25
 
 ### Bugfixes
