@@ -24,7 +24,7 @@ nairid is the Go daemon of the Nairi platform. It runs a coding agent (Claude Co
 4. **Git Integration** (`usecases/git.go`)
    - Automatic branch creation and management
    - Auto-commit functionality
-   - Pull request creation and status tracking
+   - Pull request lookup and status tracking
 
 5. **Application State** (`models/app_state.go`)
    - In-memory tracking of active jobs and conversations
@@ -40,11 +40,11 @@ nairid is the Go daemon of the Nairi platform. It runs a coding agent (Claude Co
 
 - **Branch Management**: Creates a `nairid/` branch for each conversation
 - **Permission Modes**:
-  - `acceptEdits` (secure: file edits run, other tool calls need approval in the agent's own settings) - supported by Claude Code and Codex
+  - `acceptEdits` (secure) - supported by Claude Code and Codex. Claude Code edits files, and other tool calls need approval in its own settings. Codex runs in its `workspace-write` sandbox
   - `bypassPermissions` (sandbox only, unrestricted access) - supported by all agents
   - Note: OpenCode **only supports `bypassPermissions`** and will fail if `acceptEdits` is requested
 - **Auto-commit**: Automatically commits changes with descriptive messages
-- **PR Management**: Creates and tracks pull requests automatically
+- **PR Management**: Pushes the branch and tracks its pull request. The coding agent opens the pull request, if its rules and permissions allow it
 - **Job Lifecycle**: Tracks conversation sessions and cleans up completed jobs
 - **Directory locking**: Prevents two instances in the same directory
 
