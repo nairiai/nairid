@@ -1298,7 +1298,7 @@ type Options struct {
 	Agent             string   `long:"agent" description:"CLI agent to use (claude, codex, or opencode)" choice:"claude" choice:"codex" choice:"opencode" default:"claude"`
 	BypassPermissions bool     `long:"claude-bypass-permissions" description:"Use bypassPermissions mode for Claude/Codex (only applies when --agent=claude or --agent=codex) (WARNING: Only use in controlled sandbox environments)"`
 	Model             string   `long:"model" description:"Model to use (agent-specific: claude: sonnet/haiku/opus or full model name, codex: any model string, opencode: provider/model format)"`
-	Repo              []string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid runs in no-repo mode with git operations disabled. Give it up to 5 times for an agent with several GitHub repositories of one owner: the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set"`
+	Repo              []string `long:"repo" description:"Path to git repository (absolute or relative). If not provided, nairid uses the current directory if it is the top folder of a git repository, and otherwise runs in no-repo mode with git operations disabled. Give it up to 5 times for an agent with several GitHub repositories of one owner: the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set"`
 	Version           bool     `long:"version" short:"v" description:"Show version information"`
 }
 

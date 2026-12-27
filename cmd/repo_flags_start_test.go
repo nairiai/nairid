@@ -48,7 +48,7 @@ func TestRepoFlag_HelpSaysHowManyTimesItCanBeGiven(t *testing.T) {
 	for _, want := range []string{
 		fmt.Sprintf("Give it up to %d times for an agent with several GitHub repositories of one owner", usecases.MaxAgentRepos),
 		"the first is the home repository and names the agent, unless NAIRI_AGENT_ID is set",
-		"If not provided, nairid runs in no-repo mode with git operations disabled",
+		"If not provided, nairid uses the current directory if it is the top folder of a git repository, and otherwise runs in no-repo mode with git operations disabled",
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the help does not say %q:\n%s", want, help.String())

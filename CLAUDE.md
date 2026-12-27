@@ -1,20 +1,20 @@
-# eksecd Project Overview
+# nairid project overview
 
-## What is eksecd?
+## What is nairid?
 
-eksecd is a Go-based CLI application that serves as a bridge between AI coding assistants (Claude Code, Codex, OpenCode) and team collaboration platforms (Slack, Discord) through the eksecd platform. It enables teams to interact with AI coding assistants directly from their chat platforms while maintaining proper git workflow and branch management.
+nairid is the Go daemon of the Nairi platform. It runs a coding agent (Claude Code, Codex or OpenCode) on a machine and connects it to Nairi, so that a team can give it work from Slack or Discord. nairid handles the git side: a branch per job, commits, pushes and the state of pull requests.
 
-## Core Architecture
+## Core architecture
 
-### Main Components
+### Main components
 
 1. **CLI Agent Interface** (`services/services.go`)
-   - Abstraction layer for different AI assistants (Claude, Codex, OpenCode)
+   - Common interface for the coding agents (Claude, Codex, OpenCode)
    - Handles conversation management and session tracking
 
 2. **Socket.IO Client** (`cmd/main.go`)
-   - Maintains persistent connection to Claude Control platform
-   - Routes messages between chat platforms and AI assistants
+   - Keeps the connection to the Nairi backend open
+   - Passes messages between the backend and the coding agent
    - Dual worker pool architecture for sequential conversations and parallel PR checks
 
 3. **Message Handlers** (`handlers/messages.go`)
@@ -30,33 +30,33 @@ eksecd is a Go-based CLI application that serves as a bridge between AI coding a
    - In-memory tracking of active jobs and conversations
    - Session management for AI assistant interactions
 
-### Supported AI Assistants
+### Supported coding agents
 
 - **Claude Code** (default): Anthropic's CLI tool with configurable permission modes and model selection (use `--model=sonnet|haiku|opus` or full model name)
 - **Codex**: OpenAI's coding assistant with model selection
 - **OpenCode**: Open-source AI coding agent with multi-provider model support (use `--model=provider/model`). **Only supports `bypassPermissions` mode**.
 
-### Key Features
+### Behavior
 
-- **Branch Management**: Auto-creates eksecd-prefixed branches for each conversation
+- **Branch Management**: Creates a `nairid/` branch for each conversation
 - **Permission Modes**:
-  - `acceptEdits` (secure, requires approval) - supported by Claude Code and Codex
+  - `acceptEdits` (secure: file edits run, other tool calls need approval in the agent's own settings) - supported by Claude Code and Codex
   - `bypassPermissions` (sandbox only, unrestricted access) - supported by all agents
   - Note: OpenCode **only supports `bypassPermissions`** and will fail if `acceptEdits` is requested
 - **Auto-commit**: Automatically commits changes with descriptive messages
 - **PR Management**: Creates and tracks pull requests automatically
 - **Job Lifecycle**: Tracks conversation sessions and cleans up completed jobs
-- **Directory Locking**: Prevents multiple instances in same directory
+- **Directory locking**: Prevents two instances in the same directory
 
-## Development Commands
+## Development commands
 
-- **Build**: `make build` - Creates binary in `bin/eksecd`
+- **Build**: `make build` - Creates binary in `bin/nairid`
 - **Test**: `make test` or `make test-verbose`
 - **Lint**: `make lint` or `make lint-fix`
 - **Clean**: `make clean` - Removes build artifacts
-- **Release**: `make release` - Creates production release with binaries (see Release Process below)
+- **Release**: `make release` - Creates production release with binaries (see Release process below)
 
-## Release Process
+## Release process
 
 **IMPORTANT**: When asked to create a new release for nairid, you MUST read and follow the detailed instructions in **[docs/release_nairid.md](docs/release_nairid.md)**.
 
@@ -72,14 +72,14 @@ The release process includes:
 
 **Do not attempt to create a release without consulting the documentation first.**
 
-## Environment Requirements
+## Environment requirements
 
 - `NAIRI_API_KEY`: Required API key from the Nairi platform (legacy `EKSEC_API_KEY` still read)
 - `NAIRI_WS_API_URL`: Optional WebSocket URL (defaults to production; legacy `EKSEC_WS_API_URL` still read)
 - Git and GitHub CLI (`gh`) must be configured
-- Go 1.24+ for building from source
+- Go 1.26 for building from source
 
-## Security Considerations
+## Security
 
 - Secure mode (acceptEdits) recommended for local development (Claude Code, Codex)
 - Bypass permissions mode should only be used in controlled sandbox environments
@@ -87,9 +87,9 @@ The release process includes:
 - All git operations are tracked and logged
 - OpenCode **only supports `bypassPermissions` mode**
 
-## Log Management
+## Logs
 
-- Logs stored in `~/.config/nairid/logs/`
+- Daemon log in `~/.config/nairid/instances/<namespace>/logs/`, agent CLI session logs in `~/.config/nairid/logs/`
 - Daemon and session logs are kept for 7 days; `NAIRI_LOG_FILES=false` writes none (stdout only)
 - Every hour nairid removes what ended jobs left: outbound attachment folders and, for Claude, the job's sessions
 - Both stdout and file logging for debugging
