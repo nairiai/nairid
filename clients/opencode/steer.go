@@ -346,13 +346,20 @@ func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answ
 	}
 }
 
+const exitGrace = 2 * time.Second
+
 // cutShort ends a turn that can't be followed any more. The session still knows what was read and answered.
 func (t *serverTurn) cutShort(err error) error {
 	settleErr := t.settle()
+	// A server that just died refuses requests a moment before its exit is seen.
+	var grace time.Duration
+	if settleErr != nil {
+		grace = exitGrace
+	}
 	select {
 	case <-t.exited:
 		return errServerEnded
-	default:
+	case <-time.After(grace):
 	}
 	if settleErr == nil && t.problem == "" && t.answeredAll() {
 		return nil
