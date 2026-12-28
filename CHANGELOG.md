@@ -1,3 +1,22 @@
+## [v0.0.157] - 2026-12-28
+
+### Features
+
+- A message sent while the agent works can now join the running turn, so the agent reads it before it answers. Without this, the message waits until the turn is over. It needs Claude Code 2.1.308 or Codex 0.166.0, and an agent that is set to steer in Nairi. All other agents, and OpenCode, keep queueing ([#353](https://github.com/nairiai/nairid/pull/353)), ([#354](https://github.com/nairiai/nairid/pull/354))
+
+### Bugfixes
+
+- A Claude conversation can go on after the agent's Claude login or API key changes. From 2.1.341 on, Claude Code can refuse that ([#355](https://github.com/nairiai/nairid/pull/355))
+
+### Improvements
+
+- Prices for the GPT 6.2 and 6.3 Codex models ([#356](https://github.com/nairiai/nairid/pull/356))
+
+### Upgrade and rollback
+
+- Nothing changes until the agent is set to steer
+- Nothing changes in nairid's files and folders. To go back, use 0.0.156
+
 ## [v0.0.156] - 2026-12-26
 
 ### Bugfixes
