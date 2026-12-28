@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -73,6 +74,7 @@ type fakeServer struct {
 	mu       sync.Mutex
 	messages []string
 	parts    int
+	rejected atomic.Bool
 }
 
 func (f *fakeServer) event(kind, properties string) {
@@ -164,6 +166,10 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, _ := body["messageID"].(string)
 		f.play(w, r, id)
 	case "POST /session/ses_1/prompt_async":
+		if f.scene == "rejects a message" && f.rejected.CompareAndSwap(false, true) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 		f.mu.Lock()
 		first := len(f.messages) == 0
@@ -234,6 +240,19 @@ func (f *fakeServer) play(w http.ResponseWriter, r *http.Request, prompt string)
 		}
 		f.events <- "cut"
 		<-r.Context().Done()
+	case "dies after answering":
+		f.answers(prompt, "first")
+		f.answers(<-f.steered, "second")
+		time.Sleep(100 * time.Millisecond)
+		os.Exit(4)
+	case "rejects a message":
+		f.answers(prompt, "first")
+		select {
+		case id := <-f.steered:
+			f.answers(id, "second")
+		case <-time.After(300 * time.Millisecond):
+		}
+		f.status("idle")
 	case "cut off after answering":
 		f.answers(prompt, "first")
 		f.message(`{"id":"msg_b","role":"assistant","parentID":"`+<-f.steered+`","finish":"stop"}`,
@@ -423,6 +442,7 @@ func TestAnOpenCodeTurnThatEndsEarlyKeepsItsAnswers(t *testing.T) {
 		"cut off before reading":  {},
 		"dies after reading":      {err: "exit status 4", read: true},
 		"cut off after answering": {read: true},
+		"dies after answering":    {read: true},
 	} {
 		t.Run(scene, func(t *testing.T) {
 			record := installFakeOpenCode(t, "1.19.6", scene)
@@ -452,6 +472,23 @@ func TestAnOpenCodeTurnThatEndsEarlyKeepsItsAnswers(t *testing.T) {
 				t.Errorf("answered %v with %q", partly.Answered, partly.Output)
 			}
 		})
+	}
+}
+
+func TestNoMessageOvertakesOneOpenCodeDidNotTake(t *testing.T) {
+	record := installFakeOpenCode(t, "1.19.6", "rejects a message")
+	ctx, steering := steered(t)
+	deliverOnceOpen(t, steering, "cmsg_2", "cmsg_3")
+	_, err := NewOpenCodeClient().StartNewSession(ctx, "hi", nil, nil)
+	var partly *clients.PartlyAnswered
+	if !errors.As(err, &partly) || !slices.Equal(partly.Answered, []int{0}) {
+		t.Errorf("err = %v, want one with only the first answer", err)
+	}
+	if !slices.Equal(steering.ConsumedIDs(), []string{"cmsg_2"}) {
+		t.Errorf("read messages = %q", steering.ConsumedIDs())
+	}
+	if strings.Contains(recorded(t, record), "text of cmsg_3") {
+		t.Error("the message after it was sent")
 	}
 }
 

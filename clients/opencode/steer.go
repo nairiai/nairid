@@ -37,6 +37,8 @@ var (
 	// settleTimeout bounds the requests that end a turn.
 	settleTimeout = 5 * time.Second
 	settlePoll    = 200 * time.Millisecond
+	// lastEventsTimeout is how long the events of a server that ended may take to arrive.
+	lastEventsTimeout = time.Second
 )
 
 var (
@@ -139,8 +141,8 @@ func runSteerable(
 	if stoppedForShutdown {
 		return "", true, failed(output)
 	}
-	turn.failUnsettled()
 	answered := turn.answeredPlaces()
+	turn.failUnsettled()
 	if len(answered) == 0 || ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return "", true, failed(output)
 	}
@@ -260,7 +262,27 @@ func (t *serverTurn) run(ctx context.Context, listening <-chan string) error {
 	})
 	asking.Go(func() { t.sendSteered(apiCtx) })
 	t.steering.Open(t.deliver)
-	return t.follow(ctx, events, answer)
+	err = t.follow(ctx, events, answer)
+	if errors.Is(err, errServerEnded) && t.answeredBeforeExit(events) {
+		return nil
+	}
+	return err
+}
+
+// answeredBeforeExit reads what the server said last, which can still wait here when its exit is seen.
+func (t *serverTurn) answeredBeforeExit(events <-chan serverEvent) bool {
+	timeout := time.After(lastEventsTimeout)
+	for {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				return t.problem == "" && len(t.attempted()) == 0 && t.answeredAll()
+			}
+			t.read(event)
+		case <-timeout:
+			return false
+		}
+	}
 }
 
 // openSession refuses what `opencode run` refuses, since nobody is there to answer.
@@ -316,8 +338,12 @@ func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answ
 			answer = nil
 			t.answered = true
 			if err != nil && t.problem == "" {
+				// The request fails a moment before the exit of a server that died is seen.
+				cut := t.cutShort(err)
+				if cut == nil || errors.Is(cut, errServerEnded) {
+					return cut
+				}
 				t.fail(err)
-				_ = t.settle()
 				return t.failure()
 			}
 			t.markRunning()
@@ -346,20 +372,13 @@ func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answ
 	}
 }
 
-const exitGrace = 2 * time.Second
-
 // cutShort ends a turn that can't be followed any more. The session still knows what was read and answered.
 func (t *serverTurn) cutShort(err error) error {
 	settleErr := t.settle()
-	// A server that just died refuses requests a moment before its exit is seen.
-	var grace time.Duration
-	if settleErr != nil {
-		grace = exitGrace
-	}
 	select {
 	case <-t.exited:
 		return errServerEnded
-	case <-time.After(grace):
+	default:
 	}
 	if settleErr == nil && t.problem == "" && t.answeredAll() {
 		return nil
@@ -416,7 +435,8 @@ func (t *serverTurn) deliver(id, prompt string) error {
 	}
 }
 
-// sendSteered sends one message at a time and none before the prompt, so the session keeps them in order.
+// sendSteered sends one message at a time and none before the prompt, so the session keeps them in order. After one
+// that the session never gets, the rest wait for the next turn.
 func (t *serverTurn) sendSteered(ctx context.Context) {
 	select {
 	case <-ctx.Done():
@@ -432,14 +452,12 @@ func (t *serverTurn) sendSteered(ctx context.Context) {
 				return
 			}
 			if err := t.api.call(ctx, http.MethodPost, t.path("/prompt_async"), t.promptBody(message.messageID, message.prompt), nil); err != nil {
-				log.Warn("⚠️ Could not pass a message to OpenCode, so it waits: %v", err)
-				continue
+				log.Warn("⚠️ Could not pass a message to OpenCode, so later ones wait: %v", err)
 			}
 			select {
 			case <-ctx.Done():
 				return
 			case <-message.stored:
-			case <-time.After(unreadGrace):
 			}
 		}
 	}
