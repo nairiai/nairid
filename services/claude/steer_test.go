@@ -2,6 +2,7 @@ package claude
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -62,6 +63,25 @@ func TestExtractClaudeResult_WithMessagesThatJoinedTheTurn(t *testing.T) {
 	}
 }
 
+func TestOnlyAnsweredMessagesCountAsAnswered(t *testing.T) {
+	failed := `{"type":"result","subtype":"success","is_error":true,"result":"API error","session_id":"s"}`
+	output := strings.Join([]string{
+		promptReplay, failed,
+		steerReplay, steerReplay, says("m1", "answer"), ends("answer"),
+		steerReplay, says("m2", "looking"),
+	}, "\n")
+	err := (&ClaudeService{}).handleClaudeClientError(
+		&core.ErrClaudeCommandErr{Err: errors.New("exit status 1"), Output: output}, "failed")
+	var partly *core.ErrPartlyAnswered
+	if !errors.As(err, &partly) {
+		t.Fatalf("got %#v", err)
+	}
+	answered, unanswered := partly.Split([]string{"a", "b", "c", "d"})
+	if !slices.Equal(answered, []string{"b", "c"}) || !slices.Equal(unanswered, []string{"a", "d"}) {
+		t.Errorf("answered %q, failed %q", answered, unanswered)
+	}
+}
+
 // The run ended with an error after it had answered A and read B. A's answer is kept, but it is not B's.
 func TestARunThatFailsOnALateMessage(t *testing.T) {
 	answeredA := []string{initLine, promptReplay, says("m1", "answer A"), ends("answer A"), initLine, steerReplay}
@@ -97,7 +117,8 @@ func TestARunThatFailsOnALateMessage(t *testing.T) {
 				return
 			}
 			var partly *core.ErrPartlyAnswered
-			if !errors.As(err, &partly) || partly.Answer != tt.wantAnswer || !strings.Contains(err.Error(), tt.wantErr) {
+			if !errors.As(err, &partly) || partly.Answer != tt.wantAnswer ||
+				!slices.Equal(partly.Answered, []int{0}) || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Errorf("got %#v (%v), want the answer %q and the error %q", err, err, tt.wantAnswer, tt.wantErr)
 			}
 		})

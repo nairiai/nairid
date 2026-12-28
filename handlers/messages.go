@@ -1216,12 +1216,6 @@ func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID strin
 	return nil
 }
 
-// sendErrorMessage sends an error as a system message. The Claude service handles
-// all error processing internally, so we just need to format and send the error.
-func (mh *MessageHandler) sendErrorMessage(err error, slackMessageID, jobID string, steered ...string) error {
-	return mh.sendSystemMessage(errorMessageText(err), slackMessageID, jobID, steered...)
-}
-
 // notPreparedError is a job's folder that git could not get ready for a turn. Its text is the error with git's
 // output, as before; words is nairid's part alone.
 type notPreparedError struct {
@@ -1249,10 +1243,6 @@ func threadError(err error, toldAboutWork bool) error {
 // errorMessageText keeps the "nairid encountered error: " prefix: the backend's Slack and
 // Discord helpers match on it.
 func errorMessageText(err error) string {
-	var partly *core.ErrPartlyAnswered
-	if errors.As(err, &partly) {
-		return errorMessageText(partly.Err) + "\n\nAnswered before that:\n\n" + partly.Answer
-	}
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
 		return "nairid encountered error: " + timeoutErr.UserMessage()
 	}

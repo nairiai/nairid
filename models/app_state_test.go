@@ -355,7 +355,7 @@ func TestFailTurnIsOneWrite(t *testing.T) {
 		}
 	}
 	failure := &OutboxMessage{ID: "out_1", Event: "cc_message", Data: []byte(`{}`), QueuedAt: time.Now()}
-	if err := appState.FailTurn("j1", "cmsg_1", failure, time.Now(), "cmsg_2"); err != nil {
+	if err := appState.FailTurn("j1", "cmsg_1", []*OutboxMessage{failure}, time.Now(), "cmsg_2"); err != nil {
 		t.Fatal(err)
 	}
 	job, _ := appState.GetJobData("j1")

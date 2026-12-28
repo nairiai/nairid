@@ -295,9 +295,9 @@ func (mh *MessageHandler) runSteerableTurn(
 // failTurn stores the error, the failed job and every message the error covers in one write before anything is sent
 // or acked. Written apart, a restart in between runs a message again that the thread was told had failed.
 func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID string, steered []string) {
-	errorMsg := newSystemMessage(errorMessageText(turnErr), processedMessageID, jobID, steered)
-	err := mh.messageSender.QueueMessageWith("cc_message", errorMsg, nil, func(entry *models.OutboxMessage) error {
-		return mh.appState.FailTurn(jobID, processedMessageID, entry, time.Now(), steered...)
+	replies, files := mh.failedTurnReplies(turnErr, processedMessageID, jobID, steered)
+	err := mh.messageSender.QueueMessagesWith("cc_message", replies, files, func(entries []*models.OutboxMessage) error {
+		return mh.appState.FailTurn(jobID, processedMessageID, entries, time.Now(), steered...)
 	})
 	if err == nil {
 		log.Info("💾 Turn of message %s (job %s) failed: %v", processedMessageID, jobID, turnErr)
@@ -305,9 +305,40 @@ func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID stri
 	}
 	log.Error("❌ Failed to record the failed turn of job %s, sending its error anyway: %v", jobID, err)
 	mh.failInProgressJob(jobID, processedMessageID)
-	if err := mh.sendErrorMessage(turnErr, processedMessageID, jobID, steered...); err != nil {
-		log.Error("Failed to send error message: %v", err)
+	for _, reply := range replies {
+		mh.messageSender.QueueMessage("cc_message", reply)
 	}
+}
+
+// failedTurnReplies is the turn's error, after a normal reply to the messages it answered before it failed.
+func (mh *MessageHandler) failedTurnReplies(
+	turnErr error, processedMessageID, jobID string, steered []string,
+) ([]any, []models.UnsentFile) {
+	onlyError := []any{newSystemMessage(errorMessageText(turnErr), processedMessageID, jobID, steered)}
+	var partly *core.ErrPartlyAnswered
+	if !errors.As(turnErr, &partly) {
+		return onlyError, nil
+	}
+	answered, failed := partly.Split(append([]string{processedMessageID}, steered...))
+	if len(answered) == 0 || len(failed) == 0 {
+		return onlyError, nil
+	}
+	answerID := core.NewID("msg")
+	outbound := mh.collectOutboundFiles(jobID, answerID)
+	return []any{
+		models.BaseMessage{
+			ID:   answerID,
+			Type: models.MessageTypeAssistantMessage,
+			Payload: models.AssistantMessagePayload{
+				JobID:              jobID,
+				Message:            partly.Answer + outbound.Notes,
+				ProcessedMessageID: answered[0],
+				AttachmentIDs:      outbound.AttachmentIDs,
+				SteeredMessageIDs:  answered[1:],
+			},
+		},
+		newSystemMessage(errorMessageText(turnErr), failed[0], jobID, failed[1:]),
+	}, outbound.Unsent
 }
 
 // finishTurnMessages finishes the turn's own message and the ones that joined it and ended with it.

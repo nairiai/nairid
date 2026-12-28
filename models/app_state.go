@@ -537,16 +537,17 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
-	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), reply, at)
+	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), []*OutboxMessage{reply}, at)
 	if err != nil {
 		restoreEntry(a.jobs, data.JobID, job, hadJob)
 	}
 	return err
 }
 
-// FailTurn is CompleteTurn for a turn that failed: reply is its error. The job is marked failed only while it is
+// FailTurn is CompleteTurn for a turn that failed: replies are what it answered before, if anything, and its error.
+// The job is marked failed only while it is
 // still in progress for this message.
-func (a *AppState) FailTurn(jobID, processedMessageID string, reply *OutboxMessage, at time.Time, steered ...string) error {
+func (a *AppState) FailTurn(jobID, processedMessageID string, replies []*OutboxMessage, at time.Time, steered ...string) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[jobID]
@@ -555,16 +556,17 @@ func (a *AppState) FailTurn(jobID, processedMessageID string, reply *OutboxMessa
 		failed.Status, failed.LastMessage, failed.UpdatedAt = JobStatusFailed, "", at
 		a.jobs[jobID] = &failed
 	}
-	err := a.endTurnLocked(append([]string{processedMessageID}, steered...), reply, at)
+	err := a.endTurnLocked(append([]string{processedMessageID}, steered...), replies, at)
 	if err != nil {
 		restoreEntry(a.jobs, jobID, job, hadJob)
 	}
 	return err
 }
 
-// endTurnLocked marks the messages as done and stores the reply, in the write that also holds the caller's change.
-func (a *AppState) endTurnLocked(messageIDs []string, reply *OutboxMessage, at time.Time) error {
-	if reply != nil {
+// endTurnLocked marks the messages as done and stores the replies, in the write that also holds the caller's change.
+func (a *AppState) endTurnLocked(messageIDs []string, replies []*OutboxMessage, at time.Time) error {
+	replies = slices.DeleteFunc(slices.Clone(replies), func(reply *OutboxMessage) bool { return reply == nil })
+	for _, reply := range replies {
 		a.outbox[reply.ID] = reply
 	}
 	undo := make([]func(), 0, len(messageIDs))
@@ -588,7 +590,7 @@ func (a *AppState) endTurnLocked(messageIDs []string, reply *OutboxMessage, at t
 	for _, restore := range undo {
 		restore()
 	}
-	if reply != nil {
+	for _, reply := range replies {
 		delete(a.outbox, reply.ID)
 	}
 	return fmt.Errorf("failed to persist state: %w", err)

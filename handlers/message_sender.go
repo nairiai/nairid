@@ -679,21 +679,45 @@ func (ms *MessageSender) QueueMessage(event string, data any) {
 func (ms *MessageSender) QueueMessageWith(
 	event string, data any, files []models.UnsentFile, persist func(entry *models.OutboxMessage) error,
 ) error {
-	log.Info("📥 MessageSender: Queueing message for event '%s'", event)
-	msg := OutgoingMessage{Event: event, Data: data}
-	entry := ms.newOutboxEntry(event, data)
-	if entry != nil {
-		ms.markPending(entry.ID)
-		entry.Files = files
-		msg.outboxID = entry.ID
-		msg.waitsForFiles = len(files) > 0
+	return ms.QueueMessagesWith(event, []any{data}, files, func(entries []*models.OutboxMessage) error {
+		return persist(entries[0])
+	})
+}
+
+// QueueMessagesWith is QueueMessageWith for replies of one job that belong in the same write. They go out in
+// order, and files belong to the first.
+func (ms *MessageSender) QueueMessagesWith(
+	event string, replies []any, files []models.UnsentFile, persist func(entries []*models.OutboxMessage) error,
+) error {
+	log.Info("📥 MessageSender: Queueing %d message(s) for event '%s'", len(replies), event)
+	messages := make([]OutgoingMessage, len(replies))
+	entries := make([]*models.OutboxMessage, len(replies))
+	for i, data := range replies {
+		messages[i] = OutgoingMessage{Event: event, Data: data}
+		entries[i] = ms.newOutboxEntry(event, data)
+		if entries[i] == nil {
+			continue
+		}
+		if i > 0 && entries[i-1] != nil && !entries[i].QueuedAt.After(entries[i-1].QueuedAt) {
+			entries[i].QueuedAt = entries[i-1].QueuedAt.Add(time.Nanosecond)
+		}
+		ms.markPending(entries[i].ID)
+		messages[i].outboxID = entries[i].ID
 	}
-	if err := persist(entry); err != nil {
-		ms.settleOutbox(msg.outboxID, false)
+	if entries[0] != nil {
+		entries[0].Files = files
+		messages[0].waitsForFiles = len(files) > 0
+	}
+	if err := persist(entries); err != nil {
+		for _, msg := range messages {
+			ms.settleOutbox(msg.outboxID, false)
+		}
 		return err
 	}
 	ms.idleReporter.Changed()
-	ms.messageQueue <- msg
+	for _, msg := range messages {
+		ms.messageQueue <- msg
+	}
 	log.Info("📤 MessageSender: Message for event '%s' has been consumed by sender", event)
 	return nil
 }

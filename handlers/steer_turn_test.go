@@ -302,6 +302,47 @@ func TestAFailedTurnFailsOnlyTheMessagesItRead(t *testing.T) {
 	f.idle()
 }
 
+func TestATurnThatFailsOnALateMessageStillRepliesToTheOneItAnswered(t *testing.T) {
+	f := newSteerFixture(t)
+	f.dispatcher.Dispatch(steerableStart("0"))
+	turn := f.nextTurn()
+	for _, id := range []string{"1", "2"} {
+		f.dispatcher.Dispatch(reply(id, "steer"))
+		f.delivered(turn, "cmsg_"+id+": text "+id)
+		turn.steering.MarkConsumed("cmsg_" + id)
+	}
+	turn.end <- &core.ErrPartlyAnswered{Answer: "answer A", Answered: []int{0, 1}, Err: errors.New("boom")}
+
+	if got, want := f.outcomes(1, models.MessageTypeSystemMessage), [][]string{{"cmsg_2"}}; !same(got, want) {
+		t.Errorf("failed = %q, want %q", got, want)
+	}
+	if got, want := f.answers(1), [][]string{{"cmsg_0", "cmsg_1"}}; !same(got, want) {
+		t.Errorf("answers = %q, want %q", got, want)
+	}
+	f.box.mu.Lock()
+	var order []string
+	for _, msg := range f.box.messages {
+		if msg.Type == models.MessageTypeAssistantMessage || msg.Type == models.MessageTypeSystemMessage {
+			order = append(order, msg.Type)
+		}
+	}
+	f.box.mu.Unlock()
+	if want := []string{models.MessageTypeAssistantMessage, models.MessageTypeSystemMessage}; !slices.Equal(order, want) {
+		t.Errorf("sent %q, want %q", order, want)
+	}
+	answer := f.box.ofType(models.MessageTypeAssistantMessage)[0].Payload.(models.AssistantMessagePayload)
+	failure := f.box.ofType(models.MessageTypeSystemMessage)[0].Payload.(models.SystemMessagePayload)
+	if answer.Message != "answer A" || strings.Contains(failure.Message, "answer A") {
+		t.Errorf("answer = %q, error = %q", answer.Message, failure.Message)
+	}
+	f.idle()
+	for _, id := range []string{"cmsg_0", "cmsg_1", "cmsg_2"} {
+		if !f.dispatcher.IsMessageDone(id) {
+			t.Errorf("%s is not done, so a redelivery would run it again", id)
+		}
+	}
+}
+
 // The turn answered normally, and the stop came while it was saving its work.
 func TestAStopAfterTheAnswerReleasesAMessageTheTurnDidNotRead(t *testing.T) {
 	f := newSteerFixture(t)

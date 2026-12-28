@@ -584,13 +584,21 @@ func (c *ClaudeService) handleLateMessageError(
 ) error {
 	last := len(parts) - 1
 	var answers []string
+	var answered []int
+	read := 0
 	for _, part := range parts[:last] {
+		first := read
+		read += countReplays(part)
 		if !endedWell(part) {
 			continue
 		}
 		answer, answerErr := c.extractAnswer(part)
-		if answerErr == nil {
-			answers = append(answers, answer)
+		if answerErr != nil {
+			continue
+		}
+		answers = append(answers, answer)
+		for place := first; place < read; place++ {
+			answered = append(answered, place)
 		}
 	}
 	lastErr := fmt.Errorf("%s: %w", operation, err)
@@ -604,7 +612,16 @@ func (c *ClaudeService) handleLateMessageError(
 	if len(answers) == 0 {
 		return lastErr
 	}
-	return &core.ErrPartlyAnswered{Answer: strings.Join(answers, "\n\n"), Err: lastErr}
+	return &core.ErrPartlyAnswered{Answer: strings.Join(answers, "\n\n"), Answered: answered, Err: lastErr}
+}
+
+func countReplays(messages []services.ClaudeMessage) (count int) {
+	for _, message := range messages {
+		if user, ok := message.(services.UserMessage); ok && user.IsReplay {
+			count++
+		}
+	}
+	return count
 }
 
 func hasResult(messages []services.ClaudeMessage) bool {
