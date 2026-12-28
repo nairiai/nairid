@@ -3,6 +3,7 @@ package opencode
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -102,7 +103,8 @@ func runSteerable(
 		})
 	}()
 
-	turnErr := turn.run(ctx, listening, exited)
+	turn.exited = exited
+	turnErr := turn.run(ctx, listening)
 	steering.Close()
 	stopServer()
 	<-exited
@@ -115,21 +117,46 @@ func runSteerable(
 		log.Info("📋 Completed successfully - OpenCode server finished its turn")
 		return strings.TrimSpace(turn.output.String()), true, nil
 	}
-	if errors.Is(serverErr, clients.ErrStoppedForShutdown) || errors.Is(turnErr, errServerEnded) && serverErr != nil {
+	stoppedForShutdown := errors.Is(serverErr, clients.ErrStoppedForShutdown)
+	if stoppedForShutdown || errors.Is(turnErr, errServerEnded) && serverErr != nil {
 		turnErr = serverErr
 		if commandErr != nil {
 			turnErr = commandErr.Err
 		}
 	}
-	if !turn.prompted && ctx.Err() == nil && !errors.Is(turnErr, clients.ErrStoppedForShutdown) {
+	if !turn.prompted && ctx.Err() == nil && !stoppedForShutdown {
 		log.Warn("⚠️ OpenCode server did not take the prompt, using opencode run: %v", turnErr)
 		return "", false, nil
 	}
-	turn.output.WriteString(said)
-	return "", true, agentcmd.WrapError(ctx, &clients.CommandError{Err: turnErr, Output: turn.output.String()}, "OpenCode", timeout)
+	// What the server printed explains only its own failure.
+	if errors.Is(serverErr, turnErr) {
+		turn.output.WriteString(said)
+	}
+	output = turn.output.String()
+	failed := func(output string) error {
+		return agentcmd.WrapError(ctx, &clients.CommandError{Err: turnErr, Output: output}, "OpenCode", timeout)
+	}
+	if stoppedForShutdown {
+		return "", true, failed(output)
+	}
+	turn.failUnsettled()
+	answered := turn.answeredPlaces()
+	if len(answered) == 0 || ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "", true, failed(output)
+	}
+	// A timeout is told without its output, which names the session to go on with.
+	rest := output[turn.answerEnd:]
+	if ctx.Err() != nil {
+		rest = output
+	}
+	return "", true, &clients.PartlyAnswered{Output: output[:turn.answerEnd], Answered: answered, Err: failed(rest)}
 }
 
-var errServerEnded = errors.New("the OpenCode server ended before its turn did")
+var (
+	errServerEnded = errors.New("the OpenCode server ended before its turn did")
+	errEventsEnded = errors.New("the OpenCode server stopped reporting its turn")
+	errCutOff      = errors.New("the OpenCode turn ended before it had answered every message")
+)
 
 // serverTurn runs one turn on a server, and retells it in the lines `opencode run --format json` prints.
 type serverTurn struct {
@@ -139,6 +166,9 @@ type serverTurn struct {
 	model    string
 	variant  string
 	onLine   clients.ProgressCallback
+	promptID string
+	running  chan struct{} // closed once the session works on the prompt
+	exited   <-chan struct{}
 
 	// Used only by the goroutine of run.
 	sessionID string
@@ -148,6 +178,13 @@ type serverTurn struct {
 	idle      bool
 	problem   string
 	output    strings.Builder
+	told      map[string]bool // the parts already in output
+	hasPrompt bool            // the session holds the prompt
+	eventsCut bool            // events are missing, so only the session knows the rest
+	// answeredTo is the newest message with a complete answer, and answerEnd is where that answer ends in output.
+	answeredTo string
+	answerEnd  int
+	readIDs    []string // OpenCode's IDs of the messages read, in that order
 
 	mu     sync.Mutex
 	closed bool
@@ -180,13 +217,14 @@ func newServerTurn(
 		steering: steering, api: newServerAPI(), sessionID: sessionID, prompt: prompt,
 		model: modelFromOptions(options), variant: effortFromOptions(options), onLine: onLine,
 		sessions: map[string]bool{}, outbox: make(chan *steeredMessage, 64),
+		promptID: newMessageID(time.Now()), running: make(chan struct{}), told: map[string]bool{},
 	}
 }
 
-func (t *serverTurn) run(ctx context.Context, listening <-chan string, exited <-chan struct{}) error {
+func (t *serverTurn) run(ctx context.Context, listening <-chan string) error {
 	select {
 	case t.api.base = <-listening:
-	case <-exited:
+	case <-t.exited:
 		return errServerEnded
 	case <-time.After(serverStartTimeout):
 		return errors.New("the OpenCode server did not start in time")
@@ -218,11 +256,11 @@ func (t *serverTurn) run(ctx context.Context, listening <-chan string, exited <-
 	t.prompted = true
 	answer := make(chan error, 1)
 	asking.Go(func() {
-		answer <- t.api.call(apiCtx, http.MethodPost, t.path("/message"), t.promptBody("", t.prompt), nil)
+		answer <- t.api.call(apiCtx, http.MethodPost, t.path("/message"), t.promptBody(t.promptID, t.prompt), nil)
 	})
 	asking.Go(func() { t.sendSteered(apiCtx) })
 	t.steering.Open(t.deliver)
-	return t.follow(ctx, events, answer, exited)
+	return t.follow(ctx, events, answer)
 }
 
 // openSession refuses what `opencode run` refuses, since nobody is there to answer.
@@ -251,16 +289,17 @@ func (t *serverTurn) openSession(ctx context.Context) error {
 }
 
 // follow retells events until the session is idle with nothing left unread.
-func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answer <-chan error, exited <-chan struct{}) error {
+func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answer <-chan error) error {
 	var idleTimeout <-chan time.Time
 	for {
-		if t.answered && t.idle && t.closeIfAllRead() {
+		if t.answered && t.idle && t.closeIfSettled() {
 			return t.failure()
 		}
 		select {
 		case event, ok := <-events:
 			if !ok {
-				return errServerEnded
+				t.eventsCut = true
+				return t.cutShort(errEventsEnded)
 			}
 			wasIdle := t.idle
 			t.read(event)
@@ -278,32 +317,47 @@ func (t *serverTurn) follow(ctx context.Context, events <-chan serverEvent, answ
 			t.answered = true
 			if err != nil && t.problem == "" {
 				t.fail(err)
-				t.settle()
+				_ = t.settle()
 				return t.failure()
 			}
+			t.markRunning()
 			idleTimeout = time.After(idleGrace)
 			if t.idle {
 				idleTimeout = time.After(unreadGrace)
 			}
 		case <-idleTimeout:
-			if t.idle {
-				t.settle()
-				return t.failure()
-			}
 			// A message that arrived as the turn ended can have started the session again.
 			busy, err := t.isBusy(ctx)
 			if err != nil {
-				return err
+				return t.cutShort(err)
+			}
+			if t.idle && !busy {
+				return cmp.Or(t.failure(), t.settle())
 			}
 			t.idle = !busy
 			idleTimeout = time.After(idleGrace)
-		case <-exited:
+		case <-t.exited:
+			t.eventsCut = true
 			return errServerEnded
 		case <-ctx.Done():
-			t.settle()
+			_ = t.settle()
 			return ctx.Err()
 		}
 	}
+}
+
+// cutShort ends a turn that can't be followed any more. The session still knows what was read and answered.
+func (t *serverTurn) cutShort(err error) error {
+	settleErr := t.settle()
+	select {
+	case <-t.exited:
+		return errServerEnded
+	default:
+	}
+	if settleErr == nil && t.problem == "" && t.answeredAll() {
+		return nil
+	}
+	return cmp.Or(t.failure(), err)
 }
 
 func (t *serverTurn) isBusy(ctx context.Context) (bool, error) {
@@ -329,10 +383,7 @@ func (t *serverTurn) path(rest string) string {
 }
 
 func (t *serverTurn) promptBody(messageID, text string) map[string]any {
-	body := map[string]any{"agent": "build", "parts": []any{map[string]string{"type": "text", "text": text}}}
-	if messageID != "" {
-		body["messageID"] = messageID
-	}
+	body := map[string]any{"messageID": messageID, "agent": "build", "parts": []any{map[string]string{"type": "text", "text": text}}}
 	if provider, model, ok := strings.Cut(t.model, "/"); ok {
 		body["model"] = map[string]string{"providerID": provider, "modelID": model}
 	}
@@ -358,8 +409,13 @@ func (t *serverTurn) deliver(id, prompt string) error {
 	}
 }
 
-// sendSteered sends one message at a time, so the session keeps them in order.
+// sendSteered sends one message at a time and none before the prompt, so the session keeps them in order.
 func (t *serverTurn) sendSteered(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-t.running:
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -389,14 +445,31 @@ func (t *serverTurn) attempt(message *steeredMessage) bool {
 	return message.attempted
 }
 
-func (t *serverTurn) closeIfAllRead() bool {
+// closeIfSettled lets no more messages in once none is left that the turn could still read.
+func (t *serverTurn) closeIfSettled() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if len(t.sent) > 0 {
-		return false
+	for _, message := range t.sent {
+		if message.attempted || !t.closed {
+			return false
+		}
 	}
 	t.closed = true
 	return true
+}
+
+func (t *serverTurn) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.closed = true
+}
+
+func (t *serverTurn) markRunning() {
+	select {
+	case <-t.running:
+	default:
+		close(t.running)
+	}
 }
 
 // markStored notes that the session holds the message, so the next step reads it.
@@ -423,17 +496,54 @@ func (t *serverTurn) markRead(parentID string) {
 	}
 	t.sent = waiting
 	t.mu.Unlock()
-	for _, message := range read {
+	t.consume(read)
+}
+
+func (t *serverTurn) consume(messages []*steeredMessage) {
+	for _, message := range messages {
+		t.readIDs = append(t.readIDs, message.messageID)
 		t.steering.MarkConsumed(message.id)
 	}
 }
 
-// settle ends the session's work and takes the unread messages out of it, since they run as turns of their own.
-func (t *serverTurn) settle() {
+// markAnswered notes a complete answer. After a failure none counts, since the failure covers what follows.
+func (t *serverTurn) markAnswered(parentID string) {
+	if t.problem != "" || parentID < t.promptID || parentID <= t.answeredTo {
+		return
+	}
+	t.answeredTo = parentID
+	t.answerEnd = t.output.Len()
+}
+
+func (t *serverTurn) answeredPlaces() (places []int) {
+	for place, id := range append([]string{t.promptID}, t.readIDs...) {
+		if id <= t.answeredTo {
+			places = append(places, place)
+		}
+	}
+	return places
+}
+
+func (t *serverTurn) answeredAll() bool {
+	return len(t.answeredPlaces()) == 1+len(t.readIDs)
+}
+
+// failUnsettled has the turn's error cover the messages OpenCode may have acted on. Run again, their work could be
+// done twice.
+func (t *serverTurn) failUnsettled() {
+	unsettled := t.attempted()
+	for _, message := range unsettled {
+		t.forget(message)
+	}
+	t.consume(unsettled)
+}
+
+// settle ends the session's work and takes the unread messages out of it, since they run as turns of their own. The
+// error says that a message is left without an answer, or that nobody knows whether it was read.
+func (t *serverTurn) settle() error {
 	t.steering.Close()
-	t.mu.Lock()
-	t.closed = true
-	t.mu.Unlock()
+	t.close()
+	read := len(t.readIDs)
 
 	ctx, cancel := context.WithTimeout(context.Background(), settleTimeout)
 	defer cancel()
@@ -442,13 +552,18 @@ func (t *serverTurn) settle() {
 		if err != nil {
 			log.Warn("⚠️ Could not settle the OpenCode session: %v", err)
 		}
-		if left == 0 {
-			return
+		if left == 0 && err == nil {
+			if len(t.readIDs) > read && !t.answeredAll() {
+				return errCutOff
+			}
+			return nil
 		}
 		// The server stores a message after it has accepted it, so one may still turn up.
 		select {
 		case <-ctx.Done():
-			return
+			return errCutOff
+		case <-t.exited:
+			return errServerEnded
 		case <-time.After(settlePoll):
 		}
 	}
@@ -460,17 +575,23 @@ func (t *serverTurn) takeOutUnread(ctx context.Context) (left int, err error) {
 	if err := t.api.call(ctx, http.MethodPost, t.path("/abort"), nil, nil); err != nil {
 		return len(t.attempted()), err
 	}
-	if len(t.attempted()) == 0 {
+	if len(t.attempted()) == 0 && !t.eventsCut {
 		return 0, nil
 	}
 	// The events may lag behind, so the session itself says what was read.
 	var history []struct {
-		Info messageInfo `json:"info"`
+		Info  messageInfo       `json:"info"`
+		Parts []json.RawMessage `json:"parts"`
 	}
 	if err := t.api.call(ctx, http.MethodGet, t.path("/message"), nil, &history); err != nil {
 		return len(t.attempted()), err
 	}
 	for _, message := range history {
+		if message.Info.Role == "assistant" && message.Info.ParentID >= t.promptID {
+			for _, part := range message.Parts {
+				t.readPart(part)
+			}
+		}
 		t.readMessage(message.Info)
 	}
 	for _, message := range t.attempted() {
@@ -509,15 +630,27 @@ type messageInfo struct {
 	Role      string `json:"role"`
 	ParentID  string `json:"parentID"`
 	Summary   any    `json:"summary"` // true on the message that compacts the session
+	Finish    string `json:"finish"`
+	Error     any    `json:"error"`
+}
+
+// isAnswer is false for a step that OpenCode follows with another one.
+func (m messageInfo) isAnswer() bool {
+	return m.Error == nil && m.Finish != "" && m.Finish != "tool-calls" && m.Finish != "unknown"
 }
 
 func (t *serverTurn) readMessage(info messageInfo) {
 	if info.Role == "user" {
+		t.hasPrompt = t.hasPrompt || info.ID == t.promptID
 		t.markStored(info.ID)
 		return
 	}
-	if info.Role == "assistant" && info.Summary != true {
-		t.markRead(info.ParentID)
+	if info.Role != "assistant" || info.Summary == true {
+		return
+	}
+	t.markRead(info.ParentID)
+	if info.isAnswer() {
+		t.markAnswered(info.ParentID)
 	}
 }
 
@@ -582,6 +715,9 @@ func (t *serverTurn) read(event serverEvent) {
 		}
 	case "session.status":
 		t.idle = properties.Status.Type == "idle"
+		if t.hasPrompt && !t.idle {
+			t.markRunning()
+		}
 	}
 }
 
@@ -602,6 +738,7 @@ func (t *serverTurn) refuse(asked eventProperties, path string, body any) {
 
 func (t *serverTurn) readPart(raw json.RawMessage) {
 	var part struct {
+		ID    string `json:"id"`
 		Type  string `json:"type"`
 		State struct {
 			Status string `json:"status"`
@@ -614,24 +751,27 @@ func (t *serverTurn) readPart(raw json.RawMessage) {
 		log.Warn("⚠️ Could not read a part from the OpenCode server: %v", err)
 		return
 	}
-	switch part.Type {
-	case "step-start":
-		t.emit("step_start", "part", raw)
-	case "step-finish":
-		t.emit("step_finish", "part", raw)
-	case "text":
-		if part.Time.End > 0 {
-			t.emit("text", "part", raw)
-		}
-	case "tool":
-		if part.State.Status == "completed" || part.State.Status == "error" {
-			t.emit("tool_use", "part", raw)
-		}
+	kind := ""
+	switch {
+	case part.Type == "step-start":
+		kind = "step_start"
+	case part.Type == "step-finish":
+		kind = "step_finish"
+	case part.Type == "text" && part.Time.End > 0:
+		kind = "text"
+	case part.Type == "tool" && (part.State.Status == "completed" || part.State.Status == "error"):
+		kind = "tool_use"
 	}
+	if kind == "" || part.ID != "" && t.told[part.ID] {
+		return
+	}
+	t.told[part.ID] = true
+	t.emit(kind, "part", raw)
 }
 
-// report retells an error the way OpenCode names it.
+// report retells an error the way OpenCode names it. The messages not sent yet stay out of the failed turn.
 func (t *serverTurn) report(raw json.RawMessage) {
+	t.close()
 	var named struct {
 		Name string `json:"name"`
 		Data struct {

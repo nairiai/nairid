@@ -72,15 +72,16 @@ type fakeServer struct {
 
 	mu       sync.Mutex
 	messages []string
+	parts    int
 }
 
 func (f *fakeServer) event(kind, properties string) {
 	f.events <- fmt.Sprintf(`{"type":"%s","properties":%s}`, kind, properties)
 }
 
-func (f *fakeServer) message(info string) {
+func (f *fakeServer) message(info string, parts ...string) {
 	f.mu.Lock()
-	f.messages = append(f.messages, `{"info":`+info+`}`)
+	f.messages = append(f.messages, `{"info":`+info+`,"parts":[`+strings.Join(parts, ",")+`]}`)
 	f.mu.Unlock()
 }
 
@@ -96,7 +97,15 @@ func (f *fakeServer) assistant(parent string) {
 	f.event("message.updated", `{"sessionID":"ses_1","info":`+info+`}`)
 }
 
+// answers has the step that answers parent end its turn.
+func (f *fakeServer) answers(parent, text string) {
+	f.part(`{"type":"text","text":"` + text + `","time":{"end":2}}`)
+	f.event("message.updated", `{"sessionID":"ses_1","info":{"id":"msg_a","role":"assistant","parentID":"`+parent+`","finish":"stop"}}`)
+}
+
 func (f *fakeServer) part(part string) {
+	f.parts++
+	part = fmt.Sprintf(`{"id":"prt_%d",%s`, f.parts, strings.TrimPrefix(part, "{"))
 	f.event("message.part.updated", `{"sessionID":"ses_1","part":`+part+`}`)
 }
 
@@ -132,6 +141,9 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.(http.Flusher).Flush()
 			select {
 			case event := <-f.events:
+				if event == "cut" {
+					return
+				}
 				_, _ = fmt.Fprintf(w, "data: %s\n\n", event)
 			case <-r.Context().Done():
 				return
@@ -146,9 +158,19 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "GET /session/status":
 		_, _ = fmt.Fprint(w, `{}`)
 	case "POST /session/ses_1/message":
-		f.play(w, r)
+		if f.scene == "slow prompt" {
+			time.Sleep(200 * time.Millisecond)
+		}
+		id, _ := body["messageID"].(string)
+		f.play(w, r, id)
 	case "POST /session/ses_1/prompt_async":
 		w.WriteHeader(http.StatusNoContent)
+		f.mu.Lock()
+		first := len(f.messages) == 0
+		f.mu.Unlock()
+		if first {
+			f.event("session.error", `{"sessionID":"ses_1","error":{"name":"steered before the prompt"}}`)
+		}
 		id, _ := body["messageID"].(string)
 		f.user(id)
 		f.steered <- id
@@ -167,10 +189,10 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeServer) play(w http.ResponseWriter, r *http.Request) {
-	f.user("msg_000000000000first")
+func (f *fakeServer) play(w http.ResponseWriter, r *http.Request, prompt string) {
+	f.user(prompt)
 	f.status("busy")
-	f.assistant("msg_000000000000first")
+	f.assistant(prompt)
 	f.part(`{"type":"step-start"}`)
 	switch f.scene {
 	case "plain":
@@ -197,11 +219,39 @@ func (f *fakeServer) play(w http.ResponseWriter, r *http.Request) {
 			f.assistant(steered)
 			f.finish("done")
 		}()
+	case "slow prompt":
+		f.assistant(<-f.steered)
+		f.finish("done")
+	case "cut off after reading", "cut off before reading", "dies after reading":
+		f.answers(prompt, "first")
+		steered := <-f.steered
+		if f.scene != "cut off before reading" {
+			f.message(`{"id":"msg_b","role":"assistant","parentID":"` + steered + `"}`)
+		}
+		if f.scene == "dies after reading" {
+			time.Sleep(100 * time.Millisecond)
+			os.Exit(4)
+		}
+		f.events <- "cut"
+		<-r.Context().Done()
+	case "cut off after answering":
+		f.answers(prompt, "first")
+		f.message(`{"id":"msg_b","role":"assistant","parentID":"`+<-f.steered+`","finish":"stop"}`,
+			`{"id":"prt_1","type":"step-start"}`, `{"id":"prt_b","type":"text","text":"second","time":{"end":2}}`)
+		f.events <- "cut"
+		<-r.Context().Done()
+	case "fails on the second":
+		f.answers(prompt, "first")
+		f.assistant(<-f.steered)
+		f.part(`{"type":"text","text":"half an answer","time":{"end":2}}`)
+		f.event("session.error", `{"sessionID":"ses_1","error":{"name":"APIError","data":{"message":"out of credit"}}}`)
+		f.status("idle")
 	case "never reads":
 		<-f.steered
 		f.finish("done")
 	case "read, but the event is lost":
-		f.message(`{"id":"msg_b","role":"assistant","parentID":"` + <-f.steered + `"}`)
+		f.message(`{"id":"msg_b","role":"assistant","parentID":"`+<-f.steered+`","finish":"stop"}`,
+			`{"id":"prt_b","type":"text","text":"late answer","time":{"end":2}}`)
 		f.finish("done")
 	case "works on":
 		<-r.Context().Done()
@@ -335,14 +385,71 @@ func TestAMessageAtTheEndOfATurnIsHandledOnce(t *testing.T) {
 			ctx, steering := steered(t)
 			deliverOnceOpen(t, steering, "cmsg_2")
 			out, err := NewOpenCodeClient().StartNewSession(ctx, "hi", nil, nil)
-			if err != nil || !strings.Contains(out, `"text":"done"`) {
+			if err != nil || strings.Count(out, `"text":"done"`) != 1 {
 				t.Errorf("out = %q, err = %v", out, err)
+			}
+			if lost := scene == "read, but the event is lost"; strings.Contains(out, "late answer") != lost {
+				t.Errorf("out = %q", out)
 			}
 			if !slices.Equal(steering.ConsumedIDs(), want.read) {
 				t.Errorf("read messages = %q, want %q", steering.ConsumedIDs(), want.read)
 			}
 			if deleted := strings.Contains(recorded(t, record), "DELETE /session/ses_1/message/msg_"); deleted != want.deleted {
 				t.Errorf("message taken out = %v, want %v", deleted, want.deleted)
+			}
+		})
+	}
+}
+
+func TestNoMessageReachesOpenCodeBeforeThePrompt(t *testing.T) {
+	installFakeOpenCode(t, "1.19.6", "slow prompt")
+	ctx, steering := steered(t)
+	deliverOnceOpen(t, steering, "cmsg_2")
+	if _, err := NewOpenCodeClient().StartNewSession(ctx, "hi", nil, nil); err != nil {
+		t.Error(err)
+	}
+	if !slices.Equal(steering.ConsumedIDs(), []string{"cmsg_2"}) {
+		t.Errorf("read messages = %q", steering.ConsumedIDs())
+	}
+}
+
+func TestAnOpenCodeTurnThatEndsEarlyKeepsItsAnswers(t *testing.T) {
+	for scene, want := range map[string]struct {
+		err  string // none for a turn that answered everything
+		read bool
+	}{
+		"fails on the second":     {err: "out of credit", read: true},
+		"cut off after reading":   {err: "stopped reporting", read: true},
+		"cut off before reading":  {},
+		"dies after reading":      {err: "exit status 4", read: true},
+		"cut off after answering": {read: true},
+	} {
+		t.Run(scene, func(t *testing.T) {
+			record := installFakeOpenCode(t, "1.19.6", scene)
+			ctx, steering := steered(t)
+			deliverOnceOpen(t, steering, "cmsg_2")
+			out, err := NewOpenCodeClient().StartNewSession(ctx, "hi", nil, nil)
+			if read := len(steering.ConsumedIDs()) == 1; read != want.read {
+				t.Errorf("message counts as read = %v", read)
+			}
+			if taken := strings.Contains(recorded(t, record), "DELETE"); taken == want.read {
+				t.Errorf("message taken out of the session = %v", taken)
+			}
+			if want.err == "" {
+				if err != nil || strings.Count(out, "first") != 1 || strings.Contains(out, "second") != want.read {
+					t.Errorf("out = %q, err = %v", out, err)
+				}
+				return
+			}
+			var partly *clients.PartlyAnswered
+			if !errors.As(err, &partly) {
+				t.Fatalf("err = %v, want one with the first answer", err)
+			}
+			if !strings.Contains(err.Error(), want.err) || strings.Contains(err.Error(), "first") {
+				t.Errorf("err = %v, want only %q", err, want.err)
+			}
+			if !slices.Equal(partly.Answered, []int{0}) || !strings.Contains(partly.Output, "first") || strings.Contains(partly.Output, "half an answer") {
+				t.Errorf("answered %v with %q", partly.Answered, partly.Output)
 			}
 		})
 	}

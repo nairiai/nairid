@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -345,6 +346,11 @@ func (o *OpenCodeService) handleOpenCodeClientError(err error, operation string)
 		return nil
 	}
 
+	var partly *clients.PartlyAnswered
+	if errors.As(err, &partly) {
+		return o.partlyAnswered(partly, operation)
+	}
+
 	// Check if this is an OpenCode command error (reusing Claude error type)
 	claudeErr, isClaudeErr := core.IsClaudeCommandErr(err)
 	if !isClaudeErr {
@@ -378,6 +384,23 @@ func (o *OpenCodeService) handleOpenCodeClientError(err error, operation string)
 	// No result found, return original error wrapped
 	log.Info("⚠️ No result found in OpenCode command output, returning original error")
 	return fmt.Errorf("%s: %w", operation, err)
+}
+
+// partlyAnswered keeps the answers OpenCode gave before the message it failed on.
+func (o *OpenCodeService) partlyAnswered(partly *clients.PartlyAnswered, operation string) error {
+	lastErr := fmt.Errorf("%s: %w", operation, partly.Err)
+	if _, timedOut := core.IsSessionTimeout(partly.Err); timedOut {
+		lastErr = o.handleOpenCodeClientError(partly.Err, operation)
+	}
+	messages, err := MapOpenCodeOutputToMessages(partly.Output)
+	if err != nil {
+		return lastErr
+	}
+	answer, err := ExtractOpenCodeResult(messages)
+	if err != nil {
+		return lastErr
+	}
+	return &core.ErrPartlyAnswered{Answer: answer, Answered: partly.Answered, Err: lastErr}
 }
 
 // StartNewConversationWithProgress starts a new conversation with progress streaming.
