@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"nairid/clients"
 )
 
 // CodexMessage represents a simplified message interface for Codex
@@ -171,15 +173,37 @@ func ExtractCodexThreadID(messages []CodexMessage) string {
 	return "unknown"
 }
 
-// ExtractCodexResult extracts the final agent message text from Codex messages
+// ExtractCodexResult extracts the final agent message text from Codex messages. A message that arrived while Codex
+// gave its answer makes it go on to another one, and then the result is both.
 func ExtractCodexResult(messages []CodexMessage) (string, error) {
-	// Look for the last item.completed message with item.type == "agent_message"
-	for i := len(messages) - 1; i >= 0; i-- {
-		if itemMsg, ok := messages[i].(ItemCompletedMessage); ok {
-			if itemMsg.Item.Type == "agent_message" && itemMsg.Item.Text != "" {
-				return itemMsg.Item.Text, nil
+	var answers []string
+	last, justAnswered := "", false
+	for _, message := range messages {
+		if message.GetType() == clients.CodexSteeredLine {
+			if justAnswered {
+				answers = append(answers, last)
+				last = ""
 			}
+			justAnswered = false
+			continue
+		}
+		item, ok := message.(ItemCompletedMessage)
+		if !ok {
+			continue
+		}
+		answered := item.Type == "item.completed" && item.Item.Type == "agent_message" && item.Item.Text != ""
+		if answered {
+			last = item.Item.Text
+		}
+		if item.Item.Type != "agent_message" || answered {
+			justAnswered = answered
 		}
 	}
-	return "", fmt.Errorf("no agent_message item found")
+	if last != "" {
+		answers = append(answers, last)
+	}
+	if len(answers) == 0 {
+		return "", fmt.Errorf("no agent_message item found")
+	}
+	return strings.Join(answers, "\n\n"), nil
 }

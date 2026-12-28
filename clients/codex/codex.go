@@ -51,6 +51,10 @@ func NewCodexClient(permissionMode, workDir string) *CodexClient {
 func (c *CodexClient) StartNewSession(ctx context.Context, prompt string, options *clients.CodexOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to create new Codex session")
 
+	if output, ran, err := c.runSteerable(ctx, "", prompt, options, onLine); ran {
+		return output, err
+	}
+
 	args := c.buildBaseArgs(ctx, options)
 	args = append(args, prompt)
 
@@ -75,6 +79,10 @@ func (c *CodexClient) StartNewSession(ctx context.Context, prompt string, option
 
 func (c *CodexClient) ContinueSession(ctx context.Context, threadID, prompt string, options *clients.CodexOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to continue Codex session: %s", threadID)
+
+	if output, ran, err := c.runSteerable(ctx, threadID, prompt, options, onLine); ran {
+		return output, err
+	}
 
 	// Command structure: codex [GLOBAL_OPTIONS] exec [EXEC_OPTIONS] resume [SESSION_ID] [PROMPT]
 	args := c.buildBaseArgs(ctx, options)

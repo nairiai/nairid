@@ -10,6 +10,9 @@ import (
 // ErrSteeringClosed: the run takes no more messages, so the message waits for its own turn.
 var ErrSteeringClosed = errors.New("the running turn takes no more messages")
 
+// CodexSteeredLine is the type of the output line that marks where Codex read a message sent during its turn.
+const CodexSteeredLine = "nairid.steered"
+
 // Steering carries messages into the CLI run of one turn. The turn's handler makes it, and a client whose CLI
 // can take messages while it works opens it. If no client does, every message waits as before.
 type Steering struct {
