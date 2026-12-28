@@ -518,15 +518,14 @@ func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error 
 // CompleteTurn records a finished turn in one write: the job's final state, its reply waiting to
 // be sent, and the message as done. Written apart, a crash between them gives a second reply:
 // a job still in progress is run again, and a message not yet done is delivered again.
-func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time) error {
+// steered are the messages that joined the turn; its reply answers them too.
+func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time, steered ...string) error {
 	if err := checkJobFolderJob(data); err != nil {
 		return err
 	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[data.JobID]
-	done, wasDone := a.doneMessages[data.ProcessedMessageID]
-	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
@@ -534,8 +533,17 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	if reply != nil {
 		a.outbox[reply.ID] = reply
 	}
-	a.doneMessages[data.ProcessedMessageID] = at
-	delete(a.queuedMessages, data.ProcessedMessageID)
+	undo := make([]func(), 0, len(steered)+1)
+	for _, id := range append([]string{data.ProcessedMessageID}, steered...) {
+		done, wasDone := a.doneMessages[id]
+		queued, wasQueued := a.queuedMessages[id]
+		undo = append(undo, func() {
+			restoreEntry(a.doneMessages, id, done, wasDone)
+			restoreEntry(a.queuedMessages, id, queued, wasQueued)
+		})
+		a.doneMessages[id] = at
+		delete(a.queuedMessages, id)
+	}
 
 	err := a.persistStateLocked()
 	if err == nil {
@@ -544,8 +552,9 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 
 	// Every write holds all of memory, so a later one would record a finished turn whose reply never went out.
 	restoreEntry(a.jobs, data.JobID, job, hadJob)
-	restoreEntry(a.doneMessages, data.ProcessedMessageID, done, wasDone)
-	restoreEntry(a.queuedMessages, data.ProcessedMessageID, queued, wasQueued)
+	for _, restore := range undo {
+		restore()
+	}
 	if reply != nil {
 		delete(a.outbox, reply.ID)
 	}

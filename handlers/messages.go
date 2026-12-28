@@ -224,6 +224,11 @@ func (mh *MessageHandler) formatThreadContext(
 }
 
 func (mh *MessageHandler) HandleMessage(msg models.BaseMessage) {
+	mh.HandleJobMessage(msg, nil)
+}
+
+// HandleJobMessage handles msg. If its turn accepts steering, messages waiting in queue may join it.
+func (mh *MessageHandler) HandleJobMessage(msg models.BaseMessage, queue steerQueue) {
 	switch msg.Type {
 	case models.MessageTypeStartConversation:
 		var payload models.StartConversationPayload
@@ -231,7 +236,7 @@ func (mh *MessageHandler) HandleMessage(msg models.BaseMessage) {
 			log.Error("Failed to unmarshal StartConversationPayload: %v", err)
 			return
 		}
-		mh.runTurn(payload.JobID, payload.ProcessedMessageID, func(ctx context.Context) error {
+		mh.runSteerableTurn(payload.JobID, payload.ProcessedMessageID, queueIf(payload.AcceptsSteering, queue), func(ctx context.Context) error {
 			return mh.handleStartConversation(ctx, msg)
 		})
 	case models.MessageTypeUserMessage:
@@ -240,7 +245,7 @@ func (mh *MessageHandler) HandleMessage(msg models.BaseMessage) {
 			log.Error("Failed to unmarshal UserMessagePayload: %v", err)
 			return
 		}
-		mh.runTurn(payload.JobID, payload.ProcessedMessageID, func(ctx context.Context) error {
+		mh.runSteerableTurn(payload.JobID, payload.ProcessedMessageID, queueIf(payload.AcceptsSteering, queue), func(ctx context.Context) error {
 			return mh.handleUserMessage(ctx, msg)
 		})
 	case models.MessageTypeCheckIdleJobs:
@@ -263,7 +268,7 @@ func (mh *MessageHandler) finishTurnWithReply(
 	job models.JobData, reply models.BaseMessage, unsent []models.UnsentFile,
 ) error {
 	return mh.messageSender.QueueMessageWith("cc_message", reply, unsent, func(entry *models.OutboxMessage) error {
-		return mh.appState.CompleteTurn(job, entry, time.Now())
+		return mh.appState.CompleteTurn(job, entry, time.Now(), mh.turns.steeredIDs(job.JobID)...)
 	})
 }
 
@@ -619,6 +624,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		Message:            claudeResult.Output + outbound.Notes,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
+		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
 	}
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
@@ -1010,6 +1016,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		Message:            claudeResult.Output + outbound.Notes,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
+		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
 	}
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
@@ -1183,11 +1190,13 @@ func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {
 	return nil
 }
 
-func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string) error {
+// steered are the messages that joined the turn this message ends; empty for any other message.
+func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string, steered ...string) error {
 	payload := models.SystemMessagePayload{
 		Message:            message,
 		ProcessedMessageID: slackMessageID,
 		JobID:              jobID,
+		SteeredMessageIDs:  steered,
 	}
 
 	sysMsg := models.BaseMessage{
@@ -1207,8 +1216,8 @@ func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID strin
 
 // sendErrorMessage sends an error as a system message. The Claude service handles
 // all error processing internally, so we just need to format and send the error.
-func (mh *MessageHandler) sendErrorMessage(err error, slackMessageID, jobID string) error {
-	return mh.sendSystemMessage(errorMessageText(err), slackMessageID, jobID)
+func (mh *MessageHandler) sendErrorMessage(err error, slackMessageID, jobID string, steered ...string) error {
+	return mh.sendSystemMessage(errorMessageText(err), slackMessageID, jobID, steered...)
 }
 
 // notPreparedError is a job's folder that git could not get ready for a turn. Its text is the error with git's

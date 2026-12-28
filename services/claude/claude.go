@@ -387,7 +387,39 @@ func isRealUserMessage(userMsg services.UserMessage) bool {
 	return !strings.Contains(contentStr, `"type":"tool_result"`)
 }
 
+// extractClaudeResult returns the answer. A message that joined the turn after Claude had answered gets an answer
+// of its own, so then there are several, and all are kept.
 func (c *ClaudeService) extractClaudeResult(messages []services.ClaudeMessage) (string, error) {
+	var answers []string
+	for _, part := range splitAtLateMessages(messages) {
+		answer, err := c.extractAnswer(part)
+		if err != nil {
+			return "", err
+		}
+		answers = append(answers, answer)
+	}
+	return strings.Join(answers, "\n\n"), nil
+}
+
+// splitAtLateMessages starts a new part at each message Claude read after a result.
+func splitAtLateMessages(messages []services.ClaudeMessage) [][]services.ClaudeMessage {
+	var parts [][]services.ClaudeMessage
+	start, answered := 0, false
+	for i, message := range messages {
+		switch m := message.(type) {
+		case services.ResultMessage:
+			answered = true
+		case services.UserMessage:
+			if answered && m.IsReplay {
+				parts = append(parts, messages[start:i])
+				start, answered = i, false
+			}
+		}
+	}
+	return append(parts, messages[start:])
+}
+
+func (c *ClaudeService) extractAnswer(messages []services.ClaudeMessage) (string, error) {
 	// First priority: Look for ExitPlanMode messages (highest priority)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if exitPlanMsg, ok := messages[i].(services.ExitPlanModeMessage); ok {

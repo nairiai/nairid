@@ -28,6 +28,12 @@ func (e *CommandError) Unwrap() error {
 // for each non-empty line. It accumulates the full output and returns it on success.
 // This replaces cmd.CombinedOutput() to enable real-time progress streaming.
 func RunCommandStreaming(ctx context.Context, cmd *exec.Cmd, onLine ProgressCallback) (string, error) {
+	return RunCommandStreamingFrom(cmd, nil, onLine)
+}
+
+// RunCommandStreamingFrom is RunCommandStreaming for a command that is spoken to while it runs: onStart is
+// called once the command has started, and must not block.
+func RunCommandStreamingFrom(cmd *exec.Cmd, onStart func(), onLine ProgressCallback) (string, error) {
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", fmt.Errorf("failed to create stdout pipe: %w", err)
@@ -37,6 +43,9 @@ func RunCommandStreaming(ctx context.Context, cmd *exec.Cmd, onLine ProgressCall
 	finish, err := startAgentProcess(cmd)
 	if err != nil {
 		return "", fmt.Errorf("failed to start command: %w", err)
+	}
+	if onStart != nil {
+		onStart()
 	}
 
 	var fullOutput strings.Builder

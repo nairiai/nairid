@@ -226,6 +226,13 @@ var errLeftForPoller = errors.New("reply left for the poller")
 // The turn is registered before its handler prepares the worktree, so a stop that lands
 // during the preparation still ends it.
 func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(ctx context.Context) error) {
+	mh.runSteerableTurn(jobID, processedMessageID, nil, handle)
+}
+
+// runSteerableTurn is runTurn for a turn that messages in queue may join. With a nil queue they wait.
+func (mh *MessageHandler) runSteerableTurn(
+	jobID, processedMessageID string, queue steerQueue, handle func(ctx context.Context) error,
+) {
 	if !mh.turns.enter() {
 		// Unacked and still queued, so the backend offers it again and recovery runs it after the restart.
 		log.Info("🔌 Shutting down, not starting the turn of message %s (job %s), left unacked for redelivery",
@@ -233,9 +240,11 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 		return
 	}
 	defer mh.turns.leave()
-	turn := mh.turns.Begin(jobID)
+	turn := mh.turns.beginFed(jobID, mh.feedFrom(jobID, processedMessageID, queue))
 	mh.idleReporter.Changed()
-	err := handle(turn.ctx)
+	err := handle(turn.feed.offer(turn.ctx))
+	turn.feed.stop()
+	defer turn.feed.giveBackUnsettled()
 	stopPressed := mh.turns.End(jobID, turn)
 	mh.idleReporter.Changed()
 	if mh.turns.takeReleased(jobID) {
@@ -243,8 +252,10 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 	}
 	if _, stopped := core.IsTurnStopped(err); stopped {
 		log.Info("🛑 Answering the stop of job %s: stopped", jobID)
-		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeStopped)
-		mh.finishMessage(processedMessageID)
+		// The backend ended every waiting message at the stop, so also those the CLI had not read yet.
+		steered := turn.feed.takenIDs()
+		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeStopped, steered...)
+		mh.finishTurnMessages(turn, processedMessageID, steered)
 		return
 	}
 	if stopPressed {
@@ -273,13 +284,23 @@ func (mh *MessageHandler) runTurn(jobID, processedMessageID string, handle func(
 		log.Info("🔌 Turn of job %s ended during shutdown (%v), leaving it for recovery", jobID, err)
 		return
 	}
+	steered := turn.feed.consumedIDs()
 	if err != nil {
 		mh.failInProgressJob(jobID, processedMessageID)
-		if sendErr := mh.sendErrorMessage(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID); sendErr != nil {
+		if sendErr := mh.sendErrorMessage(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID, steered...); sendErr != nil {
 			log.Error("Failed to send error message: %v", sendErr)
 		}
 	}
+	mh.finishTurnMessages(turn, processedMessageID, steered)
+}
+
+// finishTurnMessages finishes the turn's own message and the ones that joined it and ended with it.
+func (mh *MessageHandler) finishTurnMessages(turn *runningTurn, processedMessageID string, steered []string) {
 	mh.finishMessage(processedMessageID)
+	for _, id := range steered {
+		mh.finishMessage(id)
+	}
+	turn.feed.settle(steered)
 }
 
 // finishMessage runs once per turn, whatever its outcome. Done is written before the ack, so
@@ -330,7 +351,7 @@ func (mh *MessageHandler) failInProgressJob(jobID, processedMessageID string) {
 	}
 }
 
-func (mh *MessageHandler) sendTurnStopped(jobID, processedMessageID, outcome string) {
+func (mh *MessageHandler) sendTurnStopped(jobID, processedMessageID, outcome string, steered ...string) {
 	sessionID := ""
 	if jobData, exists := mh.appState.GetJobData(jobID); exists {
 		sessionID = jobData.ClaudeSessionID
@@ -343,6 +364,7 @@ func (mh *MessageHandler) sendTurnStopped(jobID, processedMessageID, outcome str
 			ProcessedMessageID: processedMessageID,
 			Outcome:            outcome,
 			SessionID:          sessionID,
+			SteeredMessageIDs:  steered,
 		},
 	}
 	mh.messageSender.QueueMessage("cc_message", stoppedMsg)

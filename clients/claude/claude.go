@@ -2,6 +2,8 @@ package claude
 
 import (
 	"context"
+	"fmt"
+	"io"
 	"os/exec"
 	"strings"
 	"sync"
@@ -88,9 +90,29 @@ func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, optio
 		"--output-format", "stream-json",
 		"-p",
 	)
-	promptArgs, promptStdin := clients.ApplyPrompt(prompt)
-	args = append(args, promptArgs...)
 
+	result, err := c.run(ctx, args, prompt, options, onLine)
+	if err != nil {
+		return "", err
+	}
+	log.Info("📋 Completed successfully - created new Claude session")
+	return result, nil
+}
+
+// run gives the prompt to Claude Code as an argument, or through a stdin that stays open when messages may join
+// the turn.
+func (c *ClaudeClient) run(ctx context.Context, args []string, prompt string, options *clients.ClaudeOptions, onLine clients.ProgressCallback) (string, error) {
+	steering := clients.SteeringFrom(ctx)
+	steerable := steering != nil && claudeTakesSteering(ctx)
+	var promptStdin io.Reader
+	if steerable {
+		args = append(args, "-p", "--input-format", "stream-json", "--replay-user-messages")
+	}
+	if !steerable {
+		var promptArgs []string
+		promptArgs, promptStdin = clients.ApplyPrompt(prompt)
+		args = append(args, promptArgs...)
+	}
 	args = appendOptionArgs(args, options)
 
 	log.Info("Claude command: %s", clients.ArgsForLog(args, prompt))
@@ -104,15 +126,34 @@ func (c *ClaudeClient) StartNewSession(ctx context.Context, prompt string, optio
 		cmd.Stdin = promptStdin
 	}
 
-	log.Info("Running Claude command (timeout: %s)", timeout)
-	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
+	log.Info("Running Claude command (timeout: %s, takes messages while it works: %t)", timeout, steerable)
+	result, err := runClaude(ctx, cmd, prompt, steerable, steering, onLine)
 	if err != nil {
 		return "", agentcmd.WrapError(ctx, err, "Claude", timeout)
 	}
 
 	log.Info("Claude command completed successfully, outputLength: %d", len(result))
-	log.Info("📋 Completed successfully - created new Claude session")
 	return result, nil
+}
+
+func runClaude(
+	ctx context.Context, cmd *exec.Cmd, prompt string, steerable bool, steering *clients.Steering, onLine clients.ProgressCallback,
+) (string, error) {
+	if !steerable {
+		return clients.RunCommandStreaming(ctx, cmd, onLine)
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return "", fmt.Errorf("failed to create stdin pipe: %w", err)
+	}
+	input := newSteerableInput(steering, stdin)
+	defer input.close()
+	return clients.RunCommandStreamingFrom(cmd, func() { input.start(prompt) }, func(line []byte) {
+		input.watch(line)
+		if onLine != nil {
+			onLine(line)
+		}
+	})
 }
 
 // appendOptionArgs adds the per-session flags shared by new and resumed sessions.
@@ -145,29 +186,11 @@ func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt st
 		"--resume", sessionID,
 		"-p",
 	)
-	promptArgs, promptStdin := clients.ApplyPrompt(prompt)
-	args = append(args, promptArgs...)
 
-	args = appendOptionArgs(args, options)
-
-	log.Info("Claude command: %s", clients.ArgsForLog(args, prompt))
-
-	timeout := options.RunTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-
-	cmd := c.buildCommand(ctx, options, args)
-	if promptStdin != nil {
-		cmd.Stdin = promptStdin
-	}
-
-	log.Info("Running Claude command (timeout: %s)", timeout)
-	result, err := clients.RunCommandStreaming(ctx, cmd, onLine)
+	result, err := c.run(ctx, args, prompt, options, onLine)
 	if err != nil {
-		return "", agentcmd.WrapError(ctx, err, "Claude", timeout)
+		return "", err
 	}
-
-	log.Info("Claude command completed successfully, outputLength: %d", len(result))
 	log.Info("📋 Completed successfully - continued Claude session")
 	return result, nil
 }

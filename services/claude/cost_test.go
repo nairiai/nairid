@@ -115,3 +115,20 @@ func TestExtractClaudeUsage_ResultCostOnly_NoTokens(t *testing.T) {
 		t.Fatalf("expected nil token counts, got input=%v output=%v", got.InputTokens, got.OutputTokens)
 	}
 }
+
+// Each result counts its own tokens, but the cost of the whole run so far.
+func TestExtractClaudeUsage_ARunWithTwoResultsAddsTokensAndKeepsTheLastCost(t *testing.T) {
+	result := func(cost float64, input int64) services.ResultMessage {
+		r := newResult(cost)
+		r.Usage = services.ClaudeUsage{InputTokens: input, OutputTokens: 2, CacheReadInputTokens: 3, CacheCreationInputTokens: 4}
+		return r
+	}
+	got := extractClaudeUsage([]services.ClaudeMessage{result(0.01, 10), result(0.03, 20)})
+	if got == nil || got.CostUSD == nil || *got.CostUSD != 0.03 {
+		t.Fatalf("usage = %+v, want the last cost, 0.03", got)
+	}
+	if *got.InputTokens != 30 || *got.OutputTokens != 4 || *got.CacheReadTokens != 6 || *got.CacheWriteTokens != 8 {
+		t.Errorf("tokens = %d/%d/%d/%d, want 30/4/6/8",
+			*got.InputTokens, *got.OutputTokens, *got.CacheReadTokens, *got.CacheWriteTokens)
+	}
+}

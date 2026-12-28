@@ -82,6 +82,7 @@ const (
 	MessageTypeAgentProgress     = "agent_progress_v1"
 	MessageTypeStopTurn          = "stop_turn_v1"
 	MessageTypeTurnStopped       = "turn_stopped_v1"
+	MessageTypeMessageSteered    = "message_steered_v1"
 	MessageTypeRefreshConfig     = "refresh_config_v1"
 )
 
@@ -119,7 +120,12 @@ type StartConversationPayload struct {
 	ReasoningEffortModel string `json:"reasoning_effort_model,omitempty"`
 	// SessionTimeoutMs is the agent's own cap on one CLI run; 0 means use NAIRI_MAX_SESSION_MS or 1h.
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
+	// AcceptsSteering: messages sent while this turn runs may join it.
+	AcceptsSteering bool `json:"accepts_steering,omitempty"`
 }
+
+// MessageDeliverySteer asks for a message to join the running turn instead of waiting for its own.
+const MessageDeliverySteer = "steer"
 
 type UserMessagePayload struct {
 	JobID              string              `json:"job_id"`
@@ -131,6 +137,10 @@ type UserMessagePayload struct {
 	SenderMetadata     *UserMetadata       `json:"sender_metadata,omitempty"`
 	// SessionTimeoutMs, when > 0, replaces the job's stored value from this turn on.
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
+	// Delivery is MessageDeliverySteer, or empty when the message waits.
+	Delivery string `json:"delivery,omitempty"`
+	// AcceptsSteering: messages sent while this message's own turn runs may join it.
+	AcceptsSteering bool `json:"accepts_steering,omitempty"`
 }
 
 type AssistantMessagePayload struct {
@@ -138,6 +148,8 @@ type AssistantMessagePayload struct {
 	Message            string   `json:"message"`
 	ProcessedMessageID string   `json:"processed_message_id"`
 	AttachmentIDs      []string `json:"attachment_ids,omitempty"`
+	// SteeredMessageIDs joined this turn and are answered by this reply.
+	SteeredMessageIDs []string `json:"steered_message_ids,omitempty"`
 	// Optional cost and token usage reported by the harness.
 	// Claude/Codex/OpenCode populate what they know after the turn completes.
 	CostUSD          *float64 `json:"cost_usd,omitempty"`
@@ -152,6 +164,15 @@ type SystemMessagePayload struct {
 	Message            string `json:"message"`
 	ProcessedMessageID string `json:"processed_message_id"`
 	JobID              string `json:"job_id"`
+	// SteeredMessageIDs joined the turn this message ends.
+	SteeredMessageIDs []string `json:"steered_message_ids,omitempty"`
+}
+
+// MessageSteeredPayload says the agent has read a message into the turn of IntoMessageID.
+type MessageSteeredPayload struct {
+	JobID              string `json:"job_id"`
+	ProcessedMessageID string `json:"processed_message_id"`
+	IntoMessageID      string `json:"into_message_id"`
 }
 
 type ProcessingMessagePayload struct {
@@ -189,6 +210,8 @@ type TurnStoppedPayload struct {
 	ProcessedMessageID string `json:"processed_message_id,omitempty"`
 	Outcome            string `json:"outcome"`
 	SessionID          string `json:"session_id,omitempty"`
+	// SteeredMessageIDs joined the turn, and ended with it.
+	SteeredMessageIDs []string `json:"steered_message_ids,omitempty"`
 }
 
 // AgentProgressType identifies the kind of progress event

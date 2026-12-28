@@ -14,6 +14,7 @@ type runningTurn struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	toldAboutWork atomic.Bool
+	feed          *turnFeed // nil when messages wait for the turn to end
 }
 
 type turnRegistry struct {
@@ -130,8 +131,16 @@ func (r *turnRegistry) waitIdle(ctx context.Context) bool {
 }
 
 func (r *turnRegistry) Begin(jobID string) *runningTurn {
+	return r.beginFed(jobID, nil)
+}
+
+// beginFed is Begin for a turn that messages may join through the feed newFeed makes. A nil newFeed makes none.
+func (r *turnRegistry) beginFed(jobID string, newFeed func(ctx context.Context) *turnFeed) *runningTurn {
 	ctx, cancel := context.WithCancel(context.Background())
 	turn := &runningTurn{ctx: ctx, cancel: cancel}
+	if newFeed != nil {
+		turn.feed = newFeed(ctx)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.turns[jobID] = turn
@@ -155,6 +164,17 @@ func (r *turnRegistry) noteToldAboutWork(jobID string) {
 	if turn, running := r.turns[jobID]; running {
 		turn.toldAboutWork.Store(true)
 	}
+}
+
+// steeredIDs is the messages that joined the job's running turn.
+func (r *turnRegistry) steeredIDs(jobID string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	turn, running := r.turns[jobID]
+	if !running {
+		return nil
+	}
+	return turn.feed.consumedIDs()
 }
 
 func (r *turnRegistry) AnyRunning() bool {
