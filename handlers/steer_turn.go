@@ -13,13 +13,15 @@ import (
 
 // steerQueue is a job's waiting messages, as its running turn sees them.
 type steerQueue interface {
-	// takeSteer waits for the next message and takes it if it may join the turn. False ends the taking:
-	// ctx ended, the queue closed, or the next message waits, and so does everything behind it.
-	takeSteer(ctx context.Context) (models.BaseMessage, models.UserMessagePayload, bool)
+	// takeSteer waits for the next message. A nil message ends the taking: ctx ended or the queue closed. So does
+	// one that may not join: it waits, and so does everything behind it.
+	takeSteer(ctx context.Context) (taken *takenMessage, payload models.UserMessagePayload, mayJoin bool)
 	// giveBack puts taken messages back in front, to run as turns of their own.
 	giveBack(messages []models.BaseMessage)
 	// finish ends a message whose turn is over.
 	finish(message models.BaseMessage)
+	// release forgets a message without marking it done, so it runs if the backend offers it again.
+	release(taken takenMessage)
 }
 
 func queueIf(accepts bool, queue steerQueue) steerQueue {
@@ -36,19 +38,19 @@ type jobQueue struct {
 	ch         chan models.BaseMessage
 }
 
-func (q *jobQueue) takeSteer(ctx context.Context) (models.BaseMessage, models.UserMessagePayload, bool) {
+func (q *jobQueue) takeSteer(ctx context.Context) (*takenMessage, models.UserMessagePayload, bool) {
 	var payload models.UserMessagePayload
 	if ctx.Err() != nil {
-		return models.BaseMessage{}, payload, false
+		return nil, payload, false
 	}
 	msg, ok := q.dispatcher.takeGivenBack(q.ch)
 	if !ok {
 		select {
 		case <-ctx.Done():
-			return models.BaseMessage{}, payload, false
+			return nil, payload, false
 		case msg, ok = <-q.ch:
 			if !ok {
-				return models.BaseMessage{}, payload, false
+				return nil, payload, false
 			}
 		}
 	}
@@ -57,11 +59,7 @@ func (q *jobQueue) takeSteer(ctx context.Context) (models.BaseMessage, models.Us
 		unmarshalPayload(msg.Payload, &payload) == nil &&
 		payload.Delivery == models.MessageDeliverySteer &&
 		payload.ProcessedMessageID != ""
-	if !mayJoin {
-		q.giveBack([]models.BaseMessage{msg})
-		return models.BaseMessage{}, payload, false
-	}
-	return msg, payload, true
+	return &takenMessage{id: q.dispatcher.extractProcessedMessageID(msg), message: msg}, payload, mayJoin
 }
 
 func (q *jobQueue) giveBack(messages []models.BaseMessage) {
@@ -75,6 +73,13 @@ func (q *jobQueue) giveBack(messages []models.BaseMessage) {
 
 func (q *jobQueue) finish(message models.BaseMessage) {
 	q.dispatcher.finishMessage(q.jobID, message)
+}
+
+func (q *jobQueue) release(taken takenMessage) {
+	if err := q.dispatcher.appState.RemoveQueuedMessage(taken.id); err != nil {
+		log.Warn("⚠️ Failed to take message %s off the recovery queue: %v", taken.id, err)
+	}
+	q.finish(taken.message)
 }
 
 type takenMessage struct {
@@ -122,11 +127,15 @@ func (f *turnFeed) run() {
 		return
 	}
 	for {
-		message, payload, ok := f.queue.takeSteer(f.steering.Context())
-		if !ok {
+		taken, payload, mayJoin := f.queue.takeSteer(f.steering.Context())
+		if taken == nil {
 			return
 		}
-		f.taken = append(f.taken, takenMessage{id: payload.ProcessedMessageID, message: message})
+		// Kept with the turn even if it may not join: only the turn's end knows whether a stop came first.
+		f.taken = append(f.taken, *taken)
+		if !mayJoin {
+			return
+		}
 		prompt, err := f.prompt(payload)
 		if err == nil {
 			err = f.steering.Deliver(payload.ProcessedMessageID, prompt)
@@ -162,17 +171,6 @@ func (f *turnFeed) consumedIDs() []string {
 	return f.steering.ConsumedIDs()
 }
 
-func (f *turnFeed) takenIDs() []string {
-	if f == nil {
-		return nil
-	}
-	var ids []string
-	for _, taken := range f.taken {
-		ids = append(ids, taken.id)
-	}
-	return ids
-}
-
 func (f *turnFeed) settle(ids []string) {
 	if f == nil {
 		return
@@ -180,31 +178,38 @@ func (f *turnFeed) settle(ids []string) {
 	f.settled = append(f.settled, ids...)
 }
 
-// endUnread decides what becomes of the messages the CLI had not read when the turn ended. After a stop they end
-// here: the backend ended them when it was pressed. Otherwise they are the job's next messages.
-func (f *turnFeed) endUnread(stopped bool) (dropped []string) {
+// endUnread takes the messages the CLI had not read out of the turn. They are the job's next messages, except after a
+// stop: then they are returned, for the caller to release.
+func (f *turnFeed) endUnread(stopped bool) (unread []takenMessage) {
 	if f == nil {
 		return nil
 	}
 	consumed := f.steering.ConsumedIDs()
-	var kept []takenMessage
-	var unread []models.BaseMessage
+	var read []takenMessage
+	var waiting []models.BaseMessage
 	for _, taken := range f.taken {
-		if stopped || slices.Contains(consumed, taken.id) {
-			kept = append(kept, taken)
-		}
 		if slices.Contains(consumed, taken.id) {
+			read = append(read, taken)
 			continue
 		}
-		unread = append(unread, taken.message)
-		dropped = append(dropped, taken.id)
+		unread = append(unread, taken)
+		waiting = append(waiting, taken.message)
 	}
+	f.taken = read
 	if stopped {
-		return dropped
+		return unread
 	}
-	f.taken = kept
-	f.queue.giveBack(unread)
+	f.queue.giveBack(waiting)
 	return nil
+}
+
+// release is for messages a stop kept from being read. The backend ended those sent before it, and offers the others
+// again.
+func (f *turnFeed) release(unread []takenMessage) {
+	for _, taken := range unread {
+		log.Info("↩️ Message %s of job %s was not read before the stop, left for the poller", taken.id, f.jobID)
+		f.queue.release(taken)
+	}
 }
 
 // giveBackUnsettled has the messages that did not end with the turn run next, in the order they came.

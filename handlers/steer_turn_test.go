@@ -2,10 +2,12 @@ package handlers
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -152,6 +154,14 @@ func (f *steerFixture) idle() {
 	}
 }
 
+// released: nothing here holds the message, and it runs if the backend offers it again.
+func (f *steerFixture) released(id string) {
+	f.t.Helper()
+	if f.dispatcher.IsMessageDone(id) || f.dispatcher.IsMessageInFlight(id) {
+		f.t.Errorf("%s is still done or in flight here, so its redelivery would not run", id)
+	}
+}
+
 func steerableStart(id string) models.BaseMessage {
 	msg := startMessage(id)
 	payload := msg.Payload.(models.StartConversationPayload)
@@ -250,7 +260,7 @@ func TestMessagesWaitWhenTheAgentQueuesOrItsCLICannotTakeThem(t *testing.T) {
 	}
 }
 
-func TestAStopEndsEveryMessageGivenToTheTurn(t *testing.T) {
+func TestAStopEndsWhatTheTurnReadAndReleasesTheRest(t *testing.T) {
 	f := newSteerFixture(t)
 	f.dispatcher.Dispatch(steerableStart("0"))
 	turn := f.nextTurn()
@@ -261,10 +271,11 @@ func TestAStopEndsEveryMessageGivenToTheTurn(t *testing.T) {
 	f.delivered(turn, "cmsg_2: text 2")
 	f.handler.stopTurn("j1", "U1", "")
 
-	if got, want := f.outcomes(1, models.MessageTypeTurnStopped), [][]string{{"cmsg_0", "cmsg_1", "cmsg_2"}}; !same(got, want) {
+	if got, want := f.outcomes(1, models.MessageTypeTurnStopped), [][]string{{"cmsg_0", "cmsg_1"}}; !same(got, want) {
 		t.Errorf("stopped = %q, want %q", got, want)
 	}
 	f.idle()
+	f.released("cmsg_2")
 	if len(f.agent.turns) != 0 {
 		t.Error("a stopped message ran again")
 	}
@@ -292,7 +303,7 @@ func TestAFailedTurnFailsOnlyTheMessagesItRead(t *testing.T) {
 }
 
 // The turn answered normally, and the stop came while it was saving its work.
-func TestAStopAfterTheAnswerEndsAMessageTheTurnDidNotRead(t *testing.T) {
+func TestAStopAfterTheAnswerReleasesAMessageTheTurnDidNotRead(t *testing.T) {
 	f := newSteerFixture(t)
 	shortened := turnEndPause
 	turnEndPause = 500 * time.Millisecond
@@ -310,8 +321,82 @@ func TestAStopAfterTheAnswerEndsAMessageTheTurnDidNotRead(t *testing.T) {
 	if len(f.agent.turns) != 0 {
 		t.Error("a message sent before the stop ran after it")
 	}
-	if !f.dispatcher.IsMessageDone("cmsg_1") {
-		t.Error("the message the stop ended is not done, so a redelivery would run it")
+	f.released("cmsg_1")
+}
+
+// The dispatcher hands a message to the waiting feed, and the stop comes before the feed looks at it.
+func TestAStopWhileAMessageIsBeingHandedOverKeepsItFromRunning(t *testing.T) {
+	f := newSteerFixture(t)
+	ch := make(chan models.BaseMessage, 1)
+	queue := &jobQueue{dispatcher: f.dispatcher, jobID: "j1", ch: ch}
+	f.dispatcher.activeJobs["j1"] = ch
+	f.dispatcher.Dispatch(reply("1", "steer"))
+	ctx, stop := context.WithCancel(context.Background())
+	feed := &turnFeed{jobID: "j1", queue: &stoppedInHandover{jobQueue: queue, stop: stop},
+		done: make(chan struct{}), steering: clients.NewSteering(ctx, func(string) {})}
+	turn := &runningTurn{ctx: ctx, cancel: stop, feed: feed}
+	feed.steering.Open(func(string, string) error { return errors.New("the turn is over") })
+	feed.prompt = f.handler.steeredPrompt
+	feed.run()
+
+	stopped, unread := f.handler.turns.End("j1", turn)
+	if !stopped || len(unread) != 1 {
+		t.Fatalf("stopped = %v with %d unread messages, want the one handed over", stopped, len(unread))
+	}
+	feed.release(unread)
+	feed.giveBackUnsettled()
+	if _, waiting := f.dispatcher.takeGivenBack(ch); waiting {
+		t.Error("the stopped message is back in the queue and would run")
+	}
+	f.released("cmsg_1")
+	f.idle()
+}
+
+type stoppedInHandover struct {
+	*jobQueue
+	stop context.CancelFunc
+}
+
+func (q *stoppedInHandover) takeSteer(ctx context.Context) (*takenMessage, models.UserMessagePayload, bool) {
+	taken, payload, _ := q.jobQueue.takeSteer(ctx)
+	q.stop()
+	return taken, payload, false
+}
+
+// The backend offers only messages its stop did not end, so a missed stop must not cost a newer steered reply.
+func TestAPolledStopRunsASteeredReplySentAfterThePress(t *testing.T) {
+	f := newSteerFixture(t)
+	f.handler.SetJobEvictor(f.dispatcher)
+	f.dispatcher.Dispatch(steerableStart("0"))
+	turn := f.nextTurn()
+	f.dispatcher.Dispatch(reply("9", "steer"))
+	f.delivered(turn, "cmsg_9: text 9")
+
+	newer, err := json.Marshal(reply("9", "steer").Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/ack") {
+			return
+		}
+		_ = json.NewEncoder(w).Encode(clients.AgentJobsResponse{Jobs: []clients.AgentJob{{
+			ID: "j1", Mode: "ask", StopRequested: true, StopRequestedBy: "U1", StopRequestedAt: "2026-10-23T10:00:00.000000Z",
+			Messages: []clients.AgentJobMessage{{ID: "msg_9", Type: models.MessageTypeUserMessage, Payload: newer}},
+		}}})
+	}))
+	defer backend.Close()
+	poller := NewMessagePoller(clients.NewAgentsApiClient("k", backend.URL, "agent"), f.dispatcher, f.handler, f.handler.appState, time.Hour)
+	poller.pollAndDispatch()
+	if got, want := f.outcomes(1, models.MessageTypeTurnStopped), [][]string{{"cmsg_0"}}; !same(got, want) {
+		t.Errorf("stopped = %q, want %q", got, want)
+	}
+	f.idle()
+	poller.pollAndDispatch()
+
+	f.nextTurn().end <- nil
+	if got, want := f.answers(1), [][]string{{"cmsg_9"}}; !same(got, want) {
+		t.Errorf("answers = %q, want %q", got, want)
 	}
 }
 

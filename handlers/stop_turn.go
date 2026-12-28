@@ -246,15 +246,15 @@ func (mh *MessageHandler) runSteerableTurn(
 	err := handle(turn.feed.offer(turn.ctx))
 	turn.feed.stop()
 	defer turn.feed.giveBackUnsettled()
-	stopPressed, dropped := mh.turns.End(jobID, turn)
+	stopPressed, unread := mh.turns.End(jobID, turn)
+	turn.feed.release(unread)
 	mh.idleReporter.Changed()
 	if mh.turns.takeReleased(jobID) {
 		defer mh.forgetJob(jobID)
 	}
 	if _, stopped := core.IsTurnStopped(err); stopped {
 		log.Info("🛑 Answering the stop of job %s: stopped", jobID)
-		// The backend ended every waiting message at the stop, so also those the CLI had not read yet.
-		steered := turn.feed.takenIDs()
+		steered := turn.feed.consumedIDs()
 		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeStopped, steered...)
 		mh.finishTurnMessages(turn, processedMessageID, steered)
 		return
@@ -264,8 +264,6 @@ func (mh *MessageHandler) runSteerableTurn(
 		// the turn is reported as it went.
 		log.Info("🛑 Answering the stop of job %s: not running (%v)", jobID, err)
 		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeNotRunning)
-		mh.finishMessages(dropped...)
-		turn.feed.settle(dropped)
 	}
 	if errors.Is(err, errFolderNotSafe) {
 		mh.tellTurnWaits(jobID, processedMessageID)
