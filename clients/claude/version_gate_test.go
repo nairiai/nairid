@@ -25,10 +25,12 @@ func stubClaudeVersion(t *testing.T, output string, err error) *int {
 	}
 	outboundDirOnce = sync.Once{}
 	settingsJSONOnce = sync.Once{}
+	accountSwitchOnce = sync.Once{}
 	t.Cleanup(func() {
 		runClaudeVersion = saved
 		outboundDirOnce = sync.Once{}
 		settingsJSONOnce = sync.Once{}
+		accountSwitchOnce = sync.Once{}
 	})
 	return &probes
 }
@@ -88,6 +90,9 @@ func TestClaudeGetsTheNoAttributionSettingsOnlyFromVersion1069(t *testing.T) {
 func TestClaudeVersionForTheSettingsIsReadOnceAndOnlyWithARepo(t *testing.T) {
 	installRecordingClaude(t)
 	probes := stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
+	// A resumed turn also reads the version for the account flag; that read is not under test.
+	accountSwitchArgs(t.Context())
+	*probes = 0
 	client := NewClaudeClient("bypassPermissions", nil)
 	startAll := func() {
 		for _, start := range claudeStarts {
@@ -188,5 +193,26 @@ func TestClaudeTurnStoppedDuringTheFirstVersionCheckLeavesTheNextTurnTheFolder(t
 	client.buildPermissionArgs(stopped, options)
 	if next := client.buildPermissionArgs(t.Context(), options); !slices.Contains(next, "--add-dir") {
 		t.Errorf("the turn after a stopped first version check gets no folder: %q", next)
+	}
+}
+
+// Only a resumed session may be told to go on under another login, and only if Claude Code knows the flag.
+func TestClaudeResumesUnderAnotherAccountFromVersion21341(t *testing.T) {
+	const flag = "--allow-account-switch"
+	for version, want := range map[string]bool{
+		"2.1.340 (Claude Code)\n": false,
+		"2.1.341 (Claude Code)\n": true,
+		"2.1.358 (Claude Code)\n": true,
+		"unknown\n":               false,
+	} {
+		t.Run(version, func(t *testing.T) {
+			stubClaudeVersion(t, version, nil)
+			if got := slices.Contains(claudeArgv(t, "bypassPermissions", true, ""), flag); got != want {
+				t.Errorf("resumed turn: %s passed = %v, want %v", flag, got, want)
+			}
+			if slices.Contains(claudeArgv(t, "bypassPermissions", false, ""), flag) {
+				t.Errorf("new turn: %s passed", flag)
+			}
+		})
 	}
 }
