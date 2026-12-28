@@ -62,15 +62,18 @@ func (c *CodexClient) runSteerable(
 	log.Info("Codex command: %s", clients.ArgsForLog(args, prompt))
 	cmd := clients.BuildAgentCommandWithContextAndWorkDir(serverCtx, c.folder(options), "codex", args...)
 	turn := newServerTurn(steering, threadID, prompt, folder, options, onLine)
+	turn.sandbox = c.sandboxMode(options)
 	turn.onEnd = func() { time.AfterFunc(serverExitGrace, stopServer) }
 
 	log.Info("Running Codex app server (timeout: %s)", timeout)
-	err = turn.run(cmd)
-	if turn.finished {
-		// The answer is whole, so how the server exits after it no longer matters. A shutdown or a stop still does.
-		if err != nil && ctx.Err() == nil && !errors.Is(err, clients.ErrStoppedForShutdown) {
-			err = nil
-		}
+	said, err := turn.run(cmd)
+	if turn.finished && turn.problem == "" {
+		// The answer is whole, so nothing that ends the server after it matters: not a shutdown, a stop or the timeout.
+		// Reported as an error, the finished prompt would run again.
+		err = nil
+	}
+	if turn.finished && err != nil && ctx.Err() == nil && !errors.Is(err, clients.ErrStoppedForShutdown) {
+		err = nil // failure() below says what went wrong with the turn
 	}
 	if err == nil {
 		err = turn.failure()
@@ -83,7 +86,7 @@ func (c *CodexClient) runSteerable(
 		log.Warn("⚠️ Codex app server did not take the prompt, using codex exec: %v", err)
 		return "", false, nil
 	}
-	return "", true, agentcmd.WrapError(ctx, &clients.CommandError{Err: err, Output: turn.output.String()}, "Codex", timeout)
+	return "", true, agentcmd.WrapError(ctx, &clients.CommandError{Err: err, Output: turn.output.String() + diagnostics(said)}, "Codex", timeout)
 }
 
 // buildServerArgs gives the app server the settings buildBaseArgs gives `codex exec`, which are config keys here.
@@ -109,11 +112,22 @@ func (c *CodexClient) buildServerArgs(ctx context.Context, options *clients.Code
 	return append(args, "--search", "app-server")
 }
 
+// diagnostics are the lines of the server's output that are not messages, which explain a crash.
+func diagnostics(output string) string {
+	var lines strings.Builder
+	for line := range strings.Lines(output) {
+		if !json.Valid([]byte(line)) {
+			lines.WriteString(line)
+		}
+	}
+	return lines.String()
+}
+
 func (c *CodexClient) sandboxMode(options *clients.CodexOptions) string {
 	if c.permissionMode == "bypassPermissions" {
 		return "danger-full-access"
 	}
-	if options.Sandbox != "" {
+	if options != nil && options.Sandbox != "" {
 		return options.Sandbox
 	}
 	return "workspace-write"
@@ -133,6 +147,7 @@ type serverTurn struct {
 	folder   string
 	model    string
 	effort   string
+	sandbox  string
 	onLine   clients.ProgressCallback
 	onEnd    func()
 
@@ -172,10 +187,11 @@ func newServerTurn(
 	return turn
 }
 
-func (t *serverTurn) run(cmd *exec.Cmd) error {
+// run returns all the server printed, however it ended.
+func (t *serverTurn) run(cmd *exec.Cmd) (string, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return fmt.Errorf("failed to create stdin pipe: %w", err)
+		return "", fmt.Errorf("failed to create stdin pipe: %w", err)
 	}
 	start := func() {
 		// Its own goroutine, so a server that is slow to read never holds up the reading of its output.
@@ -198,8 +214,12 @@ func (t *serverTurn) run(cmd *exec.Cmd) error {
 		})
 	}
 	defer t.end()
-	_, err = clients.RunCommandStreamingFrom(cmd, start, t.read)
-	return err
+	said, err := clients.RunCommandStreamingFrom(cmd, start, t.read)
+	var commandErr *clients.CommandError
+	if errors.As(err, &commandErr) {
+		said = commandErr.Output
+	}
+	return said, err
 }
 
 // unusedNotifications are the ones sent for every piece of text, which would only fill memory.
@@ -267,7 +287,6 @@ type serverError struct {
 func (t *serverTurn) read(line []byte) {
 	var message serverMessage
 	if err := json.Unmarshal(line, &message); err != nil {
-		t.keep(line) // stderr, which explains a crash
 		return
 	}
 	hasID := len(message.ID) > 0 && string(message.ID) != "null"
@@ -315,11 +334,14 @@ func (t *serverTurn) readResponse(message serverMessage) {
 		if err := t.send(map[string]any{"method": "initialized"}); err != nil {
 			return
 		}
+		// Named here too: a resumed thread otherwise keeps the permissions it was saved with, whatever the config says.
+		params := map[string]any{"cwd": t.folder, "approvalPolicy": "never", "sandbox": t.sandbox}
 		if t.threadID == "" {
-			t.request(requestThread, "thread/start", map[string]any{"cwd": t.folder})
+			t.request(requestThread, "thread/start", params)
 			return
 		}
-		t.request(requestThread, "thread/resume", map[string]any{"threadId": t.threadID, "cwd": t.folder, "excludeTurns": true})
+		params["threadId"], params["excludeTurns"] = t.threadID, true
+		t.request(requestThread, "thread/resume", params)
 	case requestThread:
 		var result struct {
 			Thread struct {

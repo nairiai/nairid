@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -136,7 +137,7 @@ func TestAResumedCodexThreadCountsOnlyThisTurnsTokens(t *testing.T) {
 		t.Errorf("output lacks %s: %s", want, out)
 	}
 	sent := recorded(t, record)
-	for _, want := range []string{`"threadId":"th_1"`, "arg sandbox_mode=read-only", `arg sandbox_workspace_write.writable_roots=["/out"]`} {
+	for _, want := range []string{`"threadId":"th_1"`, "arg sandbox_mode=read-only", `"sandbox":"read-only"`, `"approvalPolicy":"never"`, `arg sandbox_workspace_write.writable_roots=["/out"]`} {
 		if !strings.Contains(sent, want) {
 			t.Errorf("Codex was not given %s: %s", want, sent)
 		}
@@ -175,7 +176,7 @@ func TestAPromptCodexMayHaveActedOnIsNotRunAgain(t *testing.T) {
 	started := `say '{"method":"turn/started","params":{"threadId":"th_1","turn":{"id":"tu_1"}}}'; `
 	for name, tt := range map[string]struct{ code, want string }{
 		"crash before an answer": {"exit 0", "ended before its turn"},
-		"crash mid-turn":         {started + "echo boom; exit 1", "boom"},
+		"crash mid-turn":         {started + "echo boom >&2; exit 1", "boom"},
 		"failed turn": {started + `say '{"method":"turn/completed","params":{"threadId":"th_1","turn":{"id":"tu_1","status":"failed","error":{"message":"limit reached"}}}}'`,
 			"limit reached"},
 	} {
@@ -232,5 +233,81 @@ func TestAStoppedCodexTurnKeepsItsThread(t *testing.T) {
 	commandErr, ok := core.IsClaudeCommandErr(err)
 	if !ok || !strings.Contains(commandErr.Output, `"thread_id":"th_1"`) || errors.Is(err, clients.ErrStoppedForShutdown) {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// A thread that ran without a sandbox must not keep that once its agent has one.
+func TestAResumedCodexThreadGetsTheCurrentSandbox(t *testing.T) {
+	record := installFakeCodex(t, "0.166.0", nil)
+	for mode, want := range map[string]string{"bypassPermissions": "danger-full-access", "default": "workspace-write"} {
+		ctx, _ := steered(t)
+		if _, err := NewCodexClient(mode, t.TempDir()).ContinueSession(ctx, "th_1", "again", nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if sent := recorded(t, record); !strings.Contains(sent, `"sandbox":"`+want+`"`) {
+			t.Errorf("%s: the thread was not resumed with %s: %s", mode, want, sent)
+		}
+	}
+}
+
+func TestADiagnosticInsideACodexMessageDoesNotHideIt(t *testing.T) {
+	installFakeCodex(t, "0.166.0", map[string]string{
+		"turn/start": `say '{"method":"turn/started","params":{"threadId":"th_1","turn":{"id":"tu_1"}}}'`,
+		"turn/steer": `printf '%s' '{"method":"item/started","params":{"threadId":"th_1","turnId":"tu_1","item":{"type":"userMe'; ` +
+			`printf 'warning: slow disk\n' >&2; say 'ssage","id":"u","clientId":"cmsg_2"}}}'; ` + finishTurn,
+	})
+	ctx, steering := steered(t)
+	go func() {
+		<-steering.Opened()
+		_ = steering.Deliver("cmsg_2", "second")
+	}()
+	if _, err := NewCodexClient("bypassPermissions", t.TempDir()).StartNewSession(ctx, "hi", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := steering.ConsumedIDs(); !slices.Equal(got, []string{"cmsg_2"}) {
+		t.Errorf("read messages = %q, want cmsg_2", got)
+	}
+}
+
+// Each case runs in a process of its own, because no agent CLI starts after a shutdown.
+func TestAShutdownKeepsOnlyAFinishedCodexTurn(t *testing.T) {
+	const caseEnv = "NAIRID_TEST_SHUTDOWN_AT"
+	stopAt := os.Getenv(caseEnv)
+	if stopAt == "" {
+		for _, at := range []string{"turn.completed", "turn.started"} {
+			t.Run(at, func(t *testing.T) {
+				cmd := exec.Command(os.Args[0], "-test.run=^TestAShutdownKeepsOnlyAFinishedCodexTurn$", "-test.timeout=30s")
+				cmd.Env = append(os.Environ(), caseEnv+"="+at)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Fatalf("%v: %s", err, out)
+				}
+			})
+		}
+		return
+	}
+	code := `say '{"method":"turn/started","params":{"threadId":"th_1","turn":{"id":"tu_1"}}}'; `
+	if stopAt == "turn.completed" {
+		code += finishTurn + "; "
+	}
+	installFakeCodex(t, "0.166.0", map[string]string{"turn/start": code + "exec sleep 60"})
+	ctx, _ := steered(t)
+	stopped := make(chan struct{})
+	out, err := NewCodexClient("bypassPermissions", t.TempDir()).StartNewSession(ctx, "hi", nil, func(line []byte) {
+		if strings.Contains(string(line), `"type":"`+stopAt+`"`) {
+			go func() {
+				defer close(stopped)
+				clients.StopAgentProcesses(5 * time.Second)
+			}()
+		}
+	})
+	<-stopped
+	if stopAt == "turn.completed" {
+		if err != nil || !strings.Contains(out, `"text":"done"`) {
+			t.Fatalf("a finished answer was lost, so its prompt would run again: %q, %v", out, err)
+		}
+		return
+	}
+	if !errors.Is(err, clients.ErrStoppedForShutdown) {
+		t.Fatalf("a cut turn must run again after the restart, got %v", err)
 	}
 }
