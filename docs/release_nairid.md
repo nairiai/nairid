@@ -83,12 +83,21 @@ Add a section for the version at the top of the file. The heading has a `v` pref
 
 Under "Upgrade and rollback", say what changes on the user's machine and which version to go back to.
 
-### 6. Commit and push
+### 6. Merge the version bump
 
 ```bash
+git switch -c release-v$(cat core/VERSION)
 git add core/VERSION CHANGELOG.md
 git commit -m "chore: release v$(cat core/VERSION) and update changelog"
-git push origin main
+git push -u origin HEAD
+gh pr create --fill
+```
+
+GitHub refuses direct pushes to `main`. When the pull request is merged, build from the merged commit:
+
+```bash
+git switch main
+git pull
 ```
 
 ### 7. Write the release notes
@@ -147,7 +156,7 @@ git push
 - [ ] Changes since the last release reviewed
 - [ ] Version bumped (patch, minor or major)
 - [ ] CHANGELOG.md updated
-- [ ] Changes committed and pushed to main
+- [ ] Version bump merged to main and pulled
 - [ ] `/tmp/release_notes.md` written for this version
 - [ ] `make release` finished without errors
 - [ ] GitHub release has all binaries and checksums
