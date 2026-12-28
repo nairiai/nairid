@@ -24,6 +24,10 @@ func NewOpenCodeClient() *OpenCodeClient {
 func (c *OpenCodeClient) StartNewSession(ctx context.Context, prompt string, options *clients.OpenCodeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to create new OpenCode session")
 
+	if output, ran, err := runSteerable(ctx, "", prompt, options, onLine); ran {
+		return output, err
+	}
+
 	args := buildRunArgs("", modelFromOptions(options), effortFromOptions(options), prompt, opencodeSupportsStandalone())
 
 	log.Info("OpenCode command: %s", clients.ArgsForLog(args, prompt))
@@ -47,6 +51,10 @@ func (c *OpenCodeClient) StartNewSession(ctx context.Context, prompt string, opt
 
 func (c *OpenCodeClient) ContinueSession(ctx context.Context, sessionID, prompt string, options *clients.OpenCodeOptions, onLine clients.ProgressCallback) (string, error) {
 	log.Info("📋 Starting to continue OpenCode session: %s", sessionID)
+
+	if output, ran, err := runSteerable(ctx, sessionID, prompt, options, onLine); ran {
+		return output, err
+	}
 
 	args := buildRunArgs(sessionID, modelFromOptions(options), effortFromOptions(options), prompt, opencodeSupportsStandalone())
 

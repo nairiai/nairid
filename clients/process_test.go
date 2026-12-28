@@ -203,6 +203,29 @@ func TestBuildAgentCommandWithContext_SelfHosted(t *testing.T) {
 	}
 }
 
+func TestBuildAgentCommandWithEnv(t *testing.T) {
+	t.Setenv("SERVER_PORT", "inherited")
+	for _, user := range []string{"", "agentrunner"} {
+		t.Setenv("AGENT_EXEC_USER", user)
+		out, err := toolEnvironment(BuildAgentCommandWithEnv(context.Background(), []string{"SERVER_PORT=given"}, "env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "SERVER_PORT=given\n") || strings.Contains(out, "inherited") {
+			t.Errorf("user %q: the tool runs with %s", user, out)
+		}
+	}
+}
+
+// toolEnvironment runs a command built for env, without the sudo of managed mode.
+func toolEnvironment(cmd *exec.Cmd) (string, error) {
+	if cmd.Args[0] == "sudo" {
+		cmd = exec.Command(cmd.Args[3], cmd.Args[4:]...)
+	}
+	out, err := cmd.Output()
+	return string(out), err
+}
+
 func TestBuildAgentCommandWithContext_Managed(t *testing.T) {
 	// Save original value
 	original := os.Getenv("AGENT_EXEC_USER")

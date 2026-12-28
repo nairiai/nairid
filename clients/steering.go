@@ -98,3 +98,13 @@ func SteeringFrom(ctx context.Context) *Steering {
 	steering, _ := ctx.Value(steeringKey{}).(*Steering)
 	return steering
 }
+
+// PartlyAnswered is a run that failed after it had answered some of its messages.
+type PartlyAnswered struct {
+	Output   string // the run's lines up to its last complete answer
+	Answered []int  // as in core.ErrPartlyAnswered
+	Err      error
+}
+
+func (e *PartlyAnswered) Error() string { return e.Err.Error() }
+func (e *PartlyAnswered) Unwrap() error { return e.Err }
