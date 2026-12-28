@@ -1191,19 +1191,21 @@ func (mh *MessageHandler) sendJobCompleteMessage(jobID, reason string) error {
 }
 
 // steered are the messages that joined the turn this message ends; empty for any other message.
-func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string, steered ...string) error {
-	payload := models.SystemMessagePayload{
-		Message:            message,
-		ProcessedMessageID: slackMessageID,
-		JobID:              jobID,
-		SteeredMessageIDs:  steered,
+func newSystemMessage(message, processedMessageID, jobID string, steered []string) models.BaseMessage {
+	return models.BaseMessage{
+		ID:   core.NewID("msg"),
+		Type: models.MessageTypeSystemMessage,
+		Payload: models.SystemMessagePayload{
+			Message:            message,
+			ProcessedMessageID: processedMessageID,
+			JobID:              jobID,
+			SteeredMessageIDs:  steered,
+		},
 	}
+}
 
-	sysMsg := models.BaseMessage{
-		ID:      core.NewID("msg"),
-		Type:    models.MessageTypeSystemMessage,
-		Payload: payload,
-	}
+func (mh *MessageHandler) sendSystemMessage(message, slackMessageID, jobID string, steered ...string) error {
+	sysMsg := newSystemMessage(message, slackMessageID, jobID, steered)
 	if mh.beforeSender.Load() {
 		mh.messageSender.QueueMessageLater("cc_message", sysMsg)
 	} else {
@@ -1247,6 +1249,10 @@ func threadError(err error, toldAboutWork bool) error {
 // errorMessageText keeps the "nairid encountered error: " prefix: the backend's Slack and
 // Discord helpers match on it.
 func errorMessageText(err error) string {
+	var partly *core.ErrPartlyAnswered
+	if errors.As(err, &partly) {
+		return errorMessageText(partly.Err) + "\n\nAnswered before that:\n\n" + partly.Answer
+	}
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
 		return "nairid encountered error: " + timeoutErr.UserMessage()
 	}

@@ -500,13 +500,20 @@ func (a *AppState) GetAllQueuedMessages() []QueuedMessage {
 	return result
 }
 
-// FinishMessage records that the message's turn is over and takes it off the recovery
-// queue, in one write so a crash cannot leave it queued but done, or gone but not done.
+// FinishMessage is FinishMessages for one message.
 func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error {
+	return a.FinishMessages([]string{processedMessageID}, at)
+}
+
+// FinishMessages records that the turn of these messages is over and takes them off the recovery
+// queue, in one write so a crash cannot leave one queued but done, or gone but not done.
+func (a *AppState) FinishMessages(processedMessageIDs []string, at time.Time) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
-	a.doneMessages[processedMessageID] = at
-	delete(a.queuedMessages, processedMessageID)
+	for _, id := range processedMessageIDs {
+		a.doneMessages[id] = at
+		delete(a.queuedMessages, id)
+	}
 
 	if err := a.persistStateLocked(); err != nil {
 		return fmt.Errorf("failed to persist state: %w", err)
@@ -530,11 +537,38 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
+	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), reply, at)
+	if err != nil {
+		restoreEntry(a.jobs, data.JobID, job, hadJob)
+	}
+	return err
+}
+
+// FailTurn is CompleteTurn for a turn that failed: reply is its error. The job is marked failed only while it is
+// still in progress for this message.
+func (a *AppState) FailTurn(jobID, processedMessageID string, reply *OutboxMessage, at time.Time, steered ...string) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	job, hadJob := a.jobs[jobID]
+	if hadJob && job.Status == JobStatusInProgress && job.ProcessedMessageID == processedMessageID {
+		failed := *job
+		failed.Status, failed.LastMessage, failed.UpdatedAt = JobStatusFailed, "", at
+		a.jobs[jobID] = &failed
+	}
+	err := a.endTurnLocked(append([]string{processedMessageID}, steered...), reply, at)
+	if err != nil {
+		restoreEntry(a.jobs, jobID, job, hadJob)
+	}
+	return err
+}
+
+// endTurnLocked marks the messages as done and stores the reply, in the write that also holds the caller's change.
+func (a *AppState) endTurnLocked(messageIDs []string, reply *OutboxMessage, at time.Time) error {
 	if reply != nil {
 		a.outbox[reply.ID] = reply
 	}
-	undo := make([]func(), 0, len(steered)+1)
-	for _, id := range append([]string{data.ProcessedMessageID}, steered...) {
+	undo := make([]func(), 0, len(messageIDs))
+	for _, id := range messageIDs {
 		done, wasDone := a.doneMessages[id]
 		queued, wasQueued := a.queuedMessages[id]
 		undo = append(undo, func() {
@@ -551,7 +585,6 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	}
 
 	// Every write holds all of memory, so a later one would record a finished turn whose reply never went out.
-	restoreEntry(a.jobs, data.JobID, job, hadJob)
 	for _, restore := range undo {
 		restore()
 	}

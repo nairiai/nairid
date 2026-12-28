@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -569,11 +570,68 @@ func (c *ClaudeService) handleClaudeClientError(err error, operation string) err
 		return fmt.Errorf("%s: %w", operation, err)
 	}
 
+	// A message that joined after an answer is judged on its own: the answer before it is not its answer.
+	parts := splitAtLateMessages(messages)
+	if len(parts) > 1 {
+		return c.handleLateMessageError(err, operation, messages, parts)
+	}
+	return c.errorOfAnswer(err, operation, messages, messages)
+}
+
+// handleLateMessageError keeps the answers Claude gave before the message the run ended on.
+func (c *ClaudeService) handleLateMessageError(
+	err error, operation string, messages []services.ClaudeMessage, parts [][]services.ClaudeMessage,
+) error {
+	last := len(parts) - 1
+	var answers []string
+	for _, part := range parts[:last] {
+		if !endedWell(part) {
+			continue
+		}
+		answer, answerErr := c.extractAnswer(part)
+		if answerErr == nil {
+			answers = append(answers, answer)
+		}
+	}
+	lastErr := fmt.Errorf("%s: %w", operation, err)
+	if _, timedOut := core.IsSessionTimeout(err); timedOut || hasResult(parts[last]) {
+		lastErr = c.errorOfAnswer(err, operation, messages, parts[last])
+	}
+	if success, ok := core.IsClaudeCLISuccessfulResponse(lastErr); ok {
+		success.Result = strings.Join(append(answers, success.Result), "\n\n")
+		return success
+	}
+	if len(answers) == 0 {
+		return lastErr
+	}
+	return &core.ErrPartlyAnswered{Answer: strings.Join(answers, "\n\n"), Err: lastErr}
+}
+
+func hasResult(messages []services.ClaudeMessage) bool {
+	return slices.ContainsFunc(messages, func(message services.ClaudeMessage) bool {
+		_, ok := message.(services.ResultMessage)
+		return ok
+	})
+}
+
+// endedWell reports whether the last result is an answer.
+func endedWell(messages []services.ClaudeMessage) bool {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if result, ok := messages[i].(services.ResultMessage); ok {
+			return !result.IsError && result.Result != ""
+		}
+	}
+	return false
+}
+
+// errorOfAnswer reads the outcome of a run that exited with an error from messages, which are all of the run's or
+// its last part.
+func (c *ClaudeService) errorOfAnswer(err error, operation string, run, messages []services.ClaudeMessage) error {
 	// Check if this is actually a successful response despite CLI exit code.
 	// Claude CLI can exit non-zero due to bugs in finalization/cleanup even when
 	// the response was successful (is_error: false). See:
 	// https://github.com/anthropics/claude-code-action/issues/846
-	sessionID := c.extractSessionID(messages)
+	sessionID := c.extractSessionID(run)
 	for i := len(messages) - 1; i >= 0; i-- {
 		if resultMsg, ok := messages[i].(services.ResultMessage); ok {
 			if !resultMsg.IsError && resultMsg.Result != "" {
@@ -590,7 +648,7 @@ func (c *ClaudeService) handleClaudeClientError(err error, operation string) err
 	// A run killed at its deadline has no answer: its last assistant text is a progress
 	// note, so neither recover it as a reply nor show it as the error.
 	if timeoutErr, ok := core.IsSessionTimeout(err); ok {
-		return fmt.Errorf("%s: %w", operation, timeoutErr.WithSessionID(sessionIDFromInitOrResult(messages)))
+		return fmt.Errorf("%s: %w", operation, timeoutErr.WithSessionID(sessionIDFromInitOrResult(run)))
 	}
 
 	// Check if CLI crashed mid-stream before emitting a result event.

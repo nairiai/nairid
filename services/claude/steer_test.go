@@ -1,9 +1,11 @@
 package claude
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
+	"nairid/core"
 	"nairid/services"
 )
 
@@ -55,6 +57,48 @@ func TestExtractClaudeResult_WithMessagesThatJoinedTheTurn(t *testing.T) {
 			got, err := (&ClaudeService{}).extractClaudeResult(steeredRun(t, tt.lines...))
 			if err != nil || got != tt.want {
 				t.Errorf("answer = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+}
+
+// The run ended with an error after it had answered A and read B. A's answer is kept, but it is not B's.
+func TestARunThatFailsOnALateMessage(t *testing.T) {
+	answeredA := []string{initLine, promptReplay, says("m1", "answer A"), ends("answer A"), initLine, steerReplay}
+	failed := `{"type":"result","subtype":"success","is_error":true,"result":"API error","session_id":"s"}`
+	crash := func(output string) error {
+		return &core.ErrClaudeCommandErr{Err: errors.New("exit status 1"), Output: output}
+	}
+	tests := []struct {
+		name       string
+		after      []string
+		end        func(string) error
+		answered   bool
+		wantAnswer string
+		wantErr    string
+	}{
+		{"it timed out before B's answer", []string{says("m2", "looking")}, killedAtDeadline, false, "answer A", "session timed out"},
+		{"it crashed before B's answer", []string{says("m2", "looking")}, crash, false, "answer A", "exit status 1"},
+		{"B failed", []string{failed}, crash, false, "answer A", "API error"},
+		{"B was answered too", []string{says("m2", "answer B"), ends("answer B")}, crash, true, "answer A\n\nanswer B", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			output := strings.Join(append(append([]string{}, answeredA...), tt.after...), "\n")
+			err := (&ClaudeService{}).handleClaudeClientError(tt.end(output), "failed")
+			success, answered := core.IsClaudeCLISuccessfulResponse(err)
+			if answered != tt.answered {
+				t.Fatalf("reported as answered = %t, want %t: %v", answered, tt.answered, err)
+			}
+			if answered {
+				if success.Result != tt.wantAnswer {
+					t.Errorf("answer = %q, want %q", success.Result, tt.wantAnswer)
+				}
+				return
+			}
+			var partly *core.ErrPartlyAnswered
+			if !errors.As(err, &partly) || partly.Answer != tt.wantAnswer || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("got %#v (%v), want the answer %q and the error %q", err, err, tt.wantAnswer, tt.wantErr)
 			}
 		})
 	}

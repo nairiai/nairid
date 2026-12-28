@@ -180,6 +180,33 @@ func (f *turnFeed) settle(ids []string) {
 	f.settled = append(f.settled, ids...)
 }
 
+// endUnread decides what becomes of the messages the CLI had not read when the turn ended. After a stop they end
+// here: the backend ended them when it was pressed. Otherwise they are the job's next messages.
+func (f *turnFeed) endUnread(stopped bool) (dropped []string) {
+	if f == nil {
+		return nil
+	}
+	consumed := f.steering.ConsumedIDs()
+	var kept []takenMessage
+	var unread []models.BaseMessage
+	for _, taken := range f.taken {
+		if stopped || slices.Contains(consumed, taken.id) {
+			kept = append(kept, taken)
+		}
+		if slices.Contains(consumed, taken.id) {
+			continue
+		}
+		unread = append(unread, taken.message)
+		dropped = append(dropped, taken.id)
+	}
+	if stopped {
+		return dropped
+	}
+	f.taken = kept
+	f.queue.giveBack(unread)
+	return nil
+}
+
 // giveBackUnsettled has the messages that did not end with the turn run next, in the order they came.
 func (f *turnFeed) giveBackUnsettled() {
 	if f == nil {

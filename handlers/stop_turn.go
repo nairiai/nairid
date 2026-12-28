@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -245,7 +246,7 @@ func (mh *MessageHandler) runSteerableTurn(
 	err := handle(turn.feed.offer(turn.ctx))
 	turn.feed.stop()
 	defer turn.feed.giveBackUnsettled()
-	stopPressed := mh.turns.End(jobID, turn)
+	stopPressed, dropped := mh.turns.End(jobID, turn)
 	mh.idleReporter.Changed()
 	if mh.turns.takeReleased(jobID) {
 		defer mh.forgetJob(jobID)
@@ -263,6 +264,8 @@ func (mh *MessageHandler) runSteerableTurn(
 		// the turn is reported as it went.
 		log.Info("🛑 Answering the stop of job %s: not running (%v)", jobID, err)
 		mh.sendTurnStopped(jobID, processedMessageID, models.TurnStopOutcomeNotRunning)
+		mh.finishMessages(dropped...)
+		turn.feed.settle(dropped)
 	}
 	if errors.Is(err, errFolderNotSafe) {
 		mh.tellTurnWaits(jobID, processedMessageID)
@@ -286,37 +289,52 @@ func (mh *MessageHandler) runSteerableTurn(
 	}
 	steered := turn.feed.consumedIDs()
 	if err != nil {
-		mh.failInProgressJob(jobID, processedMessageID)
-		if sendErr := mh.sendErrorMessage(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID, steered...); sendErr != nil {
-			log.Error("Failed to send error message: %v", sendErr)
-		}
+		mh.failTurn(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID, steered)
 	}
 	mh.finishTurnMessages(turn, processedMessageID, steered)
 }
 
+// failTurn stores the error, the failed job and every message the error covers in one write before anything is sent
+// or acked. Written apart, a restart in between runs a message again that the thread was told had failed.
+func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID string, steered []string) {
+	errorMsg := newSystemMessage(errorMessageText(turnErr), processedMessageID, jobID, steered)
+	err := mh.messageSender.QueueMessageWith("cc_message", errorMsg, nil, func(entry *models.OutboxMessage) error {
+		return mh.appState.FailTurn(jobID, processedMessageID, entry, time.Now(), steered...)
+	})
+	if err == nil {
+		log.Info("💾 Turn of message %s (job %s) failed: %v", processedMessageID, jobID, turnErr)
+		return
+	}
+	log.Error("❌ Failed to record the failed turn of job %s, sending its error anyway: %v", jobID, err)
+	mh.failInProgressJob(jobID, processedMessageID)
+	if err := mh.sendErrorMessage(turnErr, processedMessageID, jobID, steered...); err != nil {
+		log.Error("Failed to send error message: %v", err)
+	}
+}
+
 // finishTurnMessages finishes the turn's own message and the ones that joined it and ended with it.
 func (mh *MessageHandler) finishTurnMessages(turn *runningTurn, processedMessageID string, steered []string) {
-	mh.finishMessage(processedMessageID)
-	for _, id := range steered {
-		mh.finishMessage(id)
-	}
+	mh.finishMessages(append([]string{processedMessageID}, steered...)...)
 	turn.feed.settle(steered)
 }
 
-// finishMessage runs once per turn, whatever its outcome. Done is written before the ack, so
-// if the ack fails the poller acks the redelivery instead of rerunning it.
-func (mh *MessageHandler) finishMessage(processedMessageID string) {
-	if processedMessageID == "" {
+// finishMessages runs once per turn, whatever its outcome. All are written as done before the first ack, so
+// if an ack fails or nairid restarts, the poller acks the redelivery instead of rerunning it.
+func (mh *MessageHandler) finishMessages(processedMessageIDs ...string) {
+	ids := slices.DeleteFunc(slices.Clone(processedMessageIDs), func(id string) bool { return id == "" })
+	if len(ids) == 0 {
 		return
 	}
-	if err := mh.appState.FinishMessage(processedMessageID, time.Now()); err != nil {
-		log.Error("❌ Failed to record message %s as handled: %v", processedMessageID, err)
+	if err := mh.appState.FinishMessages(ids, time.Now()); err != nil {
+		log.Error("❌ Failed to record messages %v as handled: %v", ids, err)
 	}
 	if mh.agentsApiClient == nil {
 		return
 	}
-	if err := mh.agentsApiClient.AckMessage(processedMessageID); err != nil {
-		log.Warn("⚠️ Failed to ack message %s: %v", processedMessageID, err)
+	for _, id := range ids {
+		if err := mh.agentsApiClient.AckMessage(id); err != nil {
+			log.Warn("⚠️ Failed to ack message %s: %v", id, err)
+		}
 	}
 }
 

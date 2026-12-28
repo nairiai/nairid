@@ -131,3 +131,37 @@ func TestClaudeGetsItsPromptAsBeforeWhenMessagesWait(t *testing.T) {
 		})
 	}
 }
+
+// What Claude Code writes to stderr comes without a newline, right before a line nairid must read.
+func TestADiagnosticDoesNotHideWhatClaudeSaid(t *testing.T) {
+	argsFile := installTalkingClaude(t, "2.1.308", "2")
+	path := filepath.Join(filepath.Dir(argsFile), "claude")
+	script, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	noisy := strings.Replace(string(script), "  n=$((n+1))\n", "  n=$((n+1))\n  printf 'warning: slow disk' >&2\n", 1)
+	noisy = strings.Replace(noisy, "then echo '{\"type\":\"result\"", "then printf 'warning: nearly done' >&2; echo '{\"type\":\"result\"", 1)
+	if strings.Count(noisy, "warning") != 2 {
+		t.Fatal("the stub has no diagnostics")
+	}
+	if err := os.WriteFile(path, []byte(noisy), 0755); err != nil {
+		t.Fatal(err)
+	}
+	steering := clients.NewSteering(context.Background(), nil)
+	go func() {
+		<-steering.Opened()
+		_ = steering.Deliver("cmsg_2", "second")
+	}()
+	out, err := NewClaudeClient("bypassPermissions", nil).StartNewSession(clients.WithSteering(context.Background(), steering),
+		"first", &clients.ClaudeOptions{SessionTimeout: 20 * time.Second}, nil)
+	if err != nil {
+		t.Fatalf("Claude Code was left waiting: %v", err)
+	}
+	if got := steering.ConsumedIDs(); !slices.Equal(got, []string{"cmsg_2"}) {
+		t.Errorf("read messages = %q, want cmsg_2", got)
+	}
+	if !strings.Contains(out, "warning: nearly done") {
+		t.Error("the diagnostics are lost")
+	}
+}

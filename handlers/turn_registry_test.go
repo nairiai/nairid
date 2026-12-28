@@ -15,7 +15,7 @@ func TestTurnRegistry_StopEndsTheRunningTurn(t *testing.T) {
 	if turn.ctx.Err() == nil {
 		t.Fatal("the turn's context must be cancelled by Stop")
 	}
-	if !registry.End("j1", turn) {
+	if stopped, _ := registry.End("j1", turn); !stopped {
 		t.Fatal("End must report the stop")
 	}
 	if registry.Stop("j1") {
@@ -26,7 +26,7 @@ func TestTurnRegistry_StopEndsTheRunningTurn(t *testing.T) {
 func TestTurnRegistry_FinishedTurnIsNotStopped(t *testing.T) {
 	registry := newTurnRegistry()
 	turn := registry.Begin("j1")
-	if registry.End("j1", turn) {
+	if stopped, _ := registry.End("j1", turn); stopped {
 		t.Fatal("a turn nobody stopped must end as finished")
 	}
 	if turn.ctx.Err() == nil {

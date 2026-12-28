@@ -125,6 +125,15 @@ func IsSessionTimeout(err error) (*ErrSessionTimeout, bool) {
 	return nil, false
 }
 
+// ErrPartlyAnswered is a turn that answered its first messages and then failed on one that joined it later.
+type ErrPartlyAnswered struct {
+	Answer string
+	Err    error
+}
+
+func (e *ErrPartlyAnswered) Error() string { return e.Err.Error() }
+func (e *ErrPartlyAnswered) Unwrap() error { return e.Err }
+
 // ErrAgentKilled is a CLI run that something other than nairid killed.
 type ErrAgentKilled struct {
 	Agent string

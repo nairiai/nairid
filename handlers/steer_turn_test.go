@@ -3,6 +3,8 @@ package handlers
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -287,6 +289,60 @@ func TestAFailedTurnFailsOnlyTheMessagesItRead(t *testing.T) {
 		t.Errorf("answers = %q, want %q", got, want)
 	}
 	f.idle()
+}
+
+// The turn answered normally, and the stop came while it was saving its work.
+func TestAStopAfterTheAnswerEndsAMessageTheTurnDidNotRead(t *testing.T) {
+	f := newSteerFixture(t)
+	shortened := turnEndPause
+	turnEndPause = 500 * time.Millisecond
+	t.Cleanup(func() { turnEndPause = shortened })
+	f.dispatcher.Dispatch(steerableStart("0"))
+	turn := f.nextTurn()
+	f.dispatcher.Dispatch(reply("1", "steer"))
+	f.delivered(turn, "cmsg_1: text 1")
+	turn.end <- nil
+	f.answers(1)
+	f.handler.stopTurn("j1", "U1", "")
+
+	f.outcomes(1, models.MessageTypeTurnStopped)
+	f.idle()
+	if len(f.agent.turns) != 0 {
+		t.Error("a message sent before the stop ran after it")
+	}
+	if !f.dispatcher.IsMessageDone("cmsg_1") {
+		t.Error("the message the stop ended is not done, so a redelivery would run it")
+	}
+}
+
+// A restart may come while the first message's ack is on its way.
+func TestAFailedTurnRecordsAllItsMessagesBeforeItAcksOne(t *testing.T) {
+	f := newSteerFixture(t)
+	f.dispatcher.Dispatch(steerableStart("0"))
+	turn := f.nextTurn()
+	f.dispatcher.Dispatch(reply("1", "steer"))
+	f.delivered(turn, "cmsg_1: text 1")
+	turn.steering.MarkConsumed("cmsg_1")
+
+	acking, release := make(chan struct{}, 2), make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		acking <- struct{}{}
+		<-release
+	}))
+	defer backend.Close()
+	defer close(release)
+	f.handler.agentsApiClient = clients.NewAgentsApiClient("test-key", backend.URL, "agent")
+	turn.end <- errors.New("boom")
+	select {
+	case <-acking:
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing was acked")
+	}
+	for _, id := range []string{"cmsg_0", "cmsg_1"} {
+		if !f.dispatcher.IsMessageDone(id) {
+			t.Errorf("%s is not done yet, so a restart now would run it again", id)
+		}
+	}
 }
 
 // Messages keep coming while turns begin and end: each is answered exactly once.

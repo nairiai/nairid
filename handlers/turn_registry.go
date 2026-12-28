@@ -190,15 +190,18 @@ func (r *turnRegistry) IsRunning(jobID string) bool {
 	return running
 }
 
-func (r *turnRegistry) End(jobID string, turn *runningTurn) (stopped bool) {
+// End also gives back what the CLI had not read, under the lock, so a stop finds each message either in the turn or
+// among the waiting ones. dropped is the unread messages that a stop ended.
+func (r *turnRegistry) End(jobID string, turn *runningTurn) (stopped bool, dropped []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	stopped = turn.ctx.Err() != nil
+	dropped = turn.feed.endUnread(stopped)
 	turn.cancel()
 	if r.turns[jobID] == turn {
 		delete(r.turns, jobID)
 	}
-	return stopped
+	return stopped, dropped
 }
 
 // The same request can arrive over the socket and again from the job poll.
