@@ -153,7 +153,12 @@ func TestSIGTERMStopsALongTurnAndLeavesItForRecovery(t *testing.T) {
 	if strings.Contains(shuttingDown, "level=ERROR") || strings.Contains(shuttingDown, "❌") {
 		t.Errorf("the planned stop was logged as a failure:\n%s", shuttingDown)
 	}
+	// A killed process still answers signal 0 until init has reaped it.
+	gone := time.Now().Add(5 * time.Second)
 	for _, pid := range pids {
+		for syscall.Kill(pid, 0) == nil && time.Now().Before(gone) {
+			time.Sleep(20 * time.Millisecond)
+		}
 		if syscall.Kill(pid, 0) == nil {
 			t.Errorf("process %d of the fake claude outlived nairid", pid)
 		}
