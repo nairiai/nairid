@@ -1,3 +1,14 @@
+## [v0.0.158] - 2026-12-28
+
+### Features
+
+- A message sent while OpenCode works can now join the running turn, as with Claude Code and Codex. It needs OpenCode 1.19.6 or a later 1.x, and an agent that is set to steer in Nairi. With other OpenCode versions the message waits until the turn is over, as before ([#359](https://github.com/nairiai/nairid/pull/359))
+
+### Upgrade and rollback
+
+- Agents set to queue work as before. For an agent set to steer, nairid runs `opencode serve` for the length of each turn, on loopback and with a random password
+- Existing OpenCode conversations go on. Nothing changes in nairid's files and folders. To go back, use 0.0.157
+
 ## [v0.0.157] - 2026-12-28
 
 ### Features
