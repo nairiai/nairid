@@ -32,12 +32,18 @@ var minClaudeForSettingsJSON = [3]int{1, 0, 69}
 // minClaudeForOutboundDir is the first Claude Code that knows --add-dir.
 var minClaudeForOutboundDir = [3]int{1, 0, 18}
 
+// minClaudeForAccountSwitch is the first Claude Code that knows --allow-account-switch.
+var minClaudeForAccountSwitch = [3]int{2, 1, 341}
+
 var (
 	settingsJSONOnce   sync.Once
 	settingsJSONCached bool
 
 	outboundDirOnce   sync.Once
 	outboundDirCached bool
+
+	accountSwitchOnce   sync.Once
+	accountSwitchCached bool
 
 	// runClaudeVersion is a package var so tests can stub the version probe.
 	runClaudeVersion = clients.CLIVersionProbe("claude")
@@ -65,6 +71,18 @@ func claudeTakesOutboundDir(ctx context.Context) bool {
 		}
 	})
 	return outboundDirCached
+}
+
+// accountSwitchArgs lets a resumed session go on after the agent's Claude login changed. Without the flag,
+// newer Claude Code stops there, which would end every open conversation.
+func accountSwitchArgs(ctx context.Context) []string {
+	accountSwitchOnce.Do(func() {
+		accountSwitchCached = clients.CLIVersionAtLeast(ctx, "Claude Code", runClaudeVersion, clients.ClaudeCodeVersionLine, minClaudeForAccountSwitch)
+	})
+	if !accountSwitchCached {
+		return nil
+	}
+	return []string{"--allow-account-switch"}
 }
 
 type ClaudeClient struct {
@@ -180,6 +198,7 @@ func (c *ClaudeClient) ContinueSession(ctx context.Context, sessionID, prompt st
 	log.Info("📋 Starting to continue Claude session: %s", sessionID)
 	args := c.buildPermissionArgs(ctx, options)
 	args = append(args, noAttributionArgs(ctx)...)
+	args = append(args, accountSwitchArgs(ctx)...)
 	args = append(args,
 		"--verbose",
 		"--output-format", "stream-json",

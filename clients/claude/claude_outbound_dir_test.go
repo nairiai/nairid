@@ -83,6 +83,9 @@ func TestClaudeSecureModeOpensOnlyTheJobsOutboundDir(t *testing.T) {
 
 func TestClaudeBypassCommandIgnoresTheOutboundDir(t *testing.T) {
 	probes := stubClaudeVersion(t, "2.1.334 (Claude Code)\n", nil)
+	// A resumed turn also reads the version for the account flag; that read is not under test.
+	accountSwitchArgs(t.Context())
+	*probes = 0
 	defer func() {
 		if *probes != 0 {
 			t.Errorf("bypass mode read the Claude Code version %d time(s)", *probes)

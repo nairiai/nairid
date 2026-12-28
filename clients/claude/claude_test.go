@@ -26,7 +26,11 @@ func installRecordingClaude(t *testing.T) (argsFile string) {
 func installRecordingClaudeAnswering(t *testing.T, versionAnswer string) (argsFile string) {
 	t.Helper()
 	settingsJSONOnce = sync.Once{}
-	t.Cleanup(func() { settingsJSONOnce = sync.Once{} })
+	accountSwitchOnce = sync.Once{}
+	t.Cleanup(func() {
+		settingsJSONOnce = sync.Once{}
+		accountSwitchOnce = sync.Once{}
+	})
 	dir := t.TempDir()
 	argsFile = filepath.Join(dir, "args")
 	script := "#!/bin/sh\nif [ \"$1\" = --version ]; then " + versionAnswer + "; exit; fi\n" +
