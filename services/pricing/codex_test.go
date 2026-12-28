@@ -144,6 +144,9 @@ func TestCodexCostUSD_TieredModelsUseOwnRates(t *testing.T) {
 	tests := map[string]float64{
 		"gpt-6.1-sol":   2.00,
 		"gpt-6.1-terra": 1.00,
+		"gpt-6.2-sol":   2.00,
+		"gpt-6.2-astra": 8.00,
+		"gpt-6.3-astra": 8.00,
 		"gpt-6-astra":   10.00,
 		"gpt-6-sol":     2.00,
 		"gpt-6-luna":    0.10,

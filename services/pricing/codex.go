@@ -27,6 +27,9 @@ var codexPricingByModel = map[string]codexModelPricing{
 	"gpt-6-luna":    {InputUSDPerMillion: 0.10, CachedInputUSDPerMillion: 0.01, OutputUSDPerMillion: 0.50},
 	"gpt-6.1-sol":   {InputUSDPerMillion: 2.00, CachedInputUSDPerMillion: 0.10, OutputUSDPerMillion: 10.00},
 	"gpt-6.1-terra": {InputUSDPerMillion: 1.00, CachedInputUSDPerMillion: 0.05, OutputUSDPerMillion: 5.00},
+	"gpt-6.2-sol":   {InputUSDPerMillion: 2.00, CachedInputUSDPerMillion: 0.10, OutputUSDPerMillion: 10.00},
+	"gpt-6.2-astra": {InputUSDPerMillion: 8.00, CachedInputUSDPerMillion: 0.40, OutputUSDPerMillion: 40.00},
+	"gpt-6.3-astra": {InputUSDPerMillion: 8.00, CachedInputUSDPerMillion: 0.40, OutputUSDPerMillion: 40.00},
 
 	// GPT-5.6 family. Without these, "gpt-5.6-sol" would collapse to the gpt-5 rate.
 	"gpt-5.6-sol":   {InputUSDPerMillion: 4.00, CachedInputUSDPerMillion: 0.40, OutputUSDPerMillion: 20.00},
