@@ -36,7 +36,7 @@ filter_unconventional = true
 split_commits = false
 # regex for preprocessing the commit messages
 commit_preprocessors = [
-  { pattern = '\((\w+\s)?#([0-9]+)\)', replace = "([#${2}](https://github.com/your-org/eksecd/issues/${2}))"},
+  { pattern = '\((\w+\s)?#([0-9]+)\)', replace = "([#${2}](https://github.com/nairiai/nairid/issues/${2}))"},
 ]
 # regex for parsing and grouping commits
 commit_parsers = [
@@ -60,7 +60,7 @@ protect_breaking_commits = false
 # filter out the commits that are not matched by commit parsers
 filter_commits = false
 # regex for matching git tags
-tag_pattern = "v[0-9].*"
+tag_pattern = "^v?[0-9]+[.][0-9]+[.][0-9]+$"
 
 # regex for skipping tags
 skip_tags = "v0.1.0-beta.1"

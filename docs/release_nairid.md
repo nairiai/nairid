@@ -1,421 +1,187 @@
-# EkSecD Release Process
+# nairid release process
 
-This document describes the complete process for creating a new release of nairid, including version bumping, changelog updates, binary builds, and GitHub release creation.
+This page describes how to release nairid: bump the version, update the changelog, build the binaries, create the GitHub release and update the Homebrew formula.
 
 ## Prerequisites
 
-Before starting, ensure you have:
+- Go 1.26 or newer (the exact version is in `go.mod`)
+- GitHub CLI (`gh`), installed and logged in. Check with `gh auth status`
+- Write access to the nairiai/nairid repository, over SSH
 
-- **Go compiler** (version 1.23+) installed at `/usr/local/go/bin`
-- **GitHub CLI** (`gh`) installed and authenticated
-- **SSH access** to the presmihaylov/nairid repository
-- **Write permissions** to the repository
-
-### Installing Go (if needed)
+Install Go from [go.dev/dl](https://go.dev/dl/) if it is missing, and make sure it is in your `PATH`:
 
 ```bash
-# Download and install Go
-wget https://go.dev/dl/go1.23.2.linux-amd64.tar.gz -O /tmp/go1.23.2.linux-amd64.tar.gz
-sudo tar -C /usr/local -xzf /tmp/go1.23.2.linux-amd64.tar.gz
-
-# Verify installation
 export PATH=$PATH:/usr/local/go/bin
 go version
 ```
 
-### Verify GitHub CLI Authentication
+## Step-by-step instructions
+
+### 1. Clone the repository
 
 ```bash
-gh auth status
-# Should show you're logged in to github.com
-```
-
-## Release Process Overview
-
-1. Clone repository to temporary directory
-2. Analyze changes since last release
-3. Bump version using Makefile
-4. Update CHANGELOG.md with detailed changes
-5. Commit and push version bump
-6. Create custom release notes
-7. Build binaries and create GitHub release
-
-## Step-by-Step Instructions
-
-### 1. Clone Repository
-
-```bash
-# Create temp directory and clone
 TEMP_DIR=$(mktemp -d)
-git clone https://github.com/presmihaylov/nairid.git $TEMP_DIR/nairid
+git clone git@github.com:nairiai/nairid.git $TEMP_DIR/nairid
 cd $TEMP_DIR/nairid
-
-# Change remote to SSH for push access
-git remote set-url origin git@github.com:presmihaylov/nairid.git
 ```
 
-### 2. Analyze Changes Since Last Release
+### 2. Find the changes since the last release
+
+Release tags have no `v` prefix, for example `0.0.156`. Some old tags do, and there is also a `latest` tag, so take the last version from the releases and not from a sorted list of tags.
 
 ```bash
-# Find the latest release tag
-git tag -l | sort -V | tail -5
+LAST_VERSION=$(gh release view --json tagName -q .tagName)
 
-# View commits since last release (replace v0.0.X with actual version)
-git log v0.0.X..HEAD --oneline
+git log $LAST_VERSION..HEAD --oneline
 
-# Get detailed commit messages
-git log v0.0.X..HEAD --pretty=format:"%s%n%b" --reverse
+# Full commit messages
+git log $LAST_VERSION..HEAD --pretty=format:"%s%n%b" --reverse
 
-# For each significant commit, examine the changes
+# One commit in detail
 git show <commit-hash> --stat
 ```
 
-**What to look for:**
-- Feature additions (feat: prefix)
-- Bug fixes (fix: prefix)
-- Documentation changes (docs: prefix)
-- Refactoring (refactor: prefix)
-- Breaking changes
-- Pull request numbers in commit messages
+Look for features, bug fixes, breaking changes, changes to nairid's files and folders, and the pull request numbers.
 
-### 3. Determine Version Bump Type
+### 3. Choose the version bump
 
-Based on the changes, decide which version component to bump:
+- **Patch (0.0.X to 0.0.X+1)**: bug fixes, small improvements, documentation
+- **Minor (0.X.0 to 0.X+1.0)**: new features without breaking changes
+- **Major (X.0.0 to X+1.0.0)**: breaking changes, major rewrites
 
-- **Patch (0.0.X → 0.0.X+1)**: Bug fixes, minor improvements, documentation
-- **Minor (0.X.0 → 0.X+1.0)**: New features, non-breaking changes
-- **Major (X.0.0 → X+1.0.0)**: Breaking changes, major rewrites
-
-### 4. Bump Version
+### 4. Bump the version
 
 ```bash
-# For patch version bump (most common)
-make version-patch
-
-# For minor version bump
+make version-patch   # most common
 make version-minor
-
-# For major version bump
 make version-major
 
-# Verify the new version
 cat core/VERSION
 ```
 
-This updates the `core/VERSION` file.
+This changes `core/VERSION`.
 
 ### 5. Update CHANGELOG.md
 
-The changelog should follow the existing format and include:
-
-- Release version and date (YYYY-MM-DD format)
-- Categorized changes (Features, Bug Fixes, Documentation, etc.)
-- Pull request/issue references where applicable
-- Brief descriptions of each change
-
-**Example format:**
+Add a section for the version at the top of the file. The heading has a `v` prefix and the date. Use only the groups that the release needs, describe each change from the user's side, and link its pull request.
 
 ```markdown
-## [0.0.11] - 2025-10-12
+## [v0.0.156] - 2026-12-26
 
-### Features
+### Bugfixes
 
-- Add persistent state with job restoration ([#20](https://github.com/presmihaylov/nairid/pull/20))
-  - Implements state persistence across agent restarts
-  - Automatic job restoration on startup
-  - Enhanced recovery handling for interrupted tasks
-- Add startup logging for config and environment ([#19](https://github.com/presmihaylov/nairid/pull/19))
-  - Improved visibility into agent configuration at startup
-  - Environment variable logging for debugging
+- When Claude ends without an answer, the thread now names the reason ([#349](https://github.com/nairiai/nairid/pull/349))
 
-### Documentation
+### Improvements
 
-- Add Claude Control context to prompts ([#18](https://github.com/presmihaylov/nairid/pull/18))
-  - Enhanced prompt templates with Claude Control-specific context
+- ...
+
+### Upgrade and rollback
+
+- Nothing changes in nairid's files and folders. To go back, use 0.0.155
 ```
 
-Edit the CHANGELOG.md file to add the new version section at the top, after the header.
+Under "Upgrade and rollback", say what changes on the user's machine and which version to go back to.
 
-### 6. Commit and Push Changes
+### 6. Commit and push
 
 ```bash
-# Configure git if needed
-git config user.name "nairid"
-git config user.email "agent@nairi.ai"
-
-# Stage and commit the version bump
 git add core/VERSION CHANGELOG.md
-git commit -m "chore: bump version to vX.X.X and update changelog"
-
-# Push to main branch
+git commit -m "chore: release v$(cat core/VERSION) and update changelog"
 git push origin main
 ```
 
-### 7. Create Custom Release Notes
+### 7. Write the release notes
 
-Create a file `/tmp/release_notes.md` with formatted release notes. The format should match previous releases with:
+Put the notes in `/tmp/release_notes.md`. Use the text of the changelog section without its version heading. The release title is added by the script.
 
-- Emojis for visual appeal
-- Bold key phrases
-- Clear sections
-- Enthusiastic tone
+If the file is missing, the script uses a one-line default. If it is left over from an earlier release, the script uses it as it is, so always write it again.
 
-**Template:**
-
-```markdown
-## 🚀 What's New in vX.X.X
-
-This release **[main theme/improvement]** by [brief description].
-
-### ✨ Key Improvements
-
-**[Emoji] [Feature Name]**
-- **[Bold key point]**: [Description]
-- **[Bold key point]**: [Description]
-- **[Bold key point]**: [Description]
-- **[Bold key point]**: [Description]
-
-**[Emoji] [Another Feature]**
-- **[Bold key point]**: [Description]
-- **[Bold key point]**: [Description]
-
-### 📦 Changes Since vX.X.X
-- **feat**: [description] (#PR)
-- **fix**: [description] (#PR)
-- **docs**: [description] (#PR)
-
----
-These improvements [summary of benefits]! 🎉
-```
-
-**Reference format from v0.0.10:**
-```markdown
-## 🚀 What's New in v0.0.11
-
-This release **enhances reliability and observability** by implementing persistent state management, ensuring nairid can seamlessly recover from restarts and providing better visibility into configuration and operations.
-
-### ✨ Key Improvements
-
-**💾 Persistent State with Job Restoration**
-- **Survives restarts**: Agent state persists across restarts, preventing work loss
-- **Automatic recovery**: Jobs are automatically restored on startup, picking up right where they left off
-- **Enhanced resilience**: Improved recovery handling for interrupted tasks ensures continuity
-- **Production-ready**: Agents can now handle unexpected restarts without losing context
-
-**📊 Startup Logging & Observability**
-- **Configuration visibility**: Logs full agent configuration at startup for easier debugging
-- **Environment transparency**: Displays environment variables to quickly identify misconfiguration
-- **Better troubleshooting**: Makes deployment issues much easier to diagnose and resolve
-
-### 📦 Changes Since v0.0.10
-- **feat**: add persistent state with job restoration (#20)
-- **feat**: add startup logging for config and env (#19)
-- **docs**: add Claude Control context to prompts (#18)
-- **feat**: support custom release notes in build script
-
----
-These improvements make nairid more reliable in production environments, with better recovery mechanisms and visibility into agent operations! 🎉
-```
-
-Create this file before running the release build.
-
-### 8. Build Release and Create GitHub Release
+### 8. Build and publish
 
 ```bash
-# Ensure Go is in PATH
-export PATH=$PATH:/usr/local/go/bin
-
-# Run the release script
-# This will:
-# - Build binaries for all platforms (Windows, macOS x86/ARM, Linux x86/ARM)
-# - Generate SHA256 checksums for each binary
-# - Create git tag for the version
-# - Update 'latest' tag
-# - Create GitHub release with binaries attached
-# - Use release notes from /tmp/release_notes.md
 make release
 ```
 
-The script will:
-1. Build 5 platform-specific binaries
-2. Generate SHA256 checksums
-3. Create and push git tags (`vX.X.X` and `latest`)
-4. Create GitHub release
-5. Upload all binaries and checksums
+This runs `scripts/build_binaries.sh`, which:
 
-### 9. Verify Release
+1. Reads the version from `core/VERSION`
+2. Builds five binaries: `windows/amd64`, `darwin/amd64`, `darwin/arm64`, `linux/amd64` and `linux/arm64` (`amd64` is named `x86_64` in the file names)
+3. Creates a SHA256 checksum file for each binary
+4. Creates and pushes the version tag (`X.X.X`), and moves the `latest` tag to it
+5. Creates the GitHub release with the notes, the binaries and the checksums
+
+If the version tag already exists, the script deletes it and creates it again.
+
+### 9. Verify the release
 
 ```bash
-# View the release
-gh release view vX.X.X
-
-# Check the release URL
-echo "Release created at: https://github.com/presmihaylov/nairid/releases/tag/vX.X.X"
+gh release view $(cat core/VERSION)
 ```
 
-Verify:
-- All 5 binaries are present (Windows, macOS x86/ARM, Linux x86/ARM)
-- SHA256 checksums are included
-- Release notes are properly formatted with emojis
-- Tag `latest` points to the new version
+Check that:
 
-## Common Emojis for Release Notes
+- All 5 binaries and their 5 checksum files are there
+- The release notes are shown correctly
+- The `latest` tag points to the new version
 
-Use these emojis to maintain consistency:
+### 10. Update the Homebrew formula
 
-- 🚀 - What's New header
-- ✨ - Key Improvements section
-- 💾 - State/persistence features
-- 📊 - Logging/observability features
-- 🔗 - Connection/networking features
-- 🌿 - Git-related features
-- 🐛 - Bug fixes
-- 📝 - Documentation/release notes
-- 📚 - Documentation features
-- 📦 - Changes/package section
-- ♾️ - Unlimited/continuous features
-- 🎉 - Closing celebration
+The formula is in [presmihaylov/homebrew-taps](https://github.com/presmihaylov/homebrew-taps). In a clone of that repository, run its update script with the version, without a `v`, then commit and push:
 
-## Release Checklist
+```bash
+./update_nairid.sh X.X.X
+git add Formula/nairid.rb
+git commit -m "Update nairid to vX.X.X"
+git push
+```
 
-- [ ] Repository cloned to temporary directory
-- [ ] Changes since last release analyzed
-- [ ] Version bumped appropriately (patch/minor/major)
-- [ ] CHANGELOG.md updated with categorized changes
+### 11. Finish
+
+1. Download and run at least one of the binaries
+2. Update the deployments that should use the new version
+3. Remove the temporary clone: `rm -rf $TEMP_DIR`
+
+## Release checklist
+
+- [ ] Changes since the last release reviewed
+- [ ] Version bumped (patch, minor or major)
+- [ ] CHANGELOG.md updated
 - [ ] Changes committed and pushed to main
-- [ ] `/tmp/release_notes.md` created with formatted notes
-- [ ] Release notes follow established format with emojis
-- [ ] Go compiler available in PATH
-- [ ] `make release` executed successfully
-- [ ] GitHub release created with all binaries
-- [ ] Release notes properly formatted on GitHub
-- [ ] Tags `vX.X.X` and `latest` pushed successfully
+- [ ] `/tmp/release_notes.md` written for this version
+- [ ] `make release` finished without errors
+- [ ] GitHub release has all binaries and checksums
+- [ ] Tags `X.X.X` and `latest` pushed
+- [ ] Homebrew formula updated
 - [ ] Pre-roll image ID recorded, and `rollback-pre-X.X.X` on it on every agent host before that host rolls (an existing rollback tag is never moved)
 - [ ] After the soak, `rollback-pre-X.X.X` kept and the oldest other `rollback-pre-*` tag removed on every agent host, if there is one
 
 ## Troubleshooting
 
-### Go Not Installed
-
-```bash
-# Install Go as described in Prerequisites section
-wget https://go.dev/dl/go1.23.2.linux-amd64.tar.gz -O /tmp/go1.23.2.linux-amd64.tar.gz
-sudo tar -C /usr/local -xzf /tmp/go1.23.2.linux-amd64.tar.gz
-export PATH=$PATH:/usr/local/go/bin
-```
-
-### GitHub CLI Not Authenticated
+### GitHub CLI is not logged in
 
 ```bash
 gh auth login
-# Follow prompts to authenticate
 ```
 
-### Git Push Fails with HTTPS
+### Git push fails over HTTPS
 
 ```bash
-# Change remote to SSH
-git remote set-url origin git@github.com:presmihaylov/nairid.git
+git remote set-url origin git@github.com:nairiai/nairid.git
 ```
 
-### Tag Already Exists
-
-The build script will automatically delete and recreate tags if they exist. If you need to manually handle:
+### Recreate a tag by hand
 
 ```bash
-# Delete local tag
-git tag -d vX.X.X
+git tag -d X.X.X
+git push origin :X.X.X
 
-# Delete remote tag
-git push origin :vX.X.X
-
-# Recreate tag
-git tag -a vX.X.X -m "Release vX.X.X"
-git push origin vX.X.X
+git tag -a X.X.X -m "Release X.X.X"
+git push origin X.X.X
 ```
 
-### Release Notes Not Formatted Properly
-
-Edit the release after creation:
+### Fix the release notes after publishing
 
 ```bash
-# Edit existing release
-gh release edit vX.X.X --notes-file /tmp/release_notes_updated.md
+gh release edit X.X.X --notes-file /tmp/release_notes.md
 ```
-
-## Build Script Details
-
-The `scripts/build_binaries.sh` script:
-
-1. Reads version from `core/VERSION`
-2. Builds binaries for:
-   - `windows/amd64` (x86_64)
-   - `darwin/amd64` (x86_64)
-   - `darwin/arm64`
-   - `linux/amd64` (x86_64)
-   - `linux/arm64`
-3. Generates SHA256 checksums for each binary
-4. Creates git tags (`vX.X.X` and `latest`)
-5. Reads custom release notes from `/tmp/release_notes.md`
-6. Creates GitHub release using `gh` CLI
-7. Uploads all binaries and checksums
-
-## Post-Release
-
-After successful release:
-
-1. Verify release is live at `https://github.com/presmihaylov/nairid/releases/tag/vX.X.X`
-2. Test download and installation of at least one binary
-3. Update any deployment configurations to use new version
-4. Announce release in relevant channels (if applicable)
-5. Clean up temporary directory: `rm -rf $TEMP_DIR`
-
-## Example Complete Workflow
-
-```bash
-# 1. Setup
-TEMP_DIR=$(mktemp -d)
-git clone https://github.com/presmihaylov/nairid.git $TEMP_DIR/nairid
-cd $TEMP_DIR/nairid
-git remote set-url origin git@github.com:presmihaylov/nairid.git
-
-# 2. Analyze changes
-git tag -l | sort -V | tail -1  # Get last version
-LAST_VERSION=$(git tag -l | sort -V | tail -1)
-git log $LAST_VERSION..HEAD --oneline
-
-# 3. Bump version
-make version-patch
-
-# 4. Update CHANGELOG.md (manual edit)
-# Edit CHANGELOG.md to add new version section
-
-# 5. Commit and push
-git config user.name "nairid"
-git config user.email "agent@nairi.ai"
-git add core/VERSION CHANGELOG.md
-git commit -m "chore: bump version to $(cat core/VERSION) and update changelog"
-git push origin main
-
-# 6. Create release notes
-cat > /tmp/release_notes.md << 'EOF'
-## 🚀 What's New in vX.X.X
-[... release notes content ...]
-EOF
-
-# 7. Build and release
-export PATH=$PATH:/usr/local/go/bin
-make release
-
-# 8. Verify
-gh release view $(cat core/VERSION)
-
-# 9. Cleanup
-cd ~
-rm -rf $TEMP_DIR
-```
-
----
-
-**Last Updated**: 2025-10-12
-**Maintainer**: nairid DevOps Agent
