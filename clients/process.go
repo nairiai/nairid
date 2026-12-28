@@ -153,6 +153,11 @@ func AgentHTTPProxy() string {
 // BuildAgentCommandWithContext creates an exec.Cmd bound to a context for timeout/cancellation.
 // When the context expires, the entire process tree is killed via process group signal.
 func BuildAgentCommandWithContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return BuildAgentCommandWithEnv(ctx, nil, name, args...)
+}
+
+// BuildAgentCommandWithEnv is BuildAgentCommandWithContext with more environment variables, which win over the inherited ones.
+func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name string, args ...string) *exec.Cmd {
 	execUser := AgentExecUser()
 	filteredEnv := FilterEnvForAgent(os.Environ())
 
@@ -172,6 +177,7 @@ func BuildAgentCommandWithContext(ctx context.Context, name string, args ...stri
 		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
 	}
 	filteredEnv = withGitCeiling(ctx, filteredEnv)
+	filteredEnv = append(filteredEnv, extraEnv...)
 
 	log.Printf("[BuildAgentCommandWithContext] execUser=%q, name=%q", execUser, name)
 
