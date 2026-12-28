@@ -79,6 +79,7 @@ func (q *jobQueue) release(taken takenMessage) {
 	if err := q.dispatcher.appState.RemoveQueuedMessage(taken.id); err != nil {
 		log.Warn("⚠️ Failed to take message %s off the recovery queue: %v", taken.id, err)
 	}
+	q.dispatcher.markUnreadAtStop(taken.id)
 	q.finish(taken.message)
 }
 

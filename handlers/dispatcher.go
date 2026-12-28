@@ -25,6 +25,8 @@ type JobDispatcher struct {
 	// Messages dispatched in this process whose turn has not finished. Kept in memory only:
 	// after a restart they are not done, so recovery or the poller runs them again.
 	inFlight map[string]time.Time
+	// Messages a stop took out unread → when, kept releasedJobMemory.
+	unreadAtStop map[string]time.Time
 	// Per job, messages accepted into a channel and not finished. Taken at the send and held until
 	// the turn is over, so it has no gap while a message moves from the channel to its turn.
 	acceptedMessages map[string]int
@@ -49,6 +51,7 @@ func NewJobDispatcher(
 	return &JobDispatcher{
 		activeJobs:       make(map[string]chan models.BaseMessage),
 		inFlight:         make(map[string]time.Time),
+		unreadAtStop:     make(map[string]time.Time),
 		acceptedMessages: make(map[string]int),
 		givenBack:        make(map[chan models.BaseMessage][]models.BaseMessage),
 		completingJobs:   make(map[string]struct{}),
@@ -279,6 +282,27 @@ func (d *JobDispatcher) IsMessageInFlight(processedMsgID string) bool {
 	defer d.mutex.Unlock()
 	_, running := d.inFlight[processedMsgID]
 	return running
+}
+
+// markUnreadAtStop comes before the in-flight mark is cleared, so a poll never sees the message with neither.
+func (d *JobDispatcher) markUnreadAtStop(processedMsgID string) {
+	now := time.Now()
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	for id, at := range d.unreadAtStop {
+		if now.Sub(at) > releasedJobMemory {
+			delete(d.unreadAtStop, id)
+		}
+	}
+	d.unreadAtStop[processedMsgID] = now
+}
+
+// unreadAtStopSince: a job poll sent at sentAt or earlier may list a message the backend ended at the stop.
+func (d *JobDispatcher) unreadAtStopSince(processedMsgID string, sentAt time.Time) bool {
+	d.mutex.Lock()
+	defer d.mutex.Unlock()
+	at, unread := d.unreadAtStop[processedMsgID]
+	return unread && !at.Before(sentAt)
 }
 
 // ForgetMessage clears the in-flight mark, so a later delivery of the message can run it.

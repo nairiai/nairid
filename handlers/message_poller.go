@@ -168,6 +168,12 @@ func (mp *MessagePoller) pollAndDispatch() {
 				continue
 			}
 
+			if mp.dispatcher.unreadAtStopSince(processedMsgID, sentAt) {
+				log.Info("📡 MessagePoller: Message %s was stopped after this poll was sent, left for the next poll", msg.ID)
+				jobExists = true
+				continue
+			}
+
 			// The released stop can also land while this job's messages are being dispatched.
 			if mp.releasedSince(job.ID, sentAt) {
 				break

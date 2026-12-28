@@ -400,6 +400,48 @@ func TestAPolledStopRunsASteeredReplySentAfterThePress(t *testing.T) {
 	}
 }
 
+// The poll left before the stop, so it still lists what the stop ended.
+func TestAPollSentBeforeTheStopDoesNotRunAMessageItEnded(t *testing.T) {
+	f := newSteerFixture(t)
+	f.handler.SetJobEvictor(f.dispatcher)
+	f.dispatcher.Dispatch(steerableStart("0"))
+	turn := f.nextTurn()
+	f.dispatcher.Dispatch(reply("1", "steer"))
+	f.delivered(turn, "cmsg_1: text 1")
+	listed, err := json.Marshal(reply("1", "steer").Payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	polled, answer := make(chan struct{}), make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/ack") {
+			return
+		}
+		close(polled)
+		<-answer
+		_ = json.NewEncoder(w).Encode(clients.AgentJobsResponse{Jobs: []clients.AgentJob{{ID: "j1", Mode: "ask",
+			Messages: []clients.AgentJobMessage{{ID: "msg_1", Type: models.MessageTypeUserMessage, Payload: listed}},
+		}}})
+	}))
+	defer backend.Close()
+	poller := NewMessagePoller(clients.NewAgentsApiClient("k", backend.URL, "agent"), f.dispatcher, f.handler, f.handler.appState, time.Hour)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		poller.pollAndDispatch()
+	}()
+	<-polled
+	f.handler.stopTurn("j1", "U1", "")
+	f.idle()
+	close(answer)
+	<-done
+
+	f.released("cmsg_1")
+	if pending := f.dispatcher.PendingMessages(); pending != 0 || len(f.agent.turns) != 0 {
+		t.Errorf("the stopped message ran again: %d pending, %d turns", pending, len(f.agent.turns))
+	}
+}
+
 // A restart may come while the first message's ack is on its way.
 func TestAFailedTurnRecordsAllItsMessagesBeforeItAcksOne(t *testing.T) {
 	f := newSteerFixture(t)
