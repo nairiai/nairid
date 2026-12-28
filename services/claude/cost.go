@@ -21,6 +21,12 @@ func extractClaudeUsage(messages []services.ClaudeMessage) *services.CLIAgentUsa
 		cacheCreate  int64
 		hasUsage     bool
 
+		resultInput       int64
+		resultOutput      int64
+		resultCacheRead   int64
+		resultCacheCreate int64
+		hasResultUsage    bool
+
 		costUSD    float64
 		hasCostUSD bool
 
@@ -47,19 +53,24 @@ func extractClaudeUsage(messages []services.ClaudeMessage) *services.CLIAgentUsa
 				costUSD = m.TotalCostUsd
 				hasCostUSD = true
 			}
-			// ResultMessage usage is the per-session rollup. Prefer it over
-			// the per-call sum when present, since it accounts for cases the
-			// stream parser might have missed.
+			// Prefer a result's usage over the per-call sum: it accounts for what the stream parser might
+			// have missed. A run with several results counts each one's tokens apart, but the cost in total.
 			u := m.Usage
 			if u.InputTokens > 0 || u.OutputTokens > 0 ||
 				u.CacheReadInputTokens > 0 || u.CacheCreationInputTokens > 0 {
 				hasUsage = true
-				inputTokens = u.InputTokens
-				outputTokens = u.OutputTokens
-				cacheRead = u.CacheReadInputTokens
-				cacheCreate = u.CacheCreationInputTokens
+				resultInput += u.InputTokens
+				resultOutput += u.OutputTokens
+				resultCacheRead += u.CacheReadInputTokens
+				resultCacheCreate += u.CacheCreationInputTokens
+				hasResultUsage = true
 			}
 		}
+	}
+
+	if hasResultUsage {
+		inputTokens, outputTokens = resultInput, resultOutput
+		cacheRead, cacheCreate = resultCacheRead, resultCacheCreate
 	}
 
 	if !hasUsage && !hasCostUSD {

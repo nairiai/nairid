@@ -445,5 +445,5 @@ func (mh *MessageHandler) notifyNotResumed(jobData models.JobData) {
 			JobID:              jobData.JobID,
 		},
 	})
-	mh.finishMessage(jobData.ProcessedMessageID)
+	mh.finishMessages(jobData.ProcessedMessageID)
 }

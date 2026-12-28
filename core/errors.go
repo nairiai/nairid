@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -124,6 +125,29 @@ func IsSessionTimeout(err error) (*ErrSessionTimeout, bool) {
 	}
 	return nil, false
 }
+
+// ErrPartlyAnswered is a turn that answered some of its messages and failed on others.
+type ErrPartlyAnswered struct {
+	Answer string
+	// Answered holds the places of the answered messages in the order the turn read them; 0 is its own.
+	Answered []int
+	Err      error
+}
+
+// Split divides messageIDs, in the order the turn read them, into those it answered and those it failed on.
+func (e *ErrPartlyAnswered) Split(messageIDs []string) (answered, failed []string) {
+	for i, id := range messageIDs {
+		if slices.Contains(e.Answered, i) {
+			answered = append(answered, id)
+			continue
+		}
+		failed = append(failed, id)
+	}
+	return answered, failed
+}
+
+func (e *ErrPartlyAnswered) Error() string { return e.Err.Error() }
+func (e *ErrPartlyAnswered) Unwrap() error { return e.Err }
 
 // ErrAgentKilled is a CLI run that something other than nairid killed.
 type ErrAgentKilled struct {

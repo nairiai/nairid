@@ -82,6 +82,8 @@ type UserMessage struct {
 		Content json.RawMessage `json:"content"` // Can be string or array
 	} `json:"message"`
 	SessionID string `json:"session_id"`
+	// IsReplay marks a message given to a running Claude Code, printed when it has read it.
+	IsReplay bool `json:"isReplay,omitempty"`
 }
 
 func (u UserMessage) GetType() string {

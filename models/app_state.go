@@ -500,13 +500,20 @@ func (a *AppState) GetAllQueuedMessages() []QueuedMessage {
 	return result
 }
 
-// FinishMessage records that the message's turn is over and takes it off the recovery
-// queue, in one write so a crash cannot leave it queued but done, or gone but not done.
+// FinishMessage is FinishMessages for one message.
 func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error {
+	return a.FinishMessages([]string{processedMessageID}, at)
+}
+
+// FinishMessages records that the turn of these messages is over and takes them off the recovery
+// queue, in one write so a crash cannot leave one queued but done, or gone but not done.
+func (a *AppState) FinishMessages(processedMessageIDs []string, at time.Time) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
-	a.doneMessages[processedMessageID] = at
-	delete(a.queuedMessages, processedMessageID)
+	for _, id := range processedMessageIDs {
+		a.doneMessages[id] = at
+		delete(a.queuedMessages, id)
+	}
 
 	if err := a.persistStateLocked(); err != nil {
 		return fmt.Errorf("failed to persist state: %w", err)
@@ -518,24 +525,61 @@ func (a *AppState) FinishMessage(processedMessageID string, at time.Time) error 
 // CompleteTurn records a finished turn in one write: the job's final state, its reply waiting to
 // be sent, and the message as done. Written apart, a crash between them gives a second reply:
 // a job still in progress is run again, and a message not yet done is delivered again.
-func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time) error {
+// steered are the messages that joined the turn; its reply answers them too.
+func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time, steered ...string) error {
 	if err := checkJobFolderJob(data); err != nil {
 		return err
 	}
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	job, hadJob := a.jobs[data.JobID]
-	done, wasDone := a.doneMessages[data.ProcessedMessageID]
-	queued, wasQueued := a.queuedMessages[data.ProcessedMessageID]
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
 	a.jobs[data.JobID] = &data
-	if reply != nil {
+	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), []*OutboxMessage{reply}, at)
+	if err != nil {
+		restoreEntry(a.jobs, data.JobID, job, hadJob)
+	}
+	return err
+}
+
+// FailTurn is CompleteTurn for a turn that failed: replies are what it answered before, if anything, and its error.
+// The job is marked failed only while it is
+// still in progress for this message.
+func (a *AppState) FailTurn(jobID, processedMessageID string, replies []*OutboxMessage, at time.Time, steered ...string) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	job, hadJob := a.jobs[jobID]
+	if hadJob && job.Status == JobStatusInProgress && job.ProcessedMessageID == processedMessageID {
+		failed := *job
+		failed.Status, failed.LastMessage, failed.UpdatedAt = JobStatusFailed, "", at
+		a.jobs[jobID] = &failed
+	}
+	err := a.endTurnLocked(append([]string{processedMessageID}, steered...), replies, at)
+	if err != nil {
+		restoreEntry(a.jobs, jobID, job, hadJob)
+	}
+	return err
+}
+
+// endTurnLocked marks the messages as done and stores the replies, in the write that also holds the caller's change.
+func (a *AppState) endTurnLocked(messageIDs []string, replies []*OutboxMessage, at time.Time) error {
+	replies = slices.DeleteFunc(slices.Clone(replies), func(reply *OutboxMessage) bool { return reply == nil })
+	for _, reply := range replies {
 		a.outbox[reply.ID] = reply
 	}
-	a.doneMessages[data.ProcessedMessageID] = at
-	delete(a.queuedMessages, data.ProcessedMessageID)
+	undo := make([]func(), 0, len(messageIDs))
+	for _, id := range messageIDs {
+		done, wasDone := a.doneMessages[id]
+		queued, wasQueued := a.queuedMessages[id]
+		undo = append(undo, func() {
+			restoreEntry(a.doneMessages, id, done, wasDone)
+			restoreEntry(a.queuedMessages, id, queued, wasQueued)
+		})
+		a.doneMessages[id] = at
+		delete(a.queuedMessages, id)
+	}
 
 	err := a.persistStateLocked()
 	if err == nil {
@@ -543,10 +587,10 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 	}
 
 	// Every write holds all of memory, so a later one would record a finished turn whose reply never went out.
-	restoreEntry(a.jobs, data.JobID, job, hadJob)
-	restoreEntry(a.doneMessages, data.ProcessedMessageID, done, wasDone)
-	restoreEntry(a.queuedMessages, data.ProcessedMessageID, queued, wasQueued)
-	if reply != nil {
+	for _, restore := range undo {
+		restore()
+	}
+	for _, reply := range replies {
 		delete(a.outbox, reply.ID)
 	}
 	return fmt.Errorf("failed to persist state: %w", err)

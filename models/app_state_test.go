@@ -342,3 +342,38 @@ func TestCompleteTurnWithNoOutboxEntryStillFinishesTheTurn(t *testing.T) {
 		t.Error("nothing should be in the outbox")
 	}
 }
+
+func TestFailTurnIsOneWrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	appState := NewAppState("agent", path)
+	if err := appState.UpdateJobData("j1", JobData{JobID: "j1", ProcessedMessageID: "cmsg_1", Status: JobStatusInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"cmsg_1", "cmsg_2"} {
+		if err := appState.AddQueuedMessage(QueuedMessage{ProcessedMessageID: id, JobID: "j1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	failure := &OutboxMessage{ID: "out_1", Event: "cc_message", Data: []byte(`{}`), QueuedAt: time.Now()}
+	if err := appState.FailTurn("j1", "cmsg_1", []*OutboxMessage{failure}, time.Now(), "cmsg_2"); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := appState.GetJobData("j1")
+	if job.Status != JobStatusFailed || appState.OutboxCount() != 1 || len(appState.GetAllQueuedMessages()) != 0 {
+		t.Errorf("job %s, %d errors to send, %d messages to run again", job.Status, appState.OutboxCount(), len(appState.GetAllQueuedMessages()))
+	}
+	if !appState.IsMessageDone("cmsg_1") || !appState.IsMessageDone("cmsg_2") {
+		t.Error("a message the error covers is not done")
+	}
+
+	// A newer turn has the job by now.
+	if err := appState.UpdateJobData("j1", JobData{JobID: "j1", ProcessedMessageID: "cmsg_3", Status: JobStatusInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	if err := appState.FailTurn("j1", "cmsg_1", nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if job, _ := appState.GetJobData("j1"); job.Status != JobStatusInProgress {
+		t.Errorf("an old turn's error marked the newer turn %s", job.Status)
+	}
+}
