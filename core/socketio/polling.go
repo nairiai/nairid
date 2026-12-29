@@ -25,6 +25,9 @@ const pollingName = "polling"
 // defaultPauseTimeout matches the server's default upgrade timeout, so a pause held longer has failed.
 const defaultPauseTimeout = 10 * time.Second
 
+// idleConnTimeout frees the connection an upgrade leaves behind.
+const idleConnTimeout = 30 * time.Second
+
 var pollingLog = log.NewLog("engine.io-client:polling")
 
 // Polling is the transport constructor to pass to SetTransports in place of the library's.
@@ -70,14 +73,14 @@ func (p *polling) Construct(socket engine.Socket, opts engine.SocketOptionsInter
 	)
 }
 
-// roundTripper goes through the environment's proxy, as the WebSocket transport does. The library's has
-// no proxy setting, so it serves only a server that needs none.
+// roundTripper goes through the environment's proxy, as the WebSocket transport does. The library's own
+// also speaks HTTP/3, and leaks its UDP socket on every upgrade: nothing closes the replaced transport.
 func (p *polling) roundTripper() http.RoundTripper {
-	proxyURL, err := p.proxy(&http.Request{URL: p.uri()})
-	if proxyURL == nil && err == nil {
-		return request.NewTransport(p.Opts().TLSClientConfig(), p.Opts().QUICConfig())
+	return &http.Transport{
+		Proxy:           p.proxy,
+		TLSClientConfig: p.Opts().TLSClientConfig(),
+		IdleConnTimeout: idleConnTimeout,
 	}
-	return &http.Transport{Proxy: p.proxy, TLSClientConfig: p.Opts().TLSClientConfig()}
 }
 
 // proxyFromEnvironment is http.ProxyFromEnvironment, but fails where that connects directly because the

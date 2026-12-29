@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -131,6 +132,52 @@ func TestPollsThroughAProxy(t *testing.T) {
 	eventually(t, "first poll held", func() bool { return f.polls.Load() == 1 })
 	if _, ok := hosts.Load("backend.invalid"); !ok {
 		t.Fatal("the proxy was not asked for the server's host")
+	}
+}
+
+// TestPollingIgnoresHTTP3 fails on any UDP packet to the HTTP/3 port the server offers.
+func TestPollingIgnoresHTTP3(t *testing.T) {
+	udp, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udp.Close() })
+	_, port, err := net.SplitHostPort(udp.LocalAddr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	f := &fakeEngine{release: make(chan string), done: make(chan struct{})}
+	f.stop = sync.OnceFunc(func() { close(f.done) })
+	f.srv = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Alt-Svc", `h3=":`+port+`"; ma=86400`)
+		f.serve(w, r)
+	}))
+	t.Cleanup(func() {
+		f.stop()
+		f.srv.CloseClientConnections()
+		f.srv.Close()
+	})
+
+	opts := engine.DefaultSocketOptions()
+	opts.SetTransports(types.NewSet(Polling))
+	opts.SetTLSClientConfig(f.srv.Client().Transport.(*http.Transport).TLSClientConfig)
+	sock := engine.NewSocket(f.srv.URL, opts)
+	t.Cleanup(func() { sock.Close() })
+
+	// The handshake carried the offer, so the first poll is what would take it.
+	polled := make(chan struct{})
+	go func() {
+		waitFor(5*time.Second, func() bool { return f.polls.Load() == 1 })
+		_ = udp.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		close(polled)
+	}()
+	if n, _, err := udp.ReadFrom(make([]byte, 2048)); err == nil {
+		t.Fatalf("polling sent %d bytes over UDP", n)
+	}
+	<-polled
+	if f.polls.Load() == 0 {
+		t.Fatal("no poll reached the server")
 	}
 }
 
