@@ -1,3 +1,14 @@
+## [v0.0.159] - 2026-12-29
+
+### Bugfixes
+
+- nairid no longer leaves a UDP port open after a reconnect. An agent that ran for days could hold thousands of them, enough to disturb the network it runs in ([#362](https://github.com/nairiai/nairid/pull/362))
+
+### Upgrade and rollback
+
+- Restarting nairid frees the ports an older version holds
+- Nothing changes in nairid's files and folders. To go back, use 0.0.158
+
 ## [v0.0.158] - 2026-12-28
 
 ### Features
