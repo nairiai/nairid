@@ -1199,9 +1199,15 @@ func (g *GitClient) ListWorktrees() ([]WorktreeInfo, error) {
 
 // WorktreeExists checks if a worktree exists at the given path
 func (g *GitClient) WorktreeExists(worktreePath string) bool {
+	exists, err := g.HasWorktree(worktreePath)
+	return err == nil && exists
+}
+
+// HasWorktree is WorktreeExists that also says when git could not list the worktrees.
+func (g *GitClient) HasWorktree(worktreePath string) (bool, error) {
 	worktrees, err := g.ListWorktrees()
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	// Resolve symlinks in the input path for accurate comparison.
@@ -1215,11 +1221,11 @@ func (g *GitClient) WorktreeExists(worktreePath string) bool {
 
 	for _, wt := range worktrees {
 		if wt.Path == normalizedInput {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // PruneWorktrees removes administrative files for worktrees that no longer exist on disk

@@ -114,6 +114,7 @@ func RecoverJobs(
 			if jobData.WorktreePath != "" {
 				if !gitUseCase.WorktreeExists(jobData.WorktreePath) {
 					log.Warn("⚠️ Worktree %s for job %s no longer exists, removing job", jobData.WorktreePath, jobID)
+					messageHandler.keepWorkOfEndingOneRepoJob(saving, jobData, messageHandler.postLater)
 					if err := appState.RemoveJob(jobID); err != nil {
 						log.Error("❌ Failed to remove job with missing worktree %s: %v", jobID, err)
 					} else {
