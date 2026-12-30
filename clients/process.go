@@ -214,11 +214,14 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 	return cmd
 }
 
+// sharedToolFolder holds what a person installed for the agent over SSH. The agent can't write to it.
+const sharedToolFolder = "/opt/tools/bin"
+
 // userToolFolders is where uv and npm, Go, bun and cargo install tools, under the user's home.
 var userToolFolders = []string{".local/bin", "go/bin", ".bun/bin", ".cargo/bin", "bin"}
 
-// withUserToolFolders lets the user run the tools they install by name. The folders go last on the PATH, so
-// such a tool never replaces the system's. A npm prefix the operator set stays.
+// withUserToolFolders lets the user run the shared tools and the ones they install by name. The folders go last
+// on the PATH, so such a tool never replaces the system's. A npm prefix the operator set stays.
 func withUserToolFolders(env []string, username string) []string {
 	home := "/home/" + username
 	result := make([]string, 0, len(env)+1)
@@ -226,6 +229,7 @@ func withUserToolFolders(env []string, username string) []string {
 	for _, e := range env {
 		key, _, _ := strings.Cut(e, "=")
 		if key == "PATH" {
+			e += ":" + sharedToolFolder
 			for _, folder := range userToolFolders {
 				e += ":" + home + "/" + folder
 			}

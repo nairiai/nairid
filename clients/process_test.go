@@ -452,7 +452,7 @@ func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t
 func TestBuildAgentCommandWithContext_UserToolFolders(t *testing.T) {
 	const (
 		imagePath   = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-		managedPath = imagePath + ":/home/agentrunner/.local/bin:/home/agentrunner/go/bin:/home/agentrunner/.bun/bin" +
+		managedPath = imagePath + ":/opt/tools/bin:/home/agentrunner/.local/bin:/home/agentrunner/go/bin:/home/agentrunner/.bun/bin" +
 			":/home/agentrunner/.cargo/bin:/home/agentrunner/bin"
 	)
 	setRepoMode(t, false)
