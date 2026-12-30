@@ -1,3 +1,13 @@
+## [v0.0.160] - 2026-12-30
+
+### Features
+
+- When a turn ends, one message lists every pull request the agent opened in it, on any branch and in any repository. Before, only one on the job's own branch was told. Each pull request is told once per conversation ([#364](https://github.com/nairiai/nairid/pull/364))
+
+### Upgrade and rollback
+
+- Nothing changes in nairid's files and folders. To go back, use 0.0.159
+
 ## [v0.0.159] - 2026-12-29
 
 ### Bugfixes
