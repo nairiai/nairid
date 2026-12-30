@@ -192,6 +192,7 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 
 	// Managed mode: run as specified user via sudo
 	filteredEnv = UpdateHomeForUser(filteredEnv, execUser)
+	filteredEnv = withUserToolFolders(filteredEnv, execUser)
 	if repoMode.Load() {
 		filteredEnv = append(filteredEnv, managedGitConfigEnv(completeGitConfigCount(filteredEnv))...)
 	}
@@ -211,6 +212,31 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 	cmd := exec.CommandContext(ctx, "sudo", sudoArgs...)
 	configureProcessGroup(cmd)
 	return cmd
+}
+
+// userToolFolders is where uv and npm, Go, bun and cargo install tools, under the user's home.
+var userToolFolders = []string{".local/bin", "go/bin", ".bun/bin", ".cargo/bin", "bin"}
+
+// withUserToolFolders lets the user run the tools they install by name. The folders go last on the PATH, so
+// such a tool never replaces the system's. A npm prefix the operator set stays.
+func withUserToolFolders(env []string, username string) []string {
+	home := "/home/" + username
+	result := make([]string, 0, len(env)+1)
+	hasPrefix := false
+	for _, e := range env {
+		key, _, _ := strings.Cut(e, "=")
+		if key == "PATH" {
+			for _, folder := range userToolFolders {
+				e += ":" + home + "/" + folder
+			}
+		}
+		hasPrefix = hasPrefix || strings.EqualFold(key, "npm_config_prefix")
+		result = append(result, e)
+	}
+	if hasPrefix {
+		return result
+	}
+	return append(result, "NPM_CONFIG_PREFIX="+home+"/.local")
 }
 
 // disableNpmAudit keeps OpenCode from running out of memory: it installs its plugin package with npm inside

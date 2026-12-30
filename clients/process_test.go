@@ -449,6 +449,61 @@ func TestBuildAgentCommandWithContext_AnAgentWithNoRepoGetsNoPushGuardVariable(t
 	}
 }
 
+func TestBuildAgentCommandWithContext_UserToolFolders(t *testing.T) {
+	const (
+		imagePath   = "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+		managedPath = imagePath + ":/home/agentrunner/.local/bin:/home/agentrunner/go/bin:/home/agentrunner/.bun/bin" +
+			":/home/agentrunner/.cargo/bin:/home/agentrunner/bin"
+	)
+	setRepoMode(t, false)
+	unsetNpmPrefix(t)
+	t.Setenv("PATH", strings.TrimPrefix(imagePath, "PATH="))
+
+	for _, name := range []string{"claude", "codex", "opencode"} {
+		t.Setenv("AGENT_EXEC_USER", "agentrunner")
+		managed := BuildAgentCommandWithContext(context.Background(), name).Args[5]
+		for _, want := range []string{managedPath, "NPM_CONFIG_PREFIX=/home/agentrunner/.local"} {
+			if !strings.Contains(managed, " "+shellQuote(want)+" ") {
+				t.Errorf("%s: want %s in %s", name, want, managed)
+			}
+		}
+
+		t.Setenv("AGENT_EXEC_USER", "")
+		selfHosted := BuildAgentCommandWithContext(context.Background(), name).Env
+		if !slices.Contains(selfHosted, imagePath) {
+			t.Errorf("%s: a self-hosted agent should keep the PATH it has", name)
+		}
+		for _, entry := range selfHosted {
+			if strings.HasPrefix(entry, "NPM_CONFIG_PREFIX=") {
+				t.Errorf("%s: a self-hosted agent got %s", name, entry)
+			}
+		}
+	}
+	if got := "PATH=" + os.Getenv("PATH"); got != imagePath {
+		t.Errorf("nairid's own PATH changed to %s", got)
+	}
+}
+
+func TestBuildAgentCommandWithContext_KeepsTheNpmPrefixTheOperatorSet(t *testing.T) {
+	unsetNpmPrefix(t)
+	t.Setenv("AGENT_EXEC_USER", "agentrunner")
+	t.Setenv("npm_config_prefix", "/opt/npm")
+
+	script := BuildAgentCommandWithContext(context.Background(), "claude").Args[5]
+	if !strings.Contains(script, "'npm_config_prefix=/opt/npm'") || strings.Contains(script, "NPM_CONFIG_PREFIX=") {
+		t.Errorf("want only the operator's npm prefix in %s", script)
+	}
+}
+
+// unsetNpmPrefix keeps the test runner's own npm prefix out of these tests.
+func unsetNpmPrefix(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"NPM_CONFIG_PREFIX", "npm_config_prefix"} {
+		t.Setenv(name, "")
+		_ = os.Unsetenv(name)
+	}
+}
+
 func TestBuildAgentCommandWithContext_ManagedWithoutRepoGetsTheEnvItHadBefore(t *testing.T) {
 	t.Setenv("npm_config_audit", "false")
 	t.Setenv("AGENT_EXEC_USER", "agentrunner")
@@ -461,7 +516,7 @@ func TestBuildAgentCommandWithContext_ManagedWithoutRepoGetsTheEnvItHadBefore(t 
 			env = append(env, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
 		}
 		quoted := []string{"env", "-i"}
-		for _, entry := range UpdateHomeForUser(env, "agentrunner") {
+		for _, entry := range withUserToolFolders(UpdateHomeForUser(env, "agentrunner"), "agentrunner") {
 			quoted = append(quoted, shellQuote(entry))
 		}
 		before := "umask 002 && exec " + strings.Join(quoted, " ") + " " + buildShellCommand(name, []string{"-p", "hi"})
