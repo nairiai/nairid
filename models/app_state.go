@@ -87,6 +87,40 @@ type JobData struct {
 	// Whether the thread of a job laid out in a job folder was told once that files outside its repo folders
 	// are not saved to GitHub.
 	OutsideFilesTold bool `json:"outside_files_told,omitempty"`
+	// Links of the PRs the job's thread was told the agent opened, in any repository and on any branch.
+	AnnouncedPullRequests []string `json:"announced_pull_requests,omitempty"`
+	// PRs that seem opened by the agent and that the thread was not told about yet.
+	PullRequestsToTell []PullRequestToTell `json:"pull_requests_to_tell,omitempty"`
+}
+
+// PullRequestToTell is a PR that a tool call of the job seems to have opened, or that is new on its branch.
+type PullRequestToTell struct {
+	URL string `json:"url"`
+	// Certain: the tool call leaves no doubt. Confirmed: GitHub was asked already.
+	Certain   bool `json:"certain,omitempty"`
+	Confirmed bool `json:"confirmed,omitempty"`
+	// TurnBegan is when the turn of the tool call began.
+	TurnBegan time.Time `json:"turn_began,omitzero"`
+}
+
+// KnowsPullRequest says whether the job had the PR behind url already, or its thread was told about it.
+func (job JobData) KnowsPullRequest(url string) bool {
+	isIt := func(known JobPullRequest) bool { return strings.EqualFold(known.URL, url) }
+	return job.WasAnnounced(url) || slices.ContainsFunc(job.PullRequests, isIt) ||
+		slices.ContainsFunc(job.Repos, func(repo JobRepo) bool { return slices.ContainsFunc(repo.PullRequests, isIt) })
+}
+
+func (job JobData) WasAnnounced(url string) bool {
+	return slices.ContainsFunc(job.AnnouncedPullRequests, func(known string) bool { return strings.EqualFold(known, url) })
+}
+
+// keepTold takes over what the stored job says about told PRs: a turn stores the job as it was at its start.
+func (job *JobData) keepTold(stored *JobData) {
+	if stored == nil {
+		return
+	}
+	job.AnnouncedPullRequests = stored.AnnouncedPullRequests
+	job.PullRequestsToTell = stored.PullRequestsToTell
 }
 
 // JobRepo is one repo of a job in a job folder.
@@ -185,6 +219,8 @@ func copyOfJob(job *JobData) JobData {
 	copied := *job
 	copied.PullRequests = slices.Clone(job.PullRequests)
 	copied.Repos = copyOfRepos(job.Repos)
+	copied.AnnouncedPullRequests = slices.Clone(job.AnnouncedPullRequests)
+	copied.PullRequestsToTell = slices.Clone(job.PullRequestsToTell)
 	return copied
 }
 
@@ -343,6 +379,7 @@ func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	defer a.mutex.Unlock()
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
+	data.keepTold(a.jobs[jobID])
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -536,6 +573,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
+	data.keepTold(job)
 	a.jobs[data.JobID] = &data
 	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), []*OutboxMessage{reply}, at)
 	if err != nil {
@@ -561,6 +599,31 @@ func (a *AppState) FailTurn(jobID, processedMessageID string, replies []*OutboxM
 		restoreEntry(a.jobs, jobID, job, hadJob)
 	}
 	return err
+}
+
+// TellPullRequests records that the job's thread is told about urls, in the write that also stores the message.
+func (a *AppState) TellPullRequests(jobID string, urls []string, message *OutboxMessage) error {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	job, exists := a.jobs[jobID]
+	if !exists {
+		return fmt.Errorf("job %s is gone", jobID)
+	}
+	told := copyOfJob(job)
+	told.AnnouncedPullRequests = append(told.AnnouncedPullRequests, urls...)
+	told.PullRequestsToTell = nil
+	a.jobs[jobID] = &told
+	if message != nil {
+		a.outbox[message.ID] = message
+	}
+	if err := a.persistStateLocked(); err != nil {
+		a.jobs[jobID] = job
+		if message != nil {
+			delete(a.outbox, message.ID)
+		}
+		return fmt.Errorf("failed to persist state: %w", err)
+	}
+	return nil
 }
 
 // endTurnLocked marks the messages as done and stores the replies, in the write that also holds the caller's change.

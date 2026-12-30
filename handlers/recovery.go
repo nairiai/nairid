@@ -75,6 +75,9 @@ func RecoverJobs(
 	for jobID, jobData := range allJobs {
 		// Only process jobs that were in_progress
 		if jobData.Status != models.JobStatusInProgress {
+			if messageHandler != nil {
+				messageHandler.tellOpenedPullRequests(saving, jobID, jobData.ProcessedMessageID)
+			}
 			continue
 		}
 

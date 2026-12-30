@@ -30,6 +30,20 @@ type turnScriptAgent struct {
 	done  int
 	// failFirstTurn ends the first turn with this error before the tool has a session.
 	failFirstTurn error
+	// calls are the tool calls that each turn finishes.
+	calls [][]services.ToolCall
+}
+
+func (a *turnScriptAgent) finishCalls(ctx context.Context) {
+	a.mu.Lock()
+	var calls []services.ToolCall
+	if a.done < len(a.calls) {
+		calls = a.calls[a.done]
+	}
+	a.mu.Unlock()
+	if onLine := services.OnEachLine(ctx, nil, nil, func([]byte) []services.ToolCall { return calls }); onLine != nil {
+		onLine(nil)
+	}
 }
 
 func (a *turnScriptAgent) turn(workDir string) (*services.CLIAgentResult, error) {
@@ -51,14 +65,16 @@ func (a *turnScriptAgent) turn(workDir string) (*services.CLIAgentResult, error)
 }
 
 func (a *turnScriptAgent) StartNewConversationWithProgress(
-	_ context.Context, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
+	ctx context.Context, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
+	a.finishCalls(ctx)
 	return a.turn(workDir)
 }
 
 func (a *turnScriptAgent) ContinueConversationWithProgress(
-	_ context.Context, _, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
+	ctx context.Context, _, _, _, workDir, _ string, _ time.Duration, _ string, _ services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
+	a.finishCalls(ctx)
 	return a.turn(workDir)
 }
 
@@ -87,7 +103,8 @@ func newSafetyNetRepo(t *testing.T, maxConcurrency string, agent *turnScriptAgen
 	testsupport.RepoOnBareRemote(t, r.remote, r.repo)
 	r.openPRs(`[]`)
 	script := "#!/bin/sh\necho \"$*\" >> '" + filepath.Join(r.ghDir, "calls") + "'\n" +
-		"case \"$1 $2\" in \"pr list\") cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;; esac\n"
+		"case \"$1 $2\" in \"pr list\") cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;;\n" +
+		"\"api graphql\") cat '" + r.ghDir + "/view-'\"$(echo \"${5#url=}\" | tr / _)\" ;; esac\n"
 	testsupport.WriteScript(t, filepath.Join(r.ghDir, "gh"), script)
 	t.Setenv("PATH", r.ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	agent.repo = r.repo

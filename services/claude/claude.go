@@ -149,16 +149,7 @@ func (c *ClaudeService) StartNewConversationWithOptions(
 	// Merge service model with options
 	mergedOptions := c.mergeOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		tracker := NewClaudeProgressTracker()
-		onLine = func(line []byte) {
-			if progress := tracker.MapLine(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, NewClaudeProgressTracker().MapLine, newToolCallReader().finishedIn)
 
 	rawOutput, err := c.claudeClient.StartNewSession(ctx, prompt, mergedOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
@@ -290,16 +281,7 @@ func (c *ClaudeService) ContinueConversationWithOptions(
 	// Merge service model with options
 	mergedOptions := c.mergeOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		tracker := NewClaudeProgressTracker()
-		onLine = func(line []byte) {
-			if progress := tracker.MapLine(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, NewClaudeProgressTracker().MapLine, newToolCallReader().finishedIn)
 
 	rawOutput, err := c.claudeClient.ContinueSession(ctx, sessionID, prompt, mergedOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {

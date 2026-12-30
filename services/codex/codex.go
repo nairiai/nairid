@@ -137,15 +137,7 @@ func (c *CodexService) StartNewConversationWithOptions(
 
 	finalOptions := c.deriveCodexOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		onLine = func(line []byte) {
-			if progress := MapCodexLineToProgress(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, MapCodexLineToProgress, finishedToolCallsIn)
 
 	rawOutput, err := c.codexClient.StartNewSession(ctx, prompt, finalOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {
@@ -271,15 +263,7 @@ func (c *CodexService) ContinueConversationWithOptions(
 
 	finalOptions := c.deriveCodexOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		onLine = func(line []byte) {
-			if progress := MapCodexLineToProgress(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, MapCodexLineToProgress, finishedToolCallsIn)
 
 	rawOutput, err := c.codexClient.ContinueSession(ctx, sessionID, prompt, finalOptions, onLine)
 	if stopped, ok := services.TurnStoppedError(ctx, err, c.sessionIDFromOutput); ok {

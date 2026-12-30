@@ -29,7 +29,6 @@ type GitUseCase struct {
 }
 
 type AutoCommitResult struct {
-	JustCreatedPR   bool
 	PullRequestLink string
 	CommitHash      string
 	RepositoryURL   string

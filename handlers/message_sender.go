@@ -738,6 +738,18 @@ func (ms *MessageSender) QueueMessageLater(event string, data any) {
 	go ms.QueueMessage(event, data)
 }
 
+// QueueMessageLaterWith is QueueMessageWith for callers that run before the sender starts.
+func (ms *MessageSender) QueueMessageLaterWith(event string, data any, persist func(entry *models.OutboxMessage) error) error {
+	entry := ms.newOutboxEntry(event, data)
+	if err := persist(entry); err != nil {
+		return err
+	}
+	if entry == nil {
+		go ms.QueueMessage(event, data)
+	}
+	return nil
+}
+
 // Close closes the message queue, causing Run() to exit.
 // Should be called during graceful shutdown.
 func (ms *MessageSender) Close() {

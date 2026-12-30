@@ -20,6 +20,7 @@ import (
 
 // The texts of a job laid out in a job folder name the repo. The lines without a PR link of one save go in one
 // message; a line with a PR link goes in a message of its own, since a message with a PR link becomes a PR card.
+// The PRs a turn opened share one message, which becomes one card.
 const (
 	repoWorkSavedText          = "Work saved on %s. No PR is open."
 	repoWorkSavedUncheckedText = "Work saved on %s." // GitHub did not answer which PR the branch has
@@ -81,6 +82,7 @@ func (mh *MessageHandler) saveJobFolderWork(ctx context.Context, job models.JobD
 		for _, repo := range job.Repos {
 			mh.lookOnlyTurnEndedIn(job, repo)
 		}
+		mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 		return false
 	}
 	workLeft, _ = mh.saveRepos(ctx, job, processedMessageID, commitMessage, tellFailure, nil, mh.sendNotice)
@@ -184,6 +186,11 @@ func (mh *MessageHandler) saveRepos(
 		stored.UnsavedWork = slices.ContainsFunc(stored.Repos, func(repo models.JobRepo) bool { return !repo.WorkOnGitHub })
 		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
 		stored.OutsideFilesTold = stored.OutsideFilesTold || len(outside) > 0
+		for _, result := range results {
+			if result.isNew {
+				stored.PullRequestsToTell = append(stored.PullRequestsToTell, models.PullRequestToTell{URL: result.pullRequest.URL, Confirmed: true})
+			}
+		}
 	}); err != nil {
 		log.Error("❌ Failed to store the saved work of job %s: %v", job.JobID, err)
 	}
@@ -193,11 +200,7 @@ func (mh *MessageHandler) saveRepos(
 		}
 	}
 
-	for _, result := range results {
-		if result.isNew {
-			post(pullRequestOpenedText(result.pullRequest.URL), processedMessageID, job.JobID)
-		}
-	}
+	mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 	for _, text := range commitTexts {
 		post(text, processedMessageID, job.JobID)
 	}
@@ -252,7 +255,7 @@ func (mh *MessageHandler) saveRepoWork(ctx context.Context, job models.JobData, 
 	if pullRequest := result.pullRequest; pullRequest != nil {
 		result.isNew = !slices.ContainsFunc(repo.PullRequests, func(known models.JobPullRequest) bool {
 			return known.Number == pullRequest.Number
-		}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second))
+		}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second)) && !mh.wasAnnounced(job.JobID, pullRequest.URL)
 		result.openPRURL = pullRequest.URL
 		result.repo.PullRequests = models.WithPullRequest(repo.PullRequests, pullRequest.ID(), pullRequest.URL)
 	} else if lookupErr != nil && !errors.Is(lookupErr, errBranchNotOnGitHub) && len(repo.PullRequests) > 0 {
