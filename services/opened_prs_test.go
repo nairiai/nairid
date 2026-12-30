@@ -54,10 +54,18 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"a PR that the branch has already", ToolCall{
 			Name: "Bash", Input: "gh pr create --fill", Output: "\"a pull request for branch \\\"x\\\" already exists:\\n" + pr + "\"", Failed: true,
 		}, nil},
-		{"a create that may be skipped", bash("gh pr view --json url -q .url || gh pr create --fill"), unsure},
+		{"a create that may be skipped", bash("gh pr view 41 --json url -q .url || gh pr create --fill"), nil},
+		{"a create that may be skipped, with nothing else to print", bash("test -f done || gh pr create --fill"), unsure},
+		{"a create and then its view", bash("gh pr create --fill && gh pr view --json url -q .url"), unsure},
 		{"a create before a list", bash("gh pr create --fill && gh pr list --json url"), unsure},
-		{"a read and a write through the API",
-			bash("gh api -X GET repos/acme/api >/dev/null && gh api -X POST repos/acme/api/pulls --input pr.json"), unsure},
+		{"a dropped read and a write through the API", ToolCall{
+			Name:   "Bash",
+			Input:  "gh api -X GET repos/acme/api >/dev/null && gh api -X POST repos/acme/api/pulls --input pr.json",
+			Output: `{"html_url":"` + pr + `","number":41}`,
+		}, sure},
+		{"a read with only its errors dropped", ToolCall{
+			Name: "Bash", Input: "gh api repos/acme/api/pulls 2>/dev/null; gh pr create --fill", Output: `[{"html_url":"` + other + `"}]` + "\n" + pr,
+		}, unsure},
 		{"curl on several lines", bash("curl -X POST \\\n  https://api.github.com/repos/acme/api/pulls \\\n  -d @pr.json"), sure},
 		{"a link from the command", ToolCall{Name: "Bash", Input: `gh pr create --body "After ` + other + `"`, Output: other + "\n" + pr}, sure},
 
@@ -69,6 +77,7 @@ func TestOpenedPullRequests(t *testing.T) {
 		{"curl that fails on errors", bash("curl -f https://api.github.com/repos/acme/api/pulls"), nil},
 		{"curl through a proxy", bash("curl -x post.example.com https://api.github.com/repos/acme/api/pulls"), nil},
 		{"curl with fields in the address", bash("curl -G https://api.github.com/repos/acme/api/pulls -d state=open"), nil},
+		{"curl with grouped flags", bash("curl -GsS https://api.github.com/repos/acme/api/pulls -d state=open"), nil},
 		{"curl into cut", bash("curl -s https://api.github.com/repos/acme/api/pulls | cut -d , -f 1"), nil},
 		{"commenting through the API", bash("gh api repos/acme/api/pulls/41/comments -f body=x"), nil},
 		{"only named in a text", bash(`grep -rn "gh pr create" docs`), nil},

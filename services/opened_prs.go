@@ -41,11 +41,11 @@ var (
 	commandEnd = regexp.MustCompile(`\n|;|&&|\|`)
 	// Shell that may skip the create or hide its failure.
 	maySkip = regexp.MustCompile(`\||\b(?:if|case|while|until|echo|printf)\b`)
-	// Commands that can print links of PRs made elsewhere. The lists can name PRs of another job.
-	printsOthers = regexp.MustCompile(`\bcat\b|\bpr\s+(?:view|checks|edit|merge|ready|close|reopen|comment|review)\b`)
-	listsOthers  = regexp.MustCompile(`\bpr\s+(?:list|status)\b|\bgh\s+search\b`)
-	picksFields  = regexp.MustCompile(`\s-q\b|--template\b|\bjq\b`)
-	linkOnALine  = regexp.MustCompile(`(?m)^\s*["']?(` + pullRequestURL.String() + `)["']?\s*$`)
+	// Commands that can print links of PRs made elsewhere, also by another job with the same login.
+	printsOthers   = regexp.MustCompile(`\bcat\b|\bpr\s+(?:view|checks|edit|merge|ready|close|reopen|comment|review|list|status)\b|\bgh\s+search\b`)
+	picksFields    = regexp.MustCompile(`\s-q\b|--template\b|\bjq\b`)
+	discardsOutput = regexp.MustCompile(`(?:^|[^\d>&]|&|\b1)>\s*/dev/null`)
+	linkOnALine    = regexp.MustCompile(`(?m)^\s*["']?(` + pullRequestURL.String() + `)["']?\s*$`)
 
 	ghAPI        = regexp.MustCompile(`\bgh\s+api\b`)
 	curl         = regexp.MustCompile(`\bcurl\b`)
@@ -54,7 +54,7 @@ var (
 	requestMethod  = regexp.MustCompile(`(?:\s-[a-zA-Z]*X|--method|--request)[\s=]*\\*["']?([a-zA-Z]+)`)
 	ghFields       = regexp.MustCompile(`\s(?:-[fF]|--(?:raw-)?field|--input)[\s=]`)
 	curlData       = regexp.MustCompile(`\s(?:-[a-zA-Z]*[dF][\s=@"'\\]|--(?:data(?:-\w+)?|json|form(?:-string)?)[\s=])`)
-	curlGet        = regexp.MustCompile(`\s(?:-[a-zA-Z]*G|--get|-[a-zA-Z]*I|--head)\b`)
+	curlGet        = regexp.MustCompile(`\s(?:-[a-zA-Z]*[GI][a-zA-Z]*|--get|--head)\b`)
 	scriptPost     = regexp.MustCompile(`(?i)\.post\(|method["']?\s*[:=]\s*\\*["']POST`)
 	scriptGet      = regexp.MustCompile(`(?i)\.get\(`)
 	graphQLCreate  = regexp.MustCompile(`\bcreatePullRequest\s*\(`)
@@ -88,7 +88,7 @@ func OpenedPullRequests(call ToolCall) []OpenedPullRequest {
 		}
 	}
 	if shellToolName.MatchString(call.Name) {
-		opened = withoutOthers(opened, input, output, opens)
+		opened = withoutOthers(opened, call.Failed, input, output, opens)
 	}
 	certain := sure && !call.Failed && len(opened) <= opens
 	for i := range opened {
@@ -99,12 +99,13 @@ func OpenedPullRequests(call ToolCall) []OpenedPullRequest {
 
 // withoutOthers keeps the links that a create printed when the same call also ran commands that print links: a
 // create prints its link on a line of its own. It keeps none when these cannot be told apart.
-func withoutOthers(opened []OpenedPullRequest, input, output string, opens int) []OpenedPullRequest {
-	lists := listsOthers.MatchString(input) || apiCallsIn(input) > pullRequestsOpenedThroughAPI(input)
-	if !lists && !printsOthers.MatchString(input) {
+func withoutOthers(opened []OpenedPullRequest, failed bool, input, output string, opens int) []OpenedPullRequest {
+	if !showsOthers(input) {
 		return opened
 	}
-	if lists && picksFields.MatchString(input) {
+	// With only && between the commands, every create worked and printed its link.
+	everyCreatePrinted := !failed && !maySkip.MatchString(input) && !strings.ContainsAny(input, ";\n")
+	if picksFields.MatchString(input) && !everyCreatePrinted {
 		return nil
 	}
 	onALine := map[string]bool{}
@@ -129,8 +130,7 @@ func pullRequestsOpenedBy(tool, input string) (opens int, sure bool) {
 		if opens == 0 && scriptMayOpenOne(input) {
 			return 1, false
 		}
-		showsOthers := printsOthers.MatchString(input) || listsOthers.MatchString(input) || apiCallsIn(input) > throughAPI
-		return opens, !maySkip.MatchString(input) && !showsOthers
+		return opens, !maySkip.MatchString(input) && !showsOthers(input)
 	}
 	if createToolName.MatchString(tool) {
 		return 1, true
@@ -139,6 +139,16 @@ func pullRequestsOpenedBy(tool, input string) (opens int, sure bool) {
 		return len(createToolInInput.FindAllString(input, -1)), true
 	}
 	return 0, false
+}
+
+// showsOthers says whether a command in input, other than one that opens a PR, may print links of PRs.
+func showsOthers(input string) bool {
+	return slices.ContainsFunc(commandsIn(input), func(command string) bool {
+		if discardsOutput.MatchString(command) {
+			return false
+		}
+		return printsOthers.MatchString(command) || apiCallsIn(command) > pullRequestsOpenedThroughAPI(command)
+	})
 }
 
 func apiCallsIn(input string) int {
