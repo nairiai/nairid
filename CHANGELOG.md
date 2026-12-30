@@ -1,3 +1,13 @@
+## [v0.0.161] - 2026-12-30
+
+### Improvements
+
+- Agents that Nairi hosts find the tools they install with npm, uv, Go, bun or cargo by name, and those a person installed for them, also in Codex. `npm install -g` works there too ([#365](https://github.com/nairiai/nairid/pull/365))
+
+### Upgrade and rollback
+
+- Nothing changes for self-hosted agents, or in nairid's files and folders. To go back, use 0.0.160
+
 ## [v0.0.160] - 2026-12-30
 
 ### Features
