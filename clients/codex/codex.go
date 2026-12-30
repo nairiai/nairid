@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	"nairid/clients"
@@ -11,6 +12,15 @@ import (
 
 // -c rather than --disable: Codex ignores an unknown features.<x> key but errors on --disable <x>.
 var personalToolSourceOverrides = []string{"-c", "features.apps=false", "-c", "features.plugins=false"}
+
+// sharedOverrides are the settings of every Codex turn, however it is started.
+func sharedOverrides() []string {
+	if clients.AgentExecUser() == "" {
+		return personalToolSourceOverrides
+	}
+	// A login shell resets the PATH, which would lose the tool folders nairid adds for a managed agent.
+	return append(slices.Clone(personalToolSourceOverrides), "-c", "allow_login_shell=false")
+}
 
 // minCodexForOutboundDir is the first Codex that may be given the job's outbound folder. exec knows --add-dir
 // from 0.59.0, and from 0.149.0 the macOS sandbox keeps an added folder in place and refuses one that is a link.
@@ -138,7 +148,7 @@ func (c *CodexClient) buildBaseArgs(ctx context.Context, options *clients.CodexO
 
 	// A ChatGPT login otherwise adds the user's connected apps (codex_apps) and account plugins
 	// (e.g. codex-security) as tools; the agent must only see the MCP servers nairid configured.
-	args = append(args, personalToolSourceOverrides...)
+	args = append(args, sharedOverrides()...)
 
 	// Web search - always enabled
 	args = append(args, "--search")

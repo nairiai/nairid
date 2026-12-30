@@ -2,6 +2,7 @@ package codex
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 
 	"nairid/clients"
@@ -43,5 +44,19 @@ func TestBuildBaseArgs_DisablesPersonalToolSourcesInEveryMode(t *testing.T) {
 				t.Fatalf("got %v, want prefix %v", got, want)
 			}
 		})
+	}
+}
+
+func TestOnlyManagedCodexRunsNoLoginShells(t *testing.T) {
+	client := NewCodexClient("bypassPermissions", "")
+	for user, want := range map[string]bool{"agentrunner": true, "": false} {
+		t.Setenv("AGENT_EXEC_USER", user)
+		for name, args := range map[string][]string{
+			"exec": client.buildBaseArgs(t.Context(), nil), "app-server": client.buildServerArgs(t.Context(), nil),
+		} {
+			if got := slices.Contains(args, "allow_login_shell=false"); got != want {
+				t.Errorf("%s as %q: allow_login_shell=false is %v, want %v", name, user, got, want)
+			}
+		}
 	}
 }

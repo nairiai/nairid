@@ -102,7 +102,7 @@ func (c *CodexClient) buildServerArgs(ctx context.Context, options *clients.Code
 	if options.Effort != "" {
 		set("model_reasoning_effort", options.Effort)
 	}
-	args = append(args, personalToolSourceOverrides...)
+	args = append(args, sharedOverrides()...)
 	set("approval_policy", "never")
 	set("sandbox_mode", c.sandboxMode(options))
 	if c.permissionMode != "bypassPermissions" && options.OutboundDir != "" && codexTakesOutboundDir(ctx) {
