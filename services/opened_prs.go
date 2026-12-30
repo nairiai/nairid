@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 
 	"nairid/clients"
@@ -38,12 +39,24 @@ var (
 			`(?:(?:then|do|else|time|env|command|exec|sudo|timeout\s+\S+|\w+=(?:"[^"]*"|'[^']*'|[^\s"'$]*))\s+)*` +
 			`(?:[\w./~-]*/)?gh\s(?:[^\n;&|]*?\s)?pr\s+(?:create|new)\b`)
 	commandEnd = regexp.MustCompile(`\n|;|&&|\|`)
-	// Shell that may skip the create, hide its failure, or show another PR.
-	mayShowAnother = regexp.MustCompile(`\||\b(?:if|case|while|until|cat|echo|printf)\b|\bpr\s+(?:view|list|status|checks|edit|merge|ready|close|reopen|comment|review)\b|\bgh\s+search\b`)
-	callsAPI       = regexp.MustCompile(`\bgh\s+api\b|\bcurl\b`)
-	pullsAddress   = regexp.MustCompile(`repos/[^\s"'/]+/[^\s"'/]+/pulls(?:["'\s\\)]|$)`)
-	writesToAPI    = regexp.MustCompile(`(?i)(?:-X|--method|--request)[\s=]*["']?POST|\s(?:-f|-F|-d|--(?:raw-)?field|--input|--data(?:-\w+)?|--json)[\s=]|\.post\(|method["']?\s*[:=]\s*\\*["']POST`)
-	readsFromAPI   = regexp.MustCompile(`(?i)(?:-X|--method|--request)[\s=]*["']?GET\b`)
+	// Shell that may skip the create or hide its failure.
+	maySkip = regexp.MustCompile(`\||\b(?:if|case|while|until|echo|printf)\b`)
+	// Commands that can print links of PRs made elsewhere. The lists can name PRs of another job.
+	printsOthers = regexp.MustCompile(`\bcat\b|\bpr\s+(?:view|checks|edit|merge|ready|close|reopen|comment|review)\b`)
+	listsOthers  = regexp.MustCompile(`\bpr\s+(?:list|status)\b|\bgh\s+search\b`)
+	picksFields  = regexp.MustCompile(`\s-q\b|--template\b|\bjq\b`)
+	linkOnALine  = regexp.MustCompile(`(?m)^\s*["']?(` + pullRequestURL.String() + `)["']?\s*$`)
+
+	ghAPI        = regexp.MustCompile(`\bgh\s+api\b`)
+	curl         = regexp.MustCompile(`\bcurl\b`)
+	pullsAddress = regexp.MustCompile(`repos/[^\s"'/]+/[^\s"'/]+/pulls(?:["'\s\\)]|$)`)
+	// curl reads -x as a proxy and -f as "fail", so these flags keep their case.
+	requestMethod  = regexp.MustCompile(`(?:\s-[a-zA-Z]*X|--method|--request)[\s=]*\\*["']?([a-zA-Z]+)`)
+	ghFields       = regexp.MustCompile(`\s(?:-[fF]|--(?:raw-)?field|--input)[\s=]`)
+	curlData       = regexp.MustCompile(`\s(?:-[a-zA-Z]*[dF][\s=@"'\\]|--(?:data(?:-\w+)?|json|form(?:-string)?)[\s=])`)
+	curlGet        = regexp.MustCompile(`\s(?:-[a-zA-Z]*G|--get|-[a-zA-Z]*I|--head)\b`)
+	scriptPost     = regexp.MustCompile(`(?i)\.post\(|method["']?\s*[:=]\s*\\*["']POST`)
+	scriptGet      = regexp.MustCompile(`(?i)\.get\(`)
 	graphQLCreate  = regexp.MustCompile(`\bcreatePullRequest\s*\(`)
 	createToolName = regexp.MustCompile(`(?i)create[_-]?(?:an?[_-]?)?(?:new[_-]?)?(?:draft[_-]?)?pull[_-]?request$`)
 	// A tool that runs another tool by name, as Composio's does.
@@ -74,9 +87,35 @@ func OpenedPullRequests(call ToolCall) []OpenedPullRequest {
 			opened = append(opened, OpenedPullRequest{URL: url})
 		}
 	}
+	if shellToolName.MatchString(call.Name) {
+		opened = withoutOthers(opened, input, output, opens)
+	}
 	certain := sure && !call.Failed && len(opened) <= opens
 	for i := range opened {
 		opened[i].Certain = certain
+	}
+	return opened
+}
+
+// withoutOthers keeps the links that a create printed when the same call also ran commands that print links: a
+// create prints its link on a line of its own. It keeps none when these cannot be told apart.
+func withoutOthers(opened []OpenedPullRequest, input, output string, opens int) []OpenedPullRequest {
+	lists := listsOthers.MatchString(input) || apiCallsIn(input) > pullRequestsOpenedThroughAPI(input)
+	if !lists && !printsOthers.MatchString(input) {
+		return opened
+	}
+	if lists && picksFields.MatchString(input) {
+		return nil
+	}
+	onALine := map[string]bool{}
+	for _, line := range linkOnALine.FindAllStringSubmatch(strings.ReplaceAll(output, `\n`, "\n"), -1) {
+		onALine[strings.ToLower(line[1])] = true
+	}
+	opened = slices.DeleteFunc(opened, func(pullRequest OpenedPullRequest) bool {
+		return !onALine[strings.ToLower(pullRequest.URL)]
+	})
+	if len(opened) > opens {
+		return nil
 	}
 	return opened
 }
@@ -87,7 +126,11 @@ func pullRequestsOpenedBy(tool, input string) (opens int, sure bool) {
 	if shellToolName.MatchString(tool) {
 		throughAPI := pullRequestsOpenedThroughAPI(input)
 		opens = len(ghCreate.FindAllString(input, -1)) + throughAPI
-		return opens, !mayShowAnother.MatchString(input) && len(callsAPI.FindAllString(input, -1)) <= throughAPI
+		if opens == 0 && scriptMayOpenOne(input) {
+			return 1, false
+		}
+		showsOthers := printsOthers.MatchString(input) || listsOthers.MatchString(input) || apiCallsIn(input) > throughAPI
+		return opens, !maySkip.MatchString(input) && !showsOthers
 	}
 	if createToolName.MatchString(tool) {
 		return 1, true
@@ -98,22 +141,45 @@ func pullRequestsOpenedBy(tool, input string) (opens int, sure bool) {
 	return 0, false
 }
 
+func apiCallsIn(input string) int {
+	return len(ghAPI.FindAllString(input, -1)) + len(curl.FindAllString(input, -1))
+}
+
+func commandsIn(input string) []string {
+	return commandEnd.Split(strings.ReplaceAll(input, "\\\n", " "), -1)
+}
+
 func pullRequestsOpenedThroughAPI(input string) int {
 	opens := len(graphQLCreate.FindAllString(input, -1))
-	writes := func(command string) bool {
-		return pullsAddress.MatchString(command) && writesToAPI.MatchString(command) && !readsFromAPI.MatchString(command)
-	}
-	perCommand := 0
-	for _, command := range commandEnd.Split(strings.ReplaceAll(input, "\\\n", " "), -1) {
-		if writes(command) {
-			perCommand++
+	for _, command := range commandsIn(input) {
+		if pullsAddress.MatchString(command) && postsToAPI(command) {
+			opens++
 		}
 	}
-	// A script can name the address on one line and write to it on another.
-	if perCommand == 0 && writes(input) {
-		perCommand = 1
+	return opens
+}
+
+func postsToAPI(command string) bool {
+	if method := requestMethod.FindStringSubmatch(command); method != nil {
+		return strings.EqualFold(method[1], "POST")
 	}
-	return opens + perCommand
+	if ghAPI.MatchString(command) {
+		return ghFields.MatchString(command)
+	}
+	if curl.MatchString(command) {
+		return curlData.MatchString(command) && !curlGet.MatchString(command)
+	}
+	return scriptPost.MatchString(command)
+}
+
+// scriptMayOpenOne is for a script that names the address on one line and posts to it on another.
+func scriptMayOpenOne(input string) bool {
+	readsThere := slices.ContainsFunc(commandsIn(input), func(command string) bool {
+		return pullsAddress.MatchString(command) && apiCallsIn(command) > 0
+	})
+	method := requestMethod.FindStringSubmatch(input)
+	posts := scriptPost.MatchString(input) || method != nil && strings.EqualFold(method[1], "POST")
+	return pullsAddress.MatchString(input) && posts && !readsThere && !scriptGet.MatchString(input)
 }
 
 type toolCallWatchKey struct{}
