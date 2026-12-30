@@ -104,7 +104,7 @@ func newSafetyNetRepo(t *testing.T, maxConcurrency string, agent *turnScriptAgen
 	r.openPRs(`[]`)
 	script := "#!/bin/sh\necho \"$*\" >> '" + filepath.Join(r.ghDir, "calls") + "'\n" +
 		"case \"$1 $2\" in \"pr list\") cat '" + filepath.Join(r.ghDir, "prs.json") + "' ;;\n" +
-		"\"pr view\") cat '" + r.ghDir + "/view-'\"$(echo \"$3\" | tr / _)\" ;; esac\n"
+		"\"api graphql\") cat '" + r.ghDir + "/view-'\"$(echo \"${5#url=}\" | tr / _)\" ;; esac\n"
 	testsupport.WriteScript(t, filepath.Join(r.ghDir, "gh"), script)
 	t.Setenv("PATH", r.ghDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	agent.repo = r.repo

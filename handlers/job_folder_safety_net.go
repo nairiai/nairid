@@ -82,7 +82,7 @@ func (mh *MessageHandler) saveJobFolderWork(ctx context.Context, job models.JobD
 		for _, repo := range job.Repos {
 			mh.lookOnlyTurnEndedIn(job, repo)
 		}
-		mh.tellOpenedPullRequests(ctx, job, nil, processedMessageID, mh.sendNotice)
+		mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 		return false
 	}
 	workLeft, _ = mh.saveRepos(ctx, job, processedMessageID, commitMessage, tellFailure, nil, mh.sendNotice)
@@ -186,6 +186,11 @@ func (mh *MessageHandler) saveRepos(
 		stored.UnsavedWork = slices.ContainsFunc(stored.Repos, func(repo models.JobRepo) bool { return !repo.WorkOnGitHub })
 		stored.SecureModeTold = stored.SecureModeTold || tellSecureMode
 		stored.OutsideFilesTold = stored.OutsideFilesTold || len(outside) > 0
+		for _, result := range results {
+			if result.isNew {
+				stored.PullRequestsToTell = append(stored.PullRequestsToTell, models.PullRequestToTell{URL: result.pullRequest.URL, Confirmed: true})
+			}
+		}
 	}); err != nil {
 		log.Error("❌ Failed to store the saved work of job %s: %v", job.JobID, err)
 	}
@@ -195,13 +200,7 @@ func (mh *MessageHandler) saveRepos(
 		}
 	}
 
-	var newOnBranches []string
-	for _, result := range results {
-		if result.isNew {
-			newOnBranches = append(newOnBranches, result.pullRequest.URL)
-		}
-	}
-	mh.tellOpenedPullRequests(ctx, job, newOnBranches, processedMessageID, post)
+	mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 	for _, text := range commitTexts {
 		post(text, processedMessageID, job.JobID)
 	}

@@ -279,7 +279,7 @@ func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bra
 }
 
 // PullRequestAt asks GitHub for the PR behind a link, with gh run in dir.
-func (g *GitUseCase) PullRequestAt(ctx context.Context, dir, url string) (*clients.OpenPullRequest, error) {
+func (g *GitUseCase) PullRequestAt(ctx context.Context, dir, url string) (*clients.LinkedPullRequest, error) {
 	return g.gitClient.PullRequestAt(ctx, g.folder(dir), url)
 }
 

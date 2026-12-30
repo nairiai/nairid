@@ -2,7 +2,9 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -14,39 +16,64 @@ import (
 )
 
 // openedClockSkew is how far this machine's clock may run ahead of GitHub's.
-const openedClockSkew = 2 * time.Minute
+const openedClockSkew = 30 * time.Second
 
-// tellOpenedPullRequests posts one message with every PR the turn opened: the ones its tool calls opened, in
-// any repository and on any branch, and newOnBranches, found on the job's own branches. A PR is told once.
-func (mh *MessageHandler) tellOpenedPullRequests(
-	ctx context.Context, job models.JobData, newOnBranches []string, processedMessageID string, post threadPoster,
-) {
-	if mh.turns.isReleased(job.JobID) {
-		return
-	}
-	opened, turnBegan := mh.turns.takeOpenedPullRequests(job.JobID)
-	found := append(mh.confirmOpened(ctx, job, opened, turnBegan), newOnBranches...)
-
-	var links []string
-	told := map[string]bool{}
-	for _, url := range found {
-		key := strings.ToLower(url)
-		if told[key] || mh.wasAnnounced(job.JobID, url) {
-			continue
+// watchForOpenedPullRequests stores each PR that the turn's tool calls seem to open, so that a restart before
+// the thread is told does not lose it.
+func (mh *MessageHandler) watchForOpenedPullRequests(ctx context.Context, jobID string) context.Context {
+	turnBegan := time.Now()
+	return services.WithToolCallWatch(ctx, func(call services.ToolCall) {
+		opened := services.OpenedPullRequests(call)
+		if len(opened) == 0 {
+			return
 		}
-		told[key] = true
-		links = append(links, url)
-	}
-	if len(links) == 0 {
+		if _, err := mh.appState.ChangeJob(jobID, func(stored *models.JobData) {
+			for _, pullRequest := range opened {
+				stored.PullRequestsToTell = append(stored.PullRequestsToTell, models.PullRequestToTell{
+					URL: pullRequest.URL, Certain: pullRequest.Certain, TurnBegan: turnBegan,
+				})
+			}
+		}); err != nil {
+			log.Error("❌ Failed to store the PRs that job %s opened: %v", jobID, err)
+		}
+	})
+}
+
+// tellOpenedPullRequests posts one message with every PR the job's turn opened: the ones its tool calls opened,
+// in any repository and on any branch, and the new ones on the job's own branches. A PR is told once.
+func (mh *MessageHandler) tellOpenedPullRequests(ctx context.Context, jobID, processedMessageID string) {
+	job, exists := mh.appState.GetJobData(jobID)
+	if !exists || len(job.PullRequestsToTell) == 0 || mh.turns.isReleased(jobID) {
 		return
 	}
-	// Stored first, so a restart in between does not tell them twice.
-	if _, err := mh.appState.ChangeJob(job.JobID, func(stored *models.JobData) {
-		stored.AnnouncedPullRequests = append(stored.AnnouncedPullRequests, links...)
-	}); err != nil {
-		log.Error("❌ Failed to store the PRs job %s is told about: %v", job.JobID, err)
+	confirmed := mh.confirmOpened(ctx, *job)
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return // nairid stops: the next start tells them
 	}
-	post(pullRequestsOpenedText(links), processedMessageID, job.JobID)
+	var urls []string
+	told := map[string]bool{}
+	for _, url := range confirmed {
+		if key := strings.ToLower(url); !told[key] && !job.WasAnnounced(url) {
+			told[key] = true
+			urls = append(urls, url)
+		}
+	}
+	if len(urls) == 0 {
+		if err := mh.appState.TellPullRequests(jobID, nil, nil); err != nil {
+			log.Error("❌ Failed to store that job %s opened no PR: %v", jobID, err)
+		}
+		return
+	}
+	mh.turns.noteToldAboutWork(jobID)
+	msg := newSystemMessage(pullRequestsOpenedText(urls), processedMessageID, jobID, nil)
+	persist := func(entry *models.OutboxMessage) error { return mh.appState.TellPullRequests(jobID, urls, entry) }
+	queue := func() error { return mh.messageSender.QueueMessageWith("cc_message", msg, nil, persist) }
+	if mh.beforeSender.Load() {
+		queue = func() error { return mh.messageSender.QueueMessageLaterWith("cc_message", msg, persist) }
+	}
+	if err := queue(); err != nil {
+		log.Error("❌ Failed to tell job %s about the PRs it opened: %v", jobID, err)
+	}
 }
 
 func (mh *MessageHandler) wasAnnounced(jobID, url string) bool {
@@ -54,41 +81,43 @@ func (mh *MessageHandler) wasAnnounced(jobID, url string) bool {
 	return exists && stored.WasAnnounced(url)
 }
 
-// confirmOpened keeps the PRs that GitHub says were made since the turn began. When GitHub cannot be read, it
-// keeps the ones whose tool call leaves no doubt.
-func (mh *MessageHandler) confirmOpened(
-	ctx context.Context, job models.JobData, opened []services.OpenedPullRequest, turnBegan time.Time,
-) []string {
+// confirmOpened gives the PRs to tell that GitHub says were made since their turn began. One that the tool call
+// leaves in doubt must also be by the login the agent uses, and is dropped when GitHub cannot be read.
+func (mh *MessageHandler) confirmOpened(ctx context.Context, job models.JobData) []string {
 	ctx, cancel := context.WithTimeout(ctx, clients.PullRequestLookupTimeout)
 	defer cancel()
-	confirmed := make([]string, len(opened))
+	confirmed := make([]string, len(job.PullRequestsToTell))
+	onItsBranch := func(url string) bool {
+		return slices.ContainsFunc(job.PullRequestsToTell, func(toTell models.PullRequestToTell) bool {
+			return toTell.Confirmed && strings.EqualFold(toTell.URL, url)
+		})
+	}
 	var lookups sync.WaitGroup
-	for i, candidate := range opened {
-		if job.KnowsPullRequest(candidate.URL) {
+	for i, toTell := range job.PullRequestsToTell {
+		if onItsBranch(toTell.URL) {
+			confirmed[i] = toTell.URL
+			continue
+		}
+		if job.KnowsPullRequest(toTell.URL) {
 			continue
 		}
 		lookups.Go(func() {
-			pullRequest, err := mh.gitUseCase.PullRequestAt(ctx, job.WorktreePath, candidate.URL)
+			pullRequest, err := mh.gitUseCase.PullRequestAt(ctx, job.WorktreePath, toTell.URL)
 			if err != nil {
-				log.Warn("⚠️ Failed to check on GitHub that job %s opened a PR (certain: %t): %v", job.JobID, candidate.Certain, err)
-				if candidate.Certain {
-					confirmed[i] = candidate.URL
+				log.Warn("⚠️ Failed to check on GitHub that job %s opened a PR (certain: %t): %v", job.JobID, toTell.Certain, err)
+				if toTell.Certain {
+					confirmed[i] = toTell.URL
 				}
 				return
 			}
-			if !pullRequest.CreatedAt.Before(turnBegan.Add(-openedClockSkew)) {
+			madeInTurn := !pullRequest.CreatedAt.Before(toTell.TurnBegan.Add(-openedClockSkew))
+			if madeInTurn && (toTell.Certain || pullRequest.ByThisLogin) {
 				confirmed[i] = pullRequest.URL
 			}
 		})
 	}
 	lookups.Wait()
-	var urls []string
-	for _, url := range confirmed {
-		if url != "" {
-			urls = append(urls, url)
-		}
-	}
-	return urls
+	return slices.DeleteFunc(confirmed, func(url string) bool { return url == "" })
 }
 
 // The backend turns these texts into a card. One that knows only the single PR shows the list as it is.

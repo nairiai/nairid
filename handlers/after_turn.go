@@ -86,7 +86,7 @@ func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
 
 func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
-		mh.tellOpenedPullRequests(ctx, job, nil, processedMessageID, mh.sendNotice)
+		mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 		return false
 	}
 	if usesJobFolder(&job) {
@@ -95,7 +95,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	if job.Mode == models.AgentModeAsk {
 		mh.warnAboutLookOnlyChanges(job, processedMessageID)
 		mh.setAsideLookOnlyWork(job)
-		mh.tellOpenedPullRequests(ctx, job, nil, processedMessageID, mh.sendNotice)
+		mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 		return false
 	}
 	released := func() bool { return mh.turns.isReleased(job.JobID) }
@@ -163,15 +163,14 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 			stored.PullRequestID = pullRequest.ID()
 			stored.PullRequests = models.WithPullRequest(stored.PullRequests, pullRequest.ID(), pullRequest.URL)
 		}
+		if isNew {
+			stored.PullRequestsToTell = append(stored.PullRequestsToTell, models.PullRequestToTell{URL: pullRequest.URL, Confirmed: true})
+		}
 	}); err != nil {
 		log.Error("❌ Failed to store the saved work of job %s: %v", job.JobID, err)
 	}
 
-	var newOnBranch []string
-	if isNew {
-		newOnBranch = []string{pullRequest.URL}
-	}
-	mh.tellOpenedPullRequests(ctx, job, newOnBranch, processedMessageID, mh.sendNotice)
+	mh.tellOpenedPullRequests(ctx, job.JobID, processedMessageID)
 	switch {
 	case saveErr != nil:
 		if tellFailure {

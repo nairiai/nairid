@@ -41,6 +41,10 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		WorkSavedTold:         "nairi/fix-login",
 		OutsideFilesTold:      true,
 		AnnouncedPullRequests: []string{"https://github.com/acme/web/pull/7"},
+		PullRequestsToTell: []PullRequestToTell{{
+			URL: "https://github.com/acme/web/pull/8", Certain: true, Confirmed: true,
+			TurnBegan: time.Date(2026, 10, 2, 9, 0, 0, 0, time.UTC),
+		}},
 		Repos: []JobRepo{{
 			Repo: "acme/api", ClonePath: "/tmp/repos/acme/api", WorktreePath: "/tmp/worktrees/j1/acme/api",
 			BranchName: "nairi/fix-login", PullRequests: []JobPullRequest{{Number: 42, URL: "https://github.com/acme/api/pull/42"}},

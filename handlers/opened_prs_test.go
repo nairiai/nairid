@@ -21,10 +21,16 @@ const (
 	docsPR = "https://github.com/acme/docs/pull/3"
 )
 
-// onGitHub makes gh answer for the PR behind url.
+// onGitHub makes gh answer for the PR behind url, opened by the agent's login.
 func (r *safetyNetRepo) onGitHub(url string, createdAt time.Time) {
 	r.t.Helper()
-	answer := fmt.Sprintf(`{"number":1,"url":%q,"createdAt":%q}`, url, createdAt.UTC().Format(time.RFC3339))
+	r.onGitHubBy(url, createdAt, true)
+}
+
+func (r *safetyNetRepo) onGitHubBy(url string, createdAt time.Time, thisLogin bool) {
+	r.t.Helper()
+	answer := fmt.Sprintf(`{"data":{"resource":{"url":%q,"createdAt":%q,"viewerDidAuthor":%t}}}`,
+		url, createdAt.UTC().Format(time.RFC3339), thisLogin)
 	if err := os.WriteFile(filepath.Join(r.ghDir, "view-"+strings.ReplaceAll(url, "/", "_")), []byte(answer), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
@@ -103,24 +109,30 @@ func TestAPullRequestOnAnotherBranchIsToldBeforeTheSavedWork(t *testing.T) {
 
 func TestOnlyPullRequestsMadeInTheTurnAreTold(t *testing.T) {
 	existing := services.ToolCall{Name: "Bash", Input: "gh pr create --fill", Output: "already exists:\n" + apiPR, Failed: true}
+	unsure := services.ToolCall{Name: "Bash", Input: "gh pr create --fill | tail -1", Output: apiPR}
 	cases := []struct {
 		name    string
 		call    services.ToolCall
 		created time.Time // zero when GitHub cannot be read
 		told    bool
+		byOther bool
 	}{
-		{"made in the turn", ghPRCreate(apiPR), time.Now(), true},
-		{"older than the turn", ghPRCreate(apiPR), time.Now().Add(-time.Hour), false},
-		{"GitHub cannot be read", ghPRCreate(apiPR), time.Time{}, true},
-		{"there already", existing, time.Now().Add(-time.Hour), false},
-		{"there already, GitHub cannot be read", existing, time.Time{}, false},
-		{"only read", services.ToolCall{Name: "Bash", Input: "gh pr view 41", Output: apiPR}, time.Now(), false},
+		{"made in the turn", ghPRCreate(apiPR), time.Now(), true, false},
+		{"older than the turn", ghPRCreate(apiPR), time.Now().Add(-time.Hour), false, false},
+		{"GitHub cannot be read", ghPRCreate(apiPR), time.Time{}, true, false},
+		{"there already", existing, time.Now().Add(-time.Hour), false, false},
+		{"there already, GitHub cannot be read", existing, time.Time{}, false, false},
+		{"there already, made just now", existing, time.Now(), false, false},
+		{"unsure, by the agent", unsure, time.Now(), true, false},
+		{"unsure, by someone else", unsure, time.Now(), false, true},
+		{"unsure, GitHub cannot be read", unsure, time.Time{}, false, false},
+		{"only read", services.ToolCall{Name: "Bash", Input: "gh pr view 41", Output: apiPR}, time.Now(), false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			r := newSafetyNetRepo(t, "1", &turnScriptAgent{calls: [][]services.ToolCall{{c.call}}})
 			if !c.created.IsZero() {
-				r.onGitHub(apiPR, c.created)
+				r.onGitHubBy(apiPR, c.created, !c.byOther)
 			}
 			var want []string
 			if c.told {
@@ -153,4 +165,40 @@ func TestPullRequestsAreToldWithoutARepositoryInAskModeAndAfterAFailedTurn(t *te
 			t.Errorf("the turn told %q, want %q in it", got, want)
 		}
 	})
+}
+
+func TestPullRequestsNotToldBeforeARestartAreToldAfterIt(t *testing.T) {
+	r := newSafetyNetRepo(t, "1", &turnScriptAgent{})
+	r.onGitHub(webPR, time.Now())
+	r.startTurn("j1", "cmsg_1", models.AgentModeExecute)
+	r.handler.messageSender.SetOutbox(r.handler.appState)
+	if _, err := r.handler.appState.ChangeJob("j1", func(stored *models.JobData) {
+		stored.PullRequestsToTell = []models.PullRequestToTell{
+			{URL: apiPR, Confirmed: true}, {URL: webPR, TurnBegan: time.Now().Add(-time.Second)},
+		}
+		stored.PullRequests = []models.JobPullRequest{{Number: 41, URL: apiPR}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stopping, stop := context.WithCancel(context.Background())
+	stop()
+	r.handler.tellOpenedPullRequests(stopping, "j1", "cmsg_1")
+	if left := r.job("j1").PullRequestsToTell; len(left) != 2 {
+		t.Errorf("a stop during the lookups left %+v to tell", left)
+	}
+	for range 2 {
+		RecoverJobs(r.handler.appState, r.handler.gitUseCase, nil, r.handler)
+	}
+
+	var texts []string
+	for _, entry := range r.handler.appState.GetAllOutboxMessages() {
+		texts = append(texts, string(entry.Data))
+	}
+	if len(texts) != 1 || !strings.Contains(texts[0], "Agent opened 2 pull requests:") {
+		t.Errorf("the outbox holds %q, want one message with both PRs", texts)
+	}
+	job := r.job("j1")
+	if !slices.Equal(job.AnnouncedPullRequests, []string{apiPR, webPR}) || len(job.PullRequestsToTell) != 0 {
+		t.Errorf("stored %q as told and %+v as not told", job.AnnouncedPullRequests, job.PullRequestsToTell)
+	}
 }

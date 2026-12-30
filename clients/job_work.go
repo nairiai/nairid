@@ -330,24 +330,38 @@ func (g *GitClient) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bran
 	return nil, nil
 }
 
+// LinkedPullRequest is what GitHub says about the PR behind a link.
+type LinkedPullRequest struct {
+	URL       string    `json:"url"`
+	CreatedAt time.Time `json:"createdAt"`
+	// ByThisLogin: the login gh uses here opened it.
+	ByThisLogin bool `json:"viewerDidAuthor"`
+}
+
+const linkedPullRequestQuery = `query($url: URI!) { resource(url: $url) { ... on PullRequest { url createdAt viewerDidAuthor } } }`
+
 // PullRequestAt asks GitHub once for the PR behind a link, open or not. dir only says where gh runs.
-func (g *GitClient) PullRequestAt(ctx context.Context, dir, url string) (*OpenPullRequest, error) {
-	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "view", url, "--json=number,url,createdAt")
+func (g *GitClient) PullRequestAt(ctx context.Context, dir, url string) (*LinkedPullRequest, error) {
+	cmd := newRepoCommandContext(ctx, nil, "gh", "api", "graphql", "--hostname=github.com", "-f", "url="+url, "-f", "query="+linkedPullRequestQuery)
 	cmd.Dir = dir
 	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up %s: %w\nOutput: %s", url, err, RedactURLCredentials(string(output)))
 	}
-	start := bytes.IndexByte(output, '{')
-	if start < 0 {
-		return nil, fmt.Errorf("failed to read %s: no PR in gh's answer", url)
+	var answer struct {
+		Data struct {
+			Resource LinkedPullRequest `json:"resource"`
+		} `json:"data"`
 	}
-	var pullRequest OpenPullRequest
-	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&pullRequest); err != nil {
+	start := max(bytes.IndexByte(output, '{'), 0)
+	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&answer); err != nil {
 		return nil, fmt.Errorf("failed to read %s: %w", url, err)
 	}
-	return &pullRequest, nil
+	if answer.Data.Resource.URL == "" {
+		return nil, fmt.Errorf("failed to read %s: GitHub shows no PR there", url)
+	}
+	return &answer.Data.Resource, nil
 }
 
 func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }

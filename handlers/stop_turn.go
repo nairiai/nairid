@@ -243,7 +243,7 @@ func (mh *MessageHandler) runSteerableTurn(
 	defer mh.turns.leave()
 	turn := mh.turns.beginFed(jobID, mh.feedFrom(jobID, processedMessageID, queue))
 	mh.idleReporter.Changed()
-	err := handle(services.WithToolCallWatch(turn.feed.offer(turn.ctx), turn.noteToolCall))
+	err := handle(mh.watchForOpenedPullRequests(turn.feed.offer(turn.ctx), jobID))
 	turn.feed.stop()
 	defer turn.feed.giveBackUnsettled()
 	stopPressed, unread := mh.turns.End(jobID, turn)
