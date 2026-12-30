@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -309,5 +310,23 @@ func TestAShutdownKeepsOnlyAFinishedCodexTurn(t *testing.T) {
 	}
 	if !errors.Is(err, clients.ErrStoppedForShutdown) {
 		t.Fatalf("a cut turn must run again after the restart, got %v", err)
+	}
+}
+
+func TestAnMCPToolCallKeepsItsArgumentsAndResult(t *testing.T) {
+	var item serverItem
+	if err := json.Unmarshal([]byte(`{"id":"i","type":"mcpToolCall","server":"github","tool":"create_pull_request","status":"completed",
+		"arguments":{"title":"x"},"result":{"content":[]}}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	line, err := json.Marshal(item.asExecItem())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `"arguments":{"title":"x"}`; !strings.Contains(string(line), want) {
+		t.Errorf("%s lacks %s", line, want)
+	}
+	if want := `"result":{"content":[]}`; !strings.Contains(string(line), want) {
+		t.Errorf("%s lacks %s", line, want)
 	}
 }

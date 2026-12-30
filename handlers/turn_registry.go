@@ -5,6 +5,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"nairid/services"
 )
 
 // releasedJobMemory outlives a job poll (60s client timeout) sent before a released stop landed.
@@ -15,6 +17,24 @@ type runningTurn struct {
 	cancel        context.CancelFunc
 	toldAboutWork atomic.Bool
 	feed          *turnFeed // nil when messages wait for the turn to end
+	startedAt     time.Time
+	openedMu      sync.Mutex
+	opened        []services.OpenedPullRequest // PRs its tool calls seem to have opened, not told yet
+}
+
+func (turn *runningTurn) noteToolCall(call services.ToolCall) {
+	opened := services.OpenedPullRequests(call)
+	turn.openedMu.Lock()
+	defer turn.openedMu.Unlock()
+	turn.opened = append(turn.opened, opened...)
+}
+
+func (turn *runningTurn) takeOpened() []services.OpenedPullRequest {
+	turn.openedMu.Lock()
+	defer turn.openedMu.Unlock()
+	opened := turn.opened
+	turn.opened = nil
+	return opened
 }
 
 type turnRegistry struct {
@@ -137,7 +157,7 @@ func (r *turnRegistry) Begin(jobID string) *runningTurn {
 // beginFed is Begin for a turn that messages may join through the feed newFeed makes. A nil newFeed makes none.
 func (r *turnRegistry) beginFed(jobID string, newFeed func(ctx context.Context) *turnFeed) *runningTurn {
 	ctx, cancel := context.WithCancel(context.Background())
-	turn := &runningTurn{ctx: ctx, cancel: cancel}
+	turn := &runningTurn{ctx: ctx, cancel: cancel, startedAt: time.Now()}
 	if newFeed != nil {
 		turn.feed = newFeed(ctx)
 	}
@@ -164,6 +184,17 @@ func (r *turnRegistry) noteToldAboutWork(jobID string) {
 	if turn, running := r.turns[jobID]; running {
 		turn.toldAboutWork.Store(true)
 	}
+}
+
+// takeOpenedPullRequests gives the PRs the job's running turn seems to have opened, once, and when it began.
+func (r *turnRegistry) takeOpenedPullRequests(jobID string) (opened []services.OpenedPullRequest, turnBegan time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	turn, running := r.turns[jobID]
+	if !running {
+		return nil, time.Time{}
+	}
+	return turn.takeOpened(), turn.startedAt
 }
 
 // steeredIDs is the messages that joined the job's running turn.

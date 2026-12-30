@@ -474,17 +474,19 @@ func (t *serverTurn) failure() error {
 }
 
 type serverItem struct {
-	ID               string `json:"id"`
-	Type             string `json:"type"`
-	ClientID         string `json:"clientId"`
-	Text             string `json:"text"`
-	Status           string `json:"status"`
-	Command          string `json:"command"`
-	AggregatedOutput string `json:"aggregatedOutput"`
-	ExitCode         *int   `json:"exitCode"`
-	Server           string `json:"server"`
-	Tool             string `json:"tool"`
-	Query            string `json:"query"`
+	ID               string          `json:"id"`
+	Type             string          `json:"type"`
+	ClientID         string          `json:"clientId"`
+	Text             string          `json:"text"`
+	Status           string          `json:"status"`
+	Command          string          `json:"command"`
+	AggregatedOutput string          `json:"aggregatedOutput"`
+	ExitCode         *int            `json:"exitCode"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Result           json.RawMessage `json:"result"`
+	Query            string          `json:"query"`
 	Changes          []struct {
 		Path string `json:"path"`
 	} `json:"changes"`
@@ -526,7 +528,7 @@ func (i serverItem) asExecItem() map[string]any {
 	case "fileChange":
 		return map[string]any{"id": i.ID, "type": "file_change", "changes": i.Changes, "status": status}
 	case "mcpToolCall":
-		return map[string]any{"id": i.ID, "type": "mcp_tool_call", "server": i.Server, "tool": i.Tool, "status": status}
+		return map[string]any{"id": i.ID, "type": "mcp_tool_call", "server": i.Server, "tool": i.Tool, "arguments": i.Arguments, "result": i.Result, "status": status}
 	case "webSearch":
 		return map[string]any{"id": i.ID, "type": "web_search", "query": i.Query}
 	case "collabAgentToolCall":

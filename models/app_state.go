@@ -87,6 +87,33 @@ type JobData struct {
 	// Whether the thread of a job laid out in a job folder was told once that files outside its repo folders
 	// are not saved to GitHub.
 	OutsideFilesTold bool `json:"outside_files_told,omitempty"`
+	// Links of the PRs the job's thread was told the agent opened, in any repository and on any branch.
+	AnnouncedPullRequests []string `json:"announced_pull_requests,omitempty"`
+}
+
+// KnowsPullRequest says whether the job's thread has the PR behind url already, or the job had it before.
+func (job JobData) KnowsPullRequest(url string) bool {
+	isIt := func(known JobPullRequest) bool { return strings.EqualFold(known.URL, url) }
+	return job.WasAnnounced(url) || slices.ContainsFunc(job.PullRequests, isIt) ||
+		slices.ContainsFunc(job.Repos, func(repo JobRepo) bool { return slices.ContainsFunc(repo.PullRequests, isIt) })
+}
+
+func (job JobData) WasAnnounced(url string) bool {
+	return slices.ContainsFunc(job.AnnouncedPullRequests, func(known string) bool { return strings.EqualFold(known, url) })
+}
+
+// withAnnouncedOf keeps what the thread was told: a turn's end stores the job as it was built at its start.
+func (job JobData) withAnnouncedOf(stored *JobData) []string {
+	announced := slices.Clone(job.AnnouncedPullRequests)
+	if stored == nil {
+		return announced
+	}
+	for _, url := range stored.AnnouncedPullRequests {
+		if !job.WasAnnounced(url) {
+			announced = append(announced, url)
+		}
+	}
+	return announced
 }
 
 // JobRepo is one repo of a job in a job folder.
@@ -185,6 +212,7 @@ func copyOfJob(job *JobData) JobData {
 	copied := *job
 	copied.PullRequests = slices.Clone(job.PullRequests)
 	copied.Repos = copyOfRepos(job.Repos)
+	copied.AnnouncedPullRequests = slices.Clone(job.AnnouncedPullRequests)
 	return copied
 }
 
@@ -343,6 +371,7 @@ func (a *AppState) UpdateJobData(jobID string, data JobData) error {
 	defer a.mutex.Unlock()
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
+	data.AnnouncedPullRequests = data.withAnnouncedOf(a.jobs[jobID])
 	a.jobs[jobID] = &data
 
 	// Persist state after updating
@@ -536,6 +565,7 @@ func (a *AppState) CompleteTurn(data JobData, reply *OutboxMessage, at time.Time
 
 	data.PullRequests = storedPullRequests(data.PullRequests)
 	data.Repos = copyOfRepos(data.Repos)
+	data.AnnouncedPullRequests = data.withAnnouncedOf(job)
 	a.jobs[data.JobID] = &data
 	err := a.endTurnLocked(append([]string{data.ProcessedMessageID}, steered...), []*OutboxMessage{reply}, at)
 	if err != nil {

@@ -1317,14 +1317,7 @@ func (mh *MessageHandler) sendGitActivitySystemMessage(
 		return nil
 	}
 
-	if commitResult.JustCreatedPR && commitResult.PullRequestLink != "" {
-		// New PR created
-		message := pullRequestOpenedText(commitResult.PullRequestLink)
-		if err := mh.sendSystemMessage(message, slackMessageID, jobID); err != nil {
-			log.Info("❌ Failed to send PR creation system message: %v", err)
-			return fmt.Errorf("failed to send PR creation system message: %w", err)
-		}
-	} else if !commitResult.JustCreatedPR && commitResult.CommitHash != "" && commitResult.RepositoryURL != "" {
+	if commitResult.CommitHash != "" && commitResult.RepositoryURL != "" {
 		// Commit added to existing PR
 		shortHash := commitResult.CommitHash
 		if len(shortHash) > 7 {

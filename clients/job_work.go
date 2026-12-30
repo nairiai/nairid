@@ -330,6 +330,26 @@ func (g *GitClient) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bran
 	return nil, nil
 }
 
+// PullRequestAt asks GitHub once for the PR behind a link, open or not. dir only says where gh runs.
+func (g *GitClient) PullRequestAt(ctx context.Context, dir, url string) (*OpenPullRequest, error) {
+	cmd := newRepoCommandContext(ctx, nil, "gh", "pr", "view", url, "--json=number,url,createdAt")
+	cmd.Dir = dir
+	configureFetchProcessGroup(cmd, FetchOriginWaitDelay)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up %s: %w\nOutput: %s", url, err, RedactURLCredentials(string(output)))
+	}
+	start := bytes.IndexByte(output, '{')
+	if start < 0 {
+		return nil, fmt.Errorf("failed to read %s: no PR in gh's answer", url)
+	}
+	var pullRequest OpenPullRequest
+	if err := json.NewDecoder(bytes.NewReader(output[start:])).Decode(&pullRequest); err != nil {
+		return nil, fmt.Errorf("failed to read %s: %w", url, err)
+	}
+	return &pullRequest, nil
+}
+
 func (p *OpenPullRequest) ID() string { return strconv.Itoa(p.Number) }
 
 // BranchPullRequest is a PR of a branch in this repository, as GitHub reports it. State is "open",

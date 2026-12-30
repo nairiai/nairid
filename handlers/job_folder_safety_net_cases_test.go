@@ -74,8 +74,8 @@ func TestEachPRTheAgentOpensInAJobFolderGetsItsMessageOnceAlsoAcrossARestart(t *
 	f.openPRs(t, "web", openPR(7, "acme/web"))
 	f.turnLeaving(t, "j1", "cmsg_3", "acme/web/w2.txt")
 	want := []string{
-		"Agent opened a [pull request](https://github.com/acme/api/pull/3)",
-		"Agent opened a [pull request](https://github.com/acme/web/pull/7)",
+		"Agent opened 2 pull requests:\n- [acme/api #3](https://github.com/acme/api/pull/3)\n" +
+			"- [acme/web #7](https://github.com/acme/web/pull/7)",
 	}
 	if got := f.newTexts(t, &told); !slices.Equal(got, want) {
 		t.Fatalf("the turn that opened the PRs told %q, want %q", got, want)

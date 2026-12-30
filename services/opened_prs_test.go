@@ -1,0 +1,65 @@
+package services
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestOpenedPullRequests(t *testing.T) {
+	const (
+		pr    = "https://github.com/acme/api/pull/41"
+		other = "https://github.com/acme/web/pull/7"
+	)
+	sure := []OpenedPullRequest{{URL: pr, Certain: true}}
+	unsure := []OpenedPullRequest{{URL: pr}}
+	bash := func(command string) ToolCall { return ToolCall{Name: "Bash", Input: command, Output: pr + "\n"} }
+	cases := []struct {
+		name string
+		call ToolCall
+		want []OpenedPullRequest
+	}{
+		{"gh pr create", bash(`gh pr create --title "Fix" --body "x"`), sure},
+		{"after another command", bash("git push -u origin HEAD && gh pr create --fill"), sure},
+		{"on its own line", bash("cd ../web\ngh pr create --fill"), sure},
+		{"in a variable", bash(`URL=$(gh pr create --fill); echo "$URL"`), sure},
+		{"with a token and a path", bash(`GH_TOKEN="$T" /usr/bin/gh -R acme/api pr create --fill`), sure},
+		{"gh pr new", bash("gh pr new --fill"), sure},
+		{"through codex's shell", ToolCall{Name: "command_execution", Input: `/bin/bash -lc "gh pr create --fill"`, Output: pr}, sure},
+		{"gh api", bash("gh api repos/acme/api/pulls -f title=Fix -f head=fix -f base=main"), sure},
+		{"curl", ToolCall{
+			Name: "bash", Input: `curl -X POST https://api.github.com/repos/acme/api/pulls -d @pr.json`,
+			Output: `{"html_url":"` + pr + `","_links":{"html":{"href":"` + pr + `"}}}`,
+		}, sure},
+		{"GraphQL", bash(`gh api graphql -f query='mutation { createPullRequest(input: {}) { pullRequest { url } } }'`), sure},
+		{"GitHub's MCP tool", ToolCall{
+			Name: "mcp__github__create_pull_request", Input: `{"title":"Fix"}`, Output: `[{"text":"{\"url\":\"https:\/\/github.com\/acme\/api\/pull\/41\"}"}]`,
+		}, sure},
+		{"Composio's tool", ToolCall{
+			Name: "mcp__composio__COMPOSIO_MULTI_EXECUTE_TOOL", Input: `{"tool_slug":"GITHUB_CREATE_A_PULL_REQUEST"}`, Output: pr,
+		}, sure},
+		{"two in one call", ToolCall{Name: "Bash", Input: "gh pr create --fill; cd ../web; gh pr create --fill", Output: pr + "\n" + other},
+			[]OpenedPullRequest{{URL: pr, Certain: true}, {URL: other, Certain: true}}},
+		{"more links than creates", ToolCall{Name: "Bash", Input: "gh pr create --fill; gh pr list", Output: pr + "\n" + other},
+			[]OpenedPullRequest{{URL: pr}, {URL: other}}},
+		{"a failed create", ToolCall{Name: "Bash", Input: "gh pr create --fill", Output: "already exists: " + pr, Failed: true}, unsure},
+		{"a link from the command", ToolCall{Name: "Bash", Input: `gh pr create --body "After ` + other + `"`, Output: other + "\n" + pr}, sure},
+
+		{"view", bash("gh pr view 41"), nil},
+		{"list", bash("gh pr list --json url"), nil},
+		{"edit and comment", bash("gh pr edit 41 --title x && gh pr comment 41 --body y"), nil},
+		{"reading through the API", bash("gh api repos/acme/api/pulls"), nil},
+		{"reading through the API with fields", bash("gh api --method GET repos/acme/api/pulls -f state=open"), nil},
+		{"commenting through the API", bash("gh api repos/acme/api/pulls/41/comments -f body=x"), nil},
+		{"only named in a text", bash(`grep -rn "gh pr create" docs`), nil},
+		{"another tool", ToolCall{Name: "Read", Input: `{"file":"gh pr create"}`, Output: pr}, nil},
+		{"updating with an MCP tool", ToolCall{Name: "mcp__github__update_pull_request", Input: "{}", Output: pr}, nil},
+		{"reviewing with an MCP tool", ToolCall{Name: "mcp__github__create_pull_request_review", Input: "{}", Output: pr}, nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := OpenedPullRequests(c.call); !slices.Equal(got, c.want) {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}

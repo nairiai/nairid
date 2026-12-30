@@ -148,15 +148,7 @@ func (o *OpenCodeService) StartNewConversationWithOptions(
 
 	finalOptions := o.deriveOpenCodeOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		onLine = func(line []byte) {
-			if progress := MapOpenCodeLineToProgress(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, MapOpenCodeLineToProgress, finishedToolCallsIn)
 
 	runStart := time.Now().Add(-1 * time.Second) // small skew tolerance
 	rawOutput, err := o.openCodeClient.StartNewSession(ctx, prompt, finalOptions, onLine)
@@ -282,15 +274,7 @@ func (o *OpenCodeService) ContinueConversationWithOptions(
 
 	finalOptions := o.deriveOpenCodeOptions(options)
 
-	// Create progress callback if emitter is set
-	var onLine clients.ProgressCallback
-	if emitter != nil {
-		onLine = func(line []byte) {
-			if progress := MapOpenCodeLineToProgress(line); progress != nil {
-				emitter(*progress)
-			}
-		}
-	}
+	onLine := services.OnEachLine(ctx, emitter, MapOpenCodeLineToProgress, finishedToolCallsIn)
 
 	runStart := time.Now().Add(-1 * time.Second) // small skew tolerance
 	rawOutput, err := o.openCodeClient.ContinueSession(ctx, sessionID, prompt, finalOptions, onLine)

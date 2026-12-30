@@ -278,6 +278,11 @@ func (g *GitUseCase) OpenPullRequestOfBranchWithin(ctx context.Context, dir, bra
 	return g.gitClient.OpenPullRequestOfBranchWithin(ctx, g.folder(dir), branch)
 }
 
+// PullRequestAt asks GitHub for the PR behind a link, with gh run in dir.
+func (g *GitUseCase) PullRequestAt(ctx context.Context, dir, url string) (*clients.OpenPullRequest, error) {
+	return g.gitClient.PullRequestAt(ctx, g.folder(dir), url)
+}
+
 // JobBranchPushedWithoutAnyPR says whether all of this is true now for the folder dir ("" for the repository
 // itself): it is on branch; branch is where origin's copy of it is, as the clone last saw origin, and holds a
 // commit made after the second the job began that origin's default branch does not have; GitHub has branch

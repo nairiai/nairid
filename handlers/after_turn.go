@@ -86,6 +86,7 @@ func (mh *MessageHandler) retrySave(job models.JobData) (workLeft bool) {
 
 func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, processedMessageID, commitMessage string, tellFailure bool) (workLeft bool) {
 	if !mh.appState.GetRepositoryContext().IsRepoMode {
+		mh.tellOpenedPullRequests(ctx, job, nil, processedMessageID, mh.sendNotice)
 		return false
 	}
 	if usesJobFolder(&job) {
@@ -94,6 +95,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	if job.Mode == models.AgentModeAsk {
 		mh.warnAboutLookOnlyChanges(job, processedMessageID)
 		mh.setAsideLookOnlyWork(job)
+		mh.tellOpenedPullRequests(ctx, job, nil, processedMessageID, mh.sendNotice)
 		return false
 	}
 	released := func() bool { return mh.turns.isReleased(job.JobID) }
@@ -136,7 +138,7 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 	branch = cmp.Or(branch, job.BranchName)
 	isNew := pullRequest != nil && !slices.ContainsFunc(job.PullRequests, func(known models.JobPullRequest) bool {
 		return known.Number == pullRequest.Number
-	}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second))
+	}) && !pullRequest.CreatedAt.Before(job.StartedAt.Truncate(time.Second)) && !mh.wasAnnounced(job.JobID, pullRequest.URL)
 	openPRURL := ""
 	if pullRequest != nil {
 		openPRURL = pullRequest.URL
@@ -165,9 +167,11 @@ func (mh *MessageHandler) saveWork(ctx context.Context, job models.JobData, proc
 		log.Error("❌ Failed to store the saved work of job %s: %v", job.JobID, err)
 	}
 
+	var newOnBranch []string
 	if isNew {
-		mh.sendGitActivity(&usecases.AutoCommitResult{JustCreatedPR: true, PullRequestLink: pullRequest.URL}, processedMessageID, job.JobID)
+		newOnBranch = []string{pullRequest.URL}
 	}
+	mh.tellOpenedPullRequests(ctx, job, newOnBranch, processedMessageID, mh.sendNotice)
 	switch {
 	case saveErr != nil:
 		if tellFailure {
