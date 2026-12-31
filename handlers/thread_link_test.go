@@ -96,12 +96,12 @@ func (j *linkJob) footersTold() []string {
 	prompts, systemPrompts := j.agent.turns()
 	footers := make([]string, len(prompts))
 	for i := range prompts {
-		_, after, found := strings.Cut(prompts[i]+systemPrompts[i], "End the PR text with the line \"")
+		_, after, found := strings.Cut(prompts[i]+systemPrompts[i], "End its text with the line \"")
 		if !found {
 			footers[i] = "(no footer line)"
 			continue
 		}
-		footers[i], _, _ = strings.Cut(after, "\".\n")
+		footers[i], _, _ = strings.Cut(after, "\". ")
 	}
 	return footers
 }

@@ -12,6 +12,7 @@ import (
 
 	"nairid/core"
 	"nairid/models"
+	"nairid/services"
 )
 
 // savedKey reads one key of job j1 from the state file, and whether the file has the job.
@@ -186,7 +187,7 @@ func TestASessionStartedOverSavesHowItBegan(t *testing.T) {
 			t.Fatalf("ran %d turns, want 2", len(prompts))
 		}
 		for i := range prompts {
-			if !strings.HasPrefix(prompts[i], agreedLookOnlyRule+"\n\n") || strings.Contains(systemPrompts[i], endOfNairisRules) {
+			if !strings.HasPrefix(prompts[i], services.WithInstructions(agreedLookOnlyRule, "")) || strings.Contains(systemPrompts[i], agreedLookOnlyRule) {
 				t.Errorf("turn %d did not get the rule in front of the message only:\nmessage:\n%s\nsystem prompt:\n%s", i+1, prompts[i], systemPrompts[i])
 			}
 		}

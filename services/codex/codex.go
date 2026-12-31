@@ -201,10 +201,7 @@ func (c *CodexService) StartNewConversationWithSystemPrompt(
 ) (*services.CLIAgentResult, error) {
 	// Codex doesn't have a system prompt option like Claude
 	// We prepend it to the prompt instead
-	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
-		systemPrompt + "\n\n" +
-		"# USER MESSAGE\n" +
-		prompt
+	finalPrompt := services.WithInstructions(systemPrompt, prompt)
 	log.Info("Prepending system prompt to user prompt with clear delimiters")
 	return c.StartNewConversationWithOptions(context.Background(), finalPrompt, nil, nil)
 }
@@ -361,13 +358,7 @@ func (c *CodexService) StartNewConversationWithProgress(
 	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
-	finalPrompt := prompt
-	if systemPrompt != "" {
-		finalPrompt = "# BEHAVIOR INSTRUCTIONS\n" +
-			systemPrompt + "\n\n" +
-			"# USER MESSAGE\n" +
-			prompt
-	}
+	finalPrompt := services.WithInstructions(systemPrompt, prompt)
 	return c.StartNewConversationWithOptions(ctx, finalPrompt, codexOptionsFor(workDir, effort, sessionTimeout, outboundDir), emitter)
 }
 

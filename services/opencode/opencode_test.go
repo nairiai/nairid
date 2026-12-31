@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -236,17 +235,8 @@ func TestOpenCodeService_StartNewConversationWithSystemPrompt(t *testing.T) {
 			expectedOutput:  "Hello! I'm here to help.",
 			expectedSession: "ses_sys1",
 			verifyPrompt: func(t *testing.T, prompt string) {
-				if !strings.Contains(prompt, "# BEHAVIOR INSTRUCTIONS") {
-					t.Error("Expected prompt to contain BEHAVIOR INSTRUCTIONS header")
-				}
-				if !strings.Contains(prompt, "You are a helpful assistant.") {
-					t.Error("Expected prompt to contain system prompt")
-				}
-				if !strings.Contains(prompt, "# USER MESSAGE") {
-					t.Error("Expected prompt to contain USER MESSAGE header")
-				}
-				if !strings.Contains(prompt, "Hello") {
-					t.Error("Expected prompt to contain user message")
+				if want := services.WithInstructions("You are a helpful assistant.", "Hello"); prompt != want {
+					t.Errorf("the prompt is %q, want %q", prompt, want)
 				}
 			},
 		},

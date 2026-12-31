@@ -21,7 +21,7 @@ const (
 	reposBeingClonedText   = "This agent is still getting its repositories ready, so the job cannot start yet. Nairi will try again."
 	reposNotReadyText      = "This agent could not get all its repositories ready, so the job did not start. Check the agent's repositories, then send your message again."
 	jobFolderJobEndsText   = "This job ended: its repository folders are no longer all on this agent. Send your message again to start a new job."
-	jobFolderRuleLine      = "This job has more than one repository, each in its own folder: %s. Work inside these folders, and run git in the folder of the repository you change. Files outside them are not saved. Open one pull request for each repository you change.\n"
+	jobFolderRuleLine      = "\nThis job has more than one repository, each in its own folder: %s. Work inside these folders, and run git in the folder of the repository you change. Files outside these folders are not saved."
 	jobStartHoldLimit      = 55 * time.Minute
 	jobStartHoldForgetTime = 2 * time.Hour
 )
