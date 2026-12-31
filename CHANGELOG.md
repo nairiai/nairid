@@ -1,3 +1,18 @@
+## [v0.0.163] - 2026-12-31
+
+### Improvements
+
+- Agents get much shorter instructions from nairid. The limits stay the same: look-only jobs change nothing, nothing is pushed to the default branch, and only the person who sent a message can ask for a merge ([#371](https://github.com/nairiai/nairid/pull/371))
+
+### Bugfixes
+
+- Codex and OpenCode, and Claude Code on Windows, no longer take Nairi's own instructions for a person's words and save them to memory. The instructions now stand in a `<system_instructions>` block in front of the message ([#371](https://github.com/nairiai/nairid/pull/371))
+
+### Upgrade and rollback
+
+- No settings or saved files change. A running conversation gets the new per-message rules from its next message on
+- To go back, use 0.0.162
+
 ## [v0.0.162] - 2026-12-31
 
 ### Features
