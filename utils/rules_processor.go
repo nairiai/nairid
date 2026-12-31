@@ -143,14 +143,15 @@ func removeManagedClaudeRules(targetHomeDir string) error {
 	if _, err := readFileAsTargetUser(filepath.Join(claudeRulesDir, claudeRulesMarker)); err != nil {
 		return nil
 	}
+	memory, _ := readFileAsTargetUser(claudeMemoryRulePath(homeDir))
 	log.Info("📋 Removing the rules nairid deployed to %s", claudeRulesDir)
 	if err := removeAllAsTargetUser(claudeRulesDir); err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("failed to remove the deployed rules: %w", err)
 	}
-	return nil
+	return writeOrRemove(claudeMemoryRulePath(homeDir), string(memory))
 }
 
-// removeGeneratedAgentsMd deletes an AGENTS.md nairid generated, once no rules are left.
+// removeGeneratedAgentsMd deletes an AGENTS.md nairid generated, once no rules are left. The Memory section stays.
 func removeGeneratedAgentsMd(agentsMdPath string) error {
 	content, err := readFileAsTargetUser(agentsMdPath)
 	if err != nil {
@@ -159,11 +160,9 @@ func removeGeneratedAgentsMd(agentsMdPath string) error {
 	if !strings.HasPrefix(string(content), generatedRulesHeader) {
 		return nil
 	}
-	log.Info("📋 Removing the AGENTS.md nairid generated at %s", agentsMdPath)
-	if err := removeAllAsTargetUser(agentsMdPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("failed to remove the generated AGENTS.md: %w", err)
-	}
-	return nil
+	log.Info("📋 Removing the rules nairid generated in %s", agentsMdPath)
+	_, memory := splitMemorySection(string(content))
+	return writeOrRemove(agentsMdPath, withMemorySection("", memory))
 }
 
 // ClaudeCodeRulesProcessor handles rules processing for Claude Code
@@ -178,6 +177,8 @@ func NewClaudeCodeRulesProcessor(workDir string) *ClaudeCodeRulesProcessor {
 // targetHomeDir specifies the home directory to deploy rules to.
 // If empty, uses the current user's home directory.
 func (p *ClaudeCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
+	harnessFilesMu.Lock()
+	defer harnessFilesMu.Unlock()
 	log.Info("📋 Processing rules for Claude Code agent")
 
 	// Get rule files from nairid directory
@@ -199,6 +200,8 @@ func (p *ClaudeCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
 	}
 	claudeRulesDir := filepath.Join(homeDir, ".claude", "rules")
 
+	memory, _ := readFileAsTargetUser(claudeMemoryRulePath(homeDir))
+
 	// Replacing the whole directory drops stale rules.
 	err = replaceDirAsTargetUser(claudeRulesDir, nil, fmt.Sprintf("%d rule(s)", len(ruleFiles)), nil, func(w *dirWriter) error {
 		for _, ruleFile := range ruleFiles {
@@ -209,6 +212,11 @@ func (p *ClaudeCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
 			destPath := filepath.Join(claudeRulesDir, filepath.Base(ruleFile))
 			if err := w.writeFile(destPath, content, 0644); err != nil {
 				return fmt.Errorf("failed to write rule file %s: %w", destPath, err)
+			}
+		}
+		if len(memory) > 0 {
+			if err := w.writeFile(claudeMemoryRulePath(homeDir), memory, 0644); err != nil {
+				return fmt.Errorf("failed to keep the Memory section: %w", err)
 			}
 		}
 		if err := w.writeFile(filepath.Join(claudeRulesDir, claudeRulesMarker), nil, 0644); err != nil {
@@ -243,6 +251,8 @@ func NewOpenCodeRulesProcessor(workDir string) *OpenCodeRulesProcessor {
 // targetHomeDir specifies the home directory to deploy config to.
 // If empty, uses the current user's home directory.
 func (p *OpenCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
+	harnessFilesMu.Lock()
+	defer harnessFilesMu.Unlock()
 	log.Info("📋 Processing rules for OpenCode agent")
 
 	// Get rule files from nairid directory
@@ -305,7 +315,10 @@ func (p *OpenCodeRulesProcessor) ProcessRules(targetHomeDir string) error {
 	agentsMdPath := filepath.Join(opencodeConfigDir, "AGENTS.md")
 	log.Info("📋 Creating AGENTS.md at: %s", agentsMdPath)
 
-	if err := writeFileAsTargetUser(agentsMdPath, []byte(sb.String()), 0644); err != nil {
+	existing, _ := readFileAsTargetUser(agentsMdPath)
+	_, memory := splitMemorySection(string(existing))
+	content := withMemorySection(sb.String(), memory)
+	if err := writeFileAsTargetUser(agentsMdPath, []byte(content), 0644); err != nil {
 		return fmt.Errorf("failed to write AGENTS.md: %w", err)
 	}
 
@@ -340,6 +353,8 @@ func NewCodexRulesProcessor() *CodexRulesProcessor {
 // targetHomeDir specifies the home directory to deploy config to.
 // If empty, uses the current user's home directory.
 func (p *CodexRulesProcessor) ProcessRules(targetHomeDir string) error {
+	harnessFilesMu.Lock()
+	defer harnessFilesMu.Unlock()
 	log.Info("📋 Processing rules for Codex agent")
 
 	// Get rule files from nairid directory
@@ -402,7 +417,10 @@ func (p *CodexRulesProcessor) ProcessRules(targetHomeDir string) error {
 	agentsMdPath := filepath.Join(codexConfigDir, "AGENTS.md")
 	log.Info("📋 Creating AGENTS.md at: %s", agentsMdPath)
 
-	if err := writeFileAsTargetUser(agentsMdPath, []byte(sb.String()), 0644); err != nil {
+	existing, _ := readFileAsTargetUser(agentsMdPath)
+	_, memory := splitMemorySection(string(existing))
+	content := withMemorySection(sb.String(), memory)
+	if err := writeFileAsTargetUser(agentsMdPath, []byte(content), 0644); err != nil {
 		return fmt.Errorf("failed to write AGENTS.md: %w", err)
 	}
 

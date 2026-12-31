@@ -241,6 +241,7 @@ func (mh *MessageHandler) runSteerableTurn(
 		return
 	}
 	defer mh.turns.leave()
+	defer mh.syncMemoryAfterTurn(jobID)
 	turn := mh.turns.beginFed(jobID, mh.feedFrom(jobID, processedMessageID, queue))
 	mh.idleReporter.Changed()
 	err := handle(mh.watchForOpenedPullRequests(turn.feed.offer(turn.ctx), jobID))

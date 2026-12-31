@@ -32,6 +32,7 @@ import (
 	"nairid/core/socketio"
 	"nairid/core/wake"
 	"nairid/handlers"
+	"nairid/memory"
 	"nairid/models"
 	"nairid/services"
 	claudeservice "nairid/services/claude"
@@ -54,6 +55,7 @@ type CmdRunner struct {
 	agentID         string
 	agentsApiClient *clients.AgentsApiClient
 	mcpConfig       *agentMCPConfig
+	memorySyncer    *memory.Syncer
 	agentRepos      []usecases.RepoName // from --repo or the backend, home first; nil while it has only its start repo
 	repoFolders     []repoFolder        // from two or more --repo, home first
 	jobFolders      *usecases.AgentJobFolders
@@ -958,6 +960,23 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		log.Info("🏠 Agent exec user configured: %s, deploying artifacts to %s", execUser, targetHomeDir)
 	}
 
+	memoryInstance := agentIDForAPI
+	if memoryInstance == "" {
+		memoryInstance = workDir // one nairid runs per folder
+	}
+	memorySyncer, err := memory.New(agentsApiClient, configDir, memoryInstance, agentType, targetHomeDir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to set up agent memory: %w", err)
+	}
+	// Beside the other requests, and before the rules step, which keeps the Memory section.
+	memorySync := startStartupStep(func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), memory.BeforeWorkTimeout)
+		defer cancel()
+		memorySyncer.Sync(ctx, nil)
+		return nil
+	})
+	defer func() { _ = memorySync.wait() }()
+
 	gitClient := clients.NewGitClient()
 
 	// Handle repository path and create repository context.
@@ -1001,6 +1020,8 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		client: agentsApiClient, apiBaseURL: apiBaseURL, agentID: agentIDForAPI,
 		agentType: agentType, workDir: workDir, targetHomeDir: targetHomeDir,
 	}
+
+	_ = memorySync.wait()
 
 	// Process rules based on agent type
 	if err := processAgentRules(agentType, workDir, targetHomeDir); err != nil {
@@ -1086,6 +1107,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
 	messageHandler.SetSecureMode(inSecureMode(permissionMode))
+	messageHandler.SetMemorySync(memorySyncer.Sync)
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{
@@ -1099,6 +1121,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		agentID:           agentID,
 		agentsApiClient:   agentsApiClient,
 		mcpConfig:         mcpConfig,
+		memorySyncer:      memorySyncer,
 		agentRepos:        agentRepos,
 		repoFolders:       repoFolders,
 		wsURL:             wsURL,
@@ -1580,6 +1603,11 @@ func (cr *CmdRunner) refreshConfig() {
 	log.Info("🔄 Refreshing the agent config")
 	if err := fetchAndApplyEnvVars(cr.agentsApiClient, cr.envManager); err != nil {
 		log.Warn("🔄 Failed to refresh env vars: %v", err)
+	}
+	if cr.memorySyncer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), memory.BeforeWorkTimeout)
+		cr.memorySyncer.Sync(ctx, nil)
+		cancel()
 	}
 	if err := cr.mcpConfig.refresh(); err != nil {
 		log.Error("❌ Failed to refresh the agent config: %v", err)

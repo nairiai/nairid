@@ -177,6 +177,22 @@ func (r *turnRegistry) steeredIDs(jobID string) []string {
 	return turn.feed.consumedIDs()
 }
 
+// runningJobs lists first, unless it is "", and then the jobs with a running turn.
+func (r *turnRegistry) runningJobs(first string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	jobs := make([]string, 0, len(r.turns)+1)
+	if first != "" {
+		jobs = append(jobs, first)
+	}
+	for jobID := range r.turns {
+		if jobID != first {
+			jobs = append(jobs, jobID)
+		}
+	}
+	return jobs
+}
+
 func (r *turnRegistry) AnyRunning() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

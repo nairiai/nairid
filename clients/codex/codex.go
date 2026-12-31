@@ -171,8 +171,14 @@ func (c *CodexClient) buildBaseArgs(ctx context.Context, options *clients.CodexO
 			// Default sandbox mode
 			args = append(args, "--sandbox", "workspace-write")
 		}
-		if options != nil && options.OutboundDir != "" && codexTakesOutboundDir(ctx) {
-			args = append(args, "--add-dir", options.OutboundDir)
+		outboundDir := ""
+		if options != nil {
+			outboundDir = options.OutboundDir
+		}
+		if dirs := clients.ExtraDirs(outboundDir); len(dirs) > 0 && codexTakesOutboundDir(ctx) {
+			for _, dir := range dirs {
+				args = append(args, "--add-dir", dir)
+			}
 		}
 	}
 

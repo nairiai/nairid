@@ -16,6 +16,7 @@ import (
 	"nairid/core"
 	"nairid/core/env"
 	"nairid/core/log"
+	"nairid/memory"
 	"nairid/models"
 	"nairid/services"
 	"nairid/usecases"
@@ -60,6 +61,7 @@ type MessageHandler struct {
 	// Set while startup recovery runs, before the sender does: thread posts wait in the outbox.
 	beforeSender atomic.Bool
 	idleReporter *IdleReporter
+	syncMemory   func(ctx context.Context, jobIDs []string) // nil without agent memory
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -101,6 +103,33 @@ func (mh *MessageHandler) SetJobEvictor(evictor JobEvictor) {
 // before the first message.
 func (mh *MessageHandler) SetOnNewJob(onNewJob func()) {
 	mh.onNewJob = onNewJob
+}
+
+// SetMemorySync sets what syncs the agent's memory before each new conversation and after every turn. Call it before
+// the first message.
+func (mh *MessageHandler) SetMemorySync(sync func(ctx context.Context, jobIDs []string)) {
+	mh.syncMemory = sync
+}
+
+// syncMemoryBeforeStart gives a new conversation what people changed in the memory since the last sync.
+func (mh *MessageHandler) syncMemoryBeforeStart(turnCtx context.Context) {
+	if mh.syncMemory == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(turnCtx, memory.BeforeWorkTimeout)
+	defer cancel()
+	mh.syncMemory(ctx, mh.turns.runningJobs(""))
+}
+
+// syncMemoryAfterTurn uploads what the turn learned. Its reply is already queued, but the turn still counts as
+// running, so neither a shutdown nor an idle report comes in between.
+func (mh *MessageHandler) syncMemoryAfterTurn(jobID string) {
+	if mh.syncMemory == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), memory.AfterTurnTimeout)
+	defer cancel()
+	mh.syncMemory(ctx, mh.turns.runningJobs(jobID))
 }
 
 // processAttachmentsForPrompt fetches attachments from API and returns file paths and formatted text
@@ -529,6 +558,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Prepend sender metadata if available
 	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, sessionHasRules)
+
+	mh.syncMemoryBeforeStart(turnCtx)
 
 	// Start Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
