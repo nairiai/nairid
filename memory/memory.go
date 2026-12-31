@@ -498,6 +498,12 @@ func (s *Syncer) apply(
 			return false, changeErr
 		}
 	}
+	for name := range state.Files {
+		if now.has(name) && !after.has(name) {
+			log.Warn("🧠 The memory folder lost files during a sync, the next one downloads all of it")
+			return false, changeErr
+		}
+	}
 	state.Token = token
 	return settled, changeErr
 }

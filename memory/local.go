@@ -123,6 +123,10 @@ func (l *localFiles) blocked(name string) bool {
 	return false
 }
 
+func (l *localFiles) has(name string) bool {
+	return l.hashes[name] != "" || l.blocked(name)
+}
+
 // describedBy says that this is the folder that state is about, and all that is different was done to it since.
 func (l *localFiles) describedBy(state *syncState) bool {
 	return state.Token != "" && l.marker == state.Token

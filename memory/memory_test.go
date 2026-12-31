@@ -1184,6 +1184,23 @@ func TestFolderRemovedDuringASync(t *testing.T) {
 	s.wantDisk(want)
 }
 
+func TestFolderRemovedJustBeforeTheMarkerIsWritten(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "a")
+	s.sync()
+	s.nairi.personWrites("b.md", "b")
+	s.syncer.changeFolder = func(ctx context.Context, dir string, change utils.MemoryChange) error {
+		s.syncer.changeFolder = utils.ChangeMemoryFolder
+		s.removeFolder()
+		return utils.ChangeMemoryFolder(ctx, dir, change)
+	}
+	s.sync()
+	s.sync()
+	want := files{"a.md": "a", "b.md": "b"}
+	s.wantNairi(want)
+	s.wantDisk(want)
+}
+
 // writesOnly stands in for the disk: it writes just the files that ok lets through, and then ends as told.
 func writesOnly(ok func(name string) bool, end func() error) func(context.Context, string, utils.MemoryChange) error {
 	return func(ctx context.Context, dir string, change utils.MemoryChange) error {
