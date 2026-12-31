@@ -45,6 +45,7 @@ type PooledWorktree struct {
 // on large repositories (1GB+), providing instant worktree assignment.
 type WorktreePool struct {
 	ready                []PooledWorktree
+	discarded            []PooledWorktree // guarded by mutex; see discardUnmovable
 	mutex                sync.Mutex
 	mainRepoMu           sync.Mutex // serializes git operations on the main repository (checkout, reset, clean)
 	branchMu             sync.Mutex // serializes pool branch create/rename/delete (shared .git/config and reflog temp file)
@@ -234,6 +235,11 @@ func (p *WorktreePool) Acquire(jobID, branchName string) (string, error) {
 	// Use git worktree move instead of os.Rename to properly update git's internal tracking
 	newPath := filepath.Join(p.basePath, jobID)
 	if err := p.gitClient.MoveWorktree(pooledWT.Path, newPath); err != nil {
+		if errors.Is(err, clients.ErrCrossDeviceMove) {
+			log.Warn("⚠️ Pool worktree %s can't be renamed on this disk, discarding the spares made before it", pooledWT.Path)
+			p.discardUnmovable(pooledWT)
+			return "", ErrWorktreeInvalid
+		}
 		// Failed to move - try to clean up and return error
 		log.Error("❌ Failed to move worktree from %s to %s: %v", pooledWT.Path, newPath, err)
 		// Attempt to remove the broken worktree
@@ -322,6 +328,7 @@ func (p *WorktreePool) replenisherLoop(ctx context.Context, reclaimedFull bool) 
 			return
 		case <-p.replenishChan:
 			log.Debug("🔄 Worktree pool: replenish signal received")
+			p.deleteDiscarded(ctx)
 			p.fillToTarget(ctx)
 		case <-staleTicker.C:
 			// Periodic staleness check; see staleRefreshInterval.
@@ -655,6 +662,31 @@ func (p *WorktreePool) cleanupFailedWorktree(wtPath, branchName string) {
 
 	// Try to delete the branch
 	p.deleteBranch(branchName)
+}
+
+// discardUnmovable drops failed and every spare still in the pool: the same disk layer can hold them all.
+// The replenisher deletes them, as the job that found out is waiting for its own worktree.
+func (p *WorktreePool) discardUnmovable(failed PooledWorktree) {
+	p.mutex.Lock()
+	p.discarded = append(append(p.discarded, failed), p.ready...)
+	p.ready = nil
+	p.mutex.Unlock()
+	p.signalReplenish()
+}
+
+// deleteDiscarded runs before a fill, so the new spares get the room. What a stop leaves behind is
+// reclaimed on the next start.
+func (p *WorktreePool) deleteDiscarded(ctx context.Context) {
+	p.mutex.Lock()
+	discarded := p.discarded
+	p.discarded = nil
+	p.mutex.Unlock()
+	for _, wt := range discarded {
+		if p.fillInterrupted(ctx) {
+			return
+		}
+		p.cleanupFailedWorktree(wt.Path, wt.BranchName)
+	}
 }
 
 // CleanupPool removes all pool worktrees. This should be called during shutdown

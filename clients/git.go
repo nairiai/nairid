@@ -1848,6 +1848,10 @@ func (g *GitClient) GetOriginCommit(branchName string) (string, error) {
 	return commitHash, nil
 }
 
+// ErrCrossDeviceMove is a worktree the disk refuses to rename. OverlayFS does so for a folder from a lower
+// layer, which is where a restored sandbox can have every folder made before its archive.
+var ErrCrossDeviceMove = errors.New("worktree can't be renamed on this disk")
+
 // MoveWorktree moves a worktree to a new path using git worktree move.
 // This properly updates git's internal tracking unlike a simple os.Rename.
 func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
@@ -1859,6 +1863,9 @@ func (g *GitClient) MoveWorktree(oldPath, newPath string) error {
 
 	if err != nil {
 		log.Error("❌ Failed to move worktree: %v\nOutput: %s", err, string(output))
+		if strings.Contains(string(output), "ross-device link") {
+			return fmt.Errorf("%w: %w\nOutput: %s", ErrCrossDeviceMove, err, string(output))
+		}
 		return fmt.Errorf("failed to move worktree: %w\nOutput: %s", err, string(output))
 	}
 
