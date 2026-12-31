@@ -115,6 +115,30 @@ func (l *localFiles) blocked(name string) bool {
 	return false
 }
 
+// lost says that of the files that were synced before, not one is there. Somebody removed the folder then: an agent
+// that tidies up leaves some.
+func (l *localFiles) lost(synced map[string]fileState) bool {
+	for name := range synced {
+		if l.hashes[name] != "" || l.blocked(name) {
+			return false
+		}
+	}
+	return len(synced) > 0
+}
+
+// inTheWay says that text that never reached Nairi is where one of the files goes.
+func (l *localFiles) inTheWay(state *syncState, files []clients.AgentMemoryFile) bool {
+	return slices.ContainsFunc(files, func(file clients.AgentMemoryFile) bool {
+		if !allowedPath(file.Path) {
+			return false
+		}
+		hash := l.hashes[file.Path]
+		known := hash == "" || hash == state.Files[file.Path].Hash ||
+			(!file.Deleted && hash == hashOf([]byte(file.Content)))
+		return l.blocked(file.Path) || !known
+	})
+}
+
 // changes are the deletes and then the writes that bring Nairi up to the folder. Files the backend refused go along
 // with other changes, which may have made room for them, but not on their own.
 func (l *localFiles) changes(state *syncState) []clients.AgentMemoryChange {

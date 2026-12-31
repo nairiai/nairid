@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"nairid/utils"
 )
 
 const (
@@ -17,8 +19,7 @@ const (
 	maxIndexBytes       = 8 << 10
 	maxNotSavedLines    = 20
 
-	sectionHead = "# Memory\n" +
-		"Auto-generated from ~/.nairi/memory/. Edit there, not here.\n" +
+	sectionHead = utils.MemorySectionHead +
 		"Save or fix lasting facts as you learn them: key ones in MEMORY.md, details in subfolders. No secrets.\n"
 )
 

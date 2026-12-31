@@ -960,7 +960,11 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 		log.Info("🏠 Agent exec user configured: %s, deploying artifacts to %s", execUser, targetHomeDir)
 	}
 
-	memorySyncer, err := memory.New(agentsApiClient, configDir, agentType, targetHomeDir)
+	memoryInstance := agentIDForAPI
+	if memoryInstance == "" {
+		memoryInstance = workDir // one nairid runs per folder
+	}
+	memorySyncer, err := memory.New(agentsApiClient, configDir, memoryInstance, agentType, targetHomeDir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to set up agent memory: %w", err)
 	}

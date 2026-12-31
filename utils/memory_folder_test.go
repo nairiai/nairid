@@ -40,7 +40,10 @@ func TestChangeMemoryFolder_NeverLeavesIt(t *testing.T) {
 			if got := readOrEmpty(private); got != "private" {
 				t.Errorf("a file outside now holds %q", got)
 			}
-			for _, name := range []string{"a.md", "dir/a.md", "z.md"} {
+			if info, err := os.Lstat(filepath.Join(dir, "dir")); err != nil || info.Mode().IsRegular() || info.IsDir() {
+				t.Errorf("the link in the way of a folder is gone: %v", err)
+			}
+			for _, name := range []string{"a.md", "z.md"} {
 				if info, err := os.Lstat(filepath.Join(dir, name)); err != nil || !info.Mode().IsRegular() {
 					t.Errorf("%s was not written as a file: %v", name, err)
 				}

@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -223,10 +224,13 @@ type setup struct {
 	config string
 	dir    string
 	syncer *Syncer
+	// instance is the NAIRI_AGENT_ID.
+	instance string
 }
 
 func newSetup(t *testing.T) *setup {
 	t.Helper()
+	t.Setenv("TMPDIR", t.TempDir()) // for the lock file
 	nairi := newFakeNairi()
 	server := httptest.NewServer(nairi)
 	t.Cleanup(server.Close)
@@ -241,7 +245,7 @@ func newSetup(t *testing.T) *setup {
 func (s *setup) restart(key string) {
 	s.Helper()
 	clients.SetMemoryDir("")
-	syncer, err := New(clients.NewAgentsApiClient(key, s.url, ""), s.config, "claude", s.home)
+	syncer, err := New(clients.NewAgentsApiClient(key, s.url, ""), s.config, s.instance, "claude", s.home)
 	if err != nil {
 		s.Fatal(err)
 	}
@@ -305,6 +309,22 @@ func (s *setup) wantNairi(want map[string]string) {
 	s.Helper()
 	if got := s.nairi.live(); !maps.Equal(got, want) {
 		s.Fatalf("in Nairi: %q, want %q", got, want)
+	}
+}
+
+// wantAside checks that a file is in the one folder that was moved aside, and that there is none for "".
+func (s *setup) wantAside(path, content string) {
+	s.Helper()
+	aside, _ := filepath.Glob(s.dir + "-before-*")
+	if path == "" && len(aside) == 0 {
+		return
+	}
+	if path == "" || len(aside) != 1 {
+		s.Fatalf("moved aside: %q", aside)
+	}
+	got, err := os.ReadFile(filepath.Join(aside[0], filepath.FromSlash(path)))
+	if err != nil || string(got) != content {
+		s.Fatalf("%s moved aside holds %q, want %q (%v)", path, got, content, err)
 	}
 }
 
@@ -384,7 +404,7 @@ func TestSectionEditsAreLost(t *testing.T) {
 	s.sync()
 	before := s.section()
 	path := filepath.Join(s.home, ".claude", "rules", "nairi-memory.md")
-	if err := os.WriteFile(path, []byte("edited"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(before+"edited"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	s.sync()
@@ -398,7 +418,7 @@ func TestMovingToAnotherHarnessLeavesNoSectionBehind(t *testing.T) {
 	s.nairi.personWrites("MEMORY.md", "fact")
 	s.sync()
 	var err error
-	s.syncer, err = New(clients.NewAgentsApiClient("key-1", s.url, ""), s.config, "codex", s.home)
+	s.syncer, err = New(clients.NewAgentsApiClient("key-1", s.url, ""), s.config, s.instance, "codex", s.home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -588,23 +608,24 @@ func TestRemovalCutShortDeletesNothingInNairi(t *testing.T) {
 	}
 	s.sync()
 	s.nairi.set(func() { s.nairi.enabled = false; s.nairi.revision++ })
-	locked := filepath.Join(s.dir, "dir")
+	locked := filepath.Dir(s.dir)
 	if err := os.Chmod(locked, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	s.sync() // removes what is not in dir
+	s.sync()
 	if err := os.Chmod(locked, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.onDisk(); got["dir/b.md"] == "" || len(got) == len(want) {
-		t.Fatalf("the removal was not cut short: %q", got)
-	}
+	s.wantDisk(want)
+	s.agentDeletes("a.md")
+	s.agentWrites("late.md", "written while memory was off")
 	s.restart("key-1")
 	s.nairi.set(func() { s.nairi.enabled = true; s.nairi.revision++ })
 	s.sync()
 	s.sync()
 	s.wantNairi(want)
 	s.wantDisk(want)
+	s.wantAside("late.md", "written while memory was off")
 }
 
 func TestMemoryNeverOnTouchesNothing(t *testing.T) {
@@ -668,14 +689,22 @@ func TestOtherAgentUnderTheSameUser(t *testing.T) {
 	}
 }
 
-// second is another nairid under the same user, with its own config folder and its own agent.
+// second is another nairid under the same user, with the same config folder and its own agent.
 func (s *setup) second() *setup {
 	s.Helper()
 	nairi := newFakeNairi()
 	nairi.agentID = "cci_other"
 	server := httptest.NewServer(nairi)
 	s.Cleanup(server.Close)
-	other := &setup{T: s.T, nairi: nairi, url: server.URL, home: s.home, config: s.TempDir(), dir: s.dir}
+	other := &setup{
+		T:        s.T,
+		nairi:    nairi,
+		url:      server.URL,
+		home:     s.home,
+		config:   s.config,
+		dir:      s.dir,
+		instance: "other",
+	}
 	other.restart("key-other")
 	return other
 }
@@ -951,6 +980,7 @@ func TestEmptyFileIsUploaded(t *testing.T) {
 	s.sync()
 	s.wantNairi(files{"empty.md": ""})
 	s.agentWrites("other.md", "x")
+	s.sync()
 	s.agentDeletes("empty.md")
 	s.sync()
 	s.wantNairi(files{"other.md": "x"})
@@ -1023,7 +1053,7 @@ func TestDamagedStateLosesNothing(t *testing.T) {
 	s.nairi.personWrites("MEMORY.md", "fact")
 	s.sync()
 	s.agentWrites("a.md", "unsent")
-	if err := os.WriteFile(filepath.Join(s.config, "memory-sync.json"), []byte("{"), 0o600); err != nil {
+	if err := os.WriteFile(s.syncer.statePath, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s.restart("key-1")
@@ -1128,4 +1158,205 @@ func TestManagedAgent(t *testing.T) {
 	want["link/a.md"] = "through the link"
 	s.wantDisk(want)
 	s.wantNairi(want)
+}
+
+func (s *setup) removeFolder() {
+	s.Helper()
+	if err := os.RemoveAll(s.dir); err != nil {
+		s.Fatal(err)
+	}
+}
+
+func TestFolderRemovedDuringASync(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "a")
+	s.sync()
+	s.nairi.personWrites("b.md", "b")
+	s.nairi.onFetch = s.removeFolder
+	s.sync()
+	s.nairi.onFetch = nil
+	s.agentWrites("new.md", "new")
+	s.sync()
+	s.sync()
+	want := files{"a.md": "a", "b.md": "b", "new.md": "new"}
+	s.wantNairi(want)
+	s.wantDisk(want)
+}
+
+func TestCrashWhileTheFolderIsChanged(t *testing.T) {
+	s := newSetup(t)
+	want := files{"a.md": "a", "b.md": "b", "c.md": "c", "d.md": "d"}
+	s.nairi.personWrites("a.md", "a")
+	s.nairi.personWrites("b.md", "b")
+	s.sync()
+	s.nairi.personWrites("c.md", "c")
+	s.nairi.personWrites("d.md", "d")
+	s.syncer.changeFolder = func(ctx context.Context, dir string, _ []string, writes map[string][]byte) error {
+		s.agentDeletes("b.md")
+		_ = utils.ChangeMemoryFolder(ctx, dir, nil, map[string][]byte{"c.md": writes["c.md"]})
+		panic("nairid stops here")
+	}
+	func() {
+		defer func() { _ = recover() }()
+		s.sync()
+	}()
+	s.wantDisk(files{"a.md": "a", "c.md": "c"})
+	s.restart("key-1")
+	s.sync()
+	s.sync()
+	s.wantNairi(want)
+	s.wantDisk(want)
+	s.wantAside("", "")
+	s.agentDeletes("d.md")
+	s.sync()
+	delete(want, "d.md")
+	s.wantNairi(want)
+}
+
+// A file that comes back on disk before the lost folder was downloaded again must not replace the one in Nairi.
+func TestSameNameWrittenAfterTheFolderWasLost(t *testing.T) {
+	s := newSetup(t)
+	s.agentWrites("MEMORY.md", "ignored")
+	s.removeFolder()
+	s.sync()
+	s.agentWrites("MEMORY.md", "all the facts") // the agent's own, so an upload over it is no conflict
+	s.sync()
+	s.removeFolder()
+	s.nairi.set(func() { s.nairi.status = 500 })
+	s.sync()
+	s.agentWrites("MEMORY.md", "one new fact")
+	s.nairi.set(func() { s.nairi.status = 0 })
+	s.sync()
+	s.sync()
+	s.wantNairi(files{"MEMORY.md": "all the facts"})
+	s.wantDisk(files{"MEMORY.md": "all the facts"})
+	s.wantAside("MEMORY.md", "one new fact")
+}
+
+func TestSameNameWrittenDuringTheFirstDownload(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.files["MEMORY.md"] = storedFile{revision: 1, content: "from another machine"}
+	s.syncer.changeFolder = func(ctx context.Context, dir string, deletes []string, _ map[string][]byte) error {
+		s.agentWrites("MEMORY.md", "new")
+		return errors.New("disk full")
+	}
+	s.sync()
+	s.syncer.changeFolder = utils.ChangeMemoryFolder
+	s.sync()
+	s.sync()
+	s.wantNairi(files{"MEMORY.md": "from another machine"})
+	s.wantDisk(files{"MEMORY.md": "from another machine"})
+	s.wantAside("MEMORY.md", "new")
+}
+
+func TestRefusedFileInTheWayOfAFolderStays(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "a")
+	s.sync()
+	s.agentWrites("notes", "only here")
+	s.nairi.personWrites("notes/work.md", "work")
+	s.nairi.refuse["notes"] = "invalid"
+	s.sync()
+	s.sync()
+	s.wantDisk(files{"a.md": "a", "notes": "only here"})
+	s.wantNairi(files{"a.md": "a", "notes/work.md": "work"})
+
+	s.agentDeletes("notes")
+	s.sync()
+	s.wantDisk(files{"a.md": "a", "notes/work.md": "work"})
+}
+
+func TestMemoryOffKeepsWhatNairiDoesNotHave(t *testing.T) {
+	big := strings.Repeat("x", maxFileBytes+1)
+	for name, tt := range map[string]struct{ path, content string }{
+		"all synced": {}, "too large": {"big.md", big}, "refused": {"refused.md", "r"}, "never sent": {"late.md", "l"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSetup(t)
+			s.nairi.personWrites("MEMORY.md", "fact")
+			s.nairi.refuse["refused.md"] = "invalid"
+			s.sync()
+			if tt.path != "" {
+				s.agentWrites(tt.path, tt.content)
+			}
+			if tt.path != "late.md" {
+				s.sync()
+			}
+			// A key for the whole organization gets no agent id.
+			s.nairi.set(func() { s.nairi.enabled, s.nairi.agentID = false, "" })
+			s.nairi.set(func() { s.nairi.revision++ })
+			s.sync()
+			s.sync()
+			s.wantOn(false)
+			s.wantDisk(files{})
+			s.wantAside(tt.path, tt.content)
+		})
+	}
+}
+
+func TestOwnClaudeRuleOfThatNameStays(t *testing.T) {
+	s := newSetup(t)
+	rule := filepath.Join(s.home, ".claude", "rules", "nairi-memory.md")
+	if err := os.MkdirAll(filepath.Dir(rule), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rule, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s.nairi.personWrites("MEMORY.md", "fact")
+	s.sync()
+	s.nairi.set(func() { s.nairi.enabled = false; s.nairi.revision++ })
+	s.sync()
+	if s.section() != "mine" || clients.MemoryDir() != "" {
+		t.Fatalf("the rule holds %q, the memory folder is %q", s.section(), clients.MemoryDir())
+	}
+}
+
+// Two processes for one agent. The second one's download must not look like deletions to the first.
+func TestTwoProcessesForOneAgent(t *testing.T) {
+	first := newSetup(t)
+	want := files{}
+	for i := range 20 {
+		name := fmt.Sprintf("n%d.md", i)
+		want[name] = name
+		first.nairi.personWrites(name, name)
+	}
+	first.sync()
+	second := *first
+	second.instance = "second"
+	second.restart("key-1")
+	second.syncer.changeFolder = func(
+		ctx context.Context, dir string, deletes []string, writes map[string][]byte,
+	) error {
+		half := map[string][]byte{"n0.md": writes["n0.md"]}
+		if err := utils.ChangeMemoryFolder(ctx, dir, deletes, half); err != nil {
+			return err
+		}
+		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		defer cancel()
+		first.syncer.Sync(short, nil)
+		return utils.ChangeMemoryFolder(ctx, dir, deletes, writes)
+	}
+	second.sync()
+	first.sync()
+	second.sync()
+	first.wantNairi(want)
+	first.wantDisk(want)
+	if len(first.nairi.uploads) != 0 {
+		t.Fatal("half a download was uploaded as deletions")
+	}
+}
+
+func TestFolderReplacedBetweenSyncs(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "a")
+	s.nairi.personWrites("b.md", "b")
+	s.sync()
+	s.removeFolder()
+	s.agentWrites("new.md", "new")
+	s.sync()
+	s.sync()
+	want := files{"a.md": "a", "b.md": "b", "new.md": "new"}
+	s.wantNairi(want)
+	s.wantDisk(want)
 }

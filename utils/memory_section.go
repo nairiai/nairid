@@ -13,6 +13,9 @@ const (
 
 	memorySectionStart = "<!-- nairi-memory:start -->"
 	memorySectionEnd   = "<!-- nairi-memory:end -->"
+
+	// MemorySectionHead starts every section. A file or block without it is the user's, and is left alone.
+	MemorySectionHead = "# Memory\nAuto-generated from ~/.nairi/memory/. Edit there, not here.\n"
 )
 
 // harnessFilesMu keeps the rules step and a memory sync, which write the same files, apart.
@@ -20,7 +23,7 @@ var harnessFilesMu sync.Mutex
 
 // WriteMemorySection puts section where the agent's harness loads it at the start of every conversation: a rules
 // file of its own for Claude Code, the end of the global AGENTS.md for Codex and OpenCode. "" takes it out again.
-// The rules step keeps a section that is there.
+// The rules step keeps a section that is there. A rules file of that name that nairid did not write is an error.
 func WriteMemorySection(agentType, targetHomeDir, section string) error {
 	homeDir, err := resolveHomeDir(targetHomeDir)
 	if err != nil {
@@ -30,7 +33,7 @@ func WriteMemorySection(agentType, targetHomeDir, section string) error {
 	defer harnessFilesMu.Unlock()
 	switch agentType {
 	case "claude":
-		return writeOrRemove(claudeMemoryRulePath(homeDir), section)
+		return writeClaudeMemoryRule(claudeMemoryRulePath(homeDir), section)
 	case "codex":
 		return writeAgentsMdMemory(codexAgentsMd(homeDir), section)
 	case "opencode":
@@ -49,6 +52,20 @@ func openCodeAgentsMd(homeDir string) string {
 	return filepath.Join(homeDir, ".config", "opencode", "AGENTS.md")
 }
 
+func writeClaudeMemoryRule(path, section string) error {
+	existing, err := readFileAsTargetUser(path)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to read %s: %w", path, err)
+	}
+	if err == nil && !strings.HasPrefix(string(existing), MemorySectionHead) {
+		if section == "" {
+			return nil
+		}
+		return fmt.Errorf("%s is not nairid's, rename it to give the agent its memory", path)
+	}
+	return writeOrRemove(path, section)
+}
+
 func writeAgentsMdMemory(path, section string) error {
 	existing, err := readFileAsTargetUser(path)
 	if err != nil && !os.IsNotExist(err) {
@@ -61,7 +78,8 @@ func writeAgentsMdMemory(path, section string) error {
 	return writeOrRemove(path, withMemorySection(rest, section))
 }
 
-// withMemorySection is text with section after it, between markers.
+// withMemorySection is text with section after it, between markers. Markers in the section itself, which can come
+// from MEMORY.md, are changed, so that the block always ends at the first end marker.
 func withMemorySection(text, section string) string {
 	if section == "" {
 		return text
@@ -69,21 +87,26 @@ func withMemorySection(text, section string) string {
 	if text != "" {
 		text += "\n\n"
 	}
+	section = strings.ReplaceAll(section, "<!-- nairi-memory:", "<!-- nairi-memory ")
 	return text + memorySectionStart + "\n" + section + "\n" + memorySectionEnd + "\n"
 }
 
-// splitMemorySection undoes withMemorySection. The section ends at the last end marker, as memory can hold one.
+// splitMemorySection undoes withMemorySection. Only a whole block as nairid writes it counts: an example in the
+// user's text, or a marker on its own, stays.
 func splitMemorySection(text string) (rest, section string) {
-	before, after, found := strings.Cut(text, memorySectionStart+"\n")
-	if !found {
-		return text, ""
+	const start = memorySectionStart + "\n" + MemorySectionHead
+	for from := len(text); ; {
+		at := strings.LastIndex(text[:from], start)
+		if at < 0 {
+			return text, ""
+		}
+		from = at + len(start) - 1 // the next search finds only blocks before this one
+		before, after := text[:at], text[at+len(memorySectionStart+"\n"):]
+		section, tail, whole := strings.Cut(after, "\n"+memorySectionEnd)
+		if whole && (before == "" || strings.HasSuffix(before, "\n\n")) {
+			return strings.TrimSuffix(before, "\n\n") + strings.TrimPrefix(tail, "\n"), section
+		}
 	}
-	end := strings.LastIndex(after, "\n"+memorySectionEnd)
-	if end < 0 {
-		return before + after, ""
-	}
-	tail := strings.TrimPrefix(after[end+len("\n"+memorySectionEnd):], "\n")
-	return strings.TrimSuffix(before, "\n\n") + tail, after[:end]
 }
 
 // writeOrRemove makes the file at path hold content, and removes it when content is "". It writes nothing when the

@@ -13,15 +13,16 @@ import (
 	"nairid/core/log"
 )
 
-// syncState is what nairid remembers of the last sync, in memory-sync.json.
+// syncState is what nairid remembers of the last sync, in its state file.
 type syncState struct {
 	AgentID string `json:"agent_id"`
 	// Identity names the backend, agent and key that AgentID came from.
 	Identity string `json:"identity"`
 	Enabled  bool   `json:"enabled"`
-	// Removing says memory went off and the folder, which nairid filled, may not be gone yet.
+	// Removing says memory went off and the folder may not be gone yet. Files then still says what Nairi has.
 	Removing bool `json:"removing,omitempty"`
-	// Downloaded says the folder has had the whole memory, so a file that is missing there was deleted.
+	// Downloaded says the folder has the whole memory, so a file that is missing there was deleted. It is false while
+	// nairid changes the folder, so that a crash in between is followed by a full download and not by deletions.
 	Downloaded bool `json:"downloaded"`
 	// Revision is the last one of which everything reached the folder.
 	Revision int64 `json:"revision"`

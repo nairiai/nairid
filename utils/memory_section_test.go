@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-const testSection = "# Memory\n<memory_md>\n" + memorySectionEnd + "\n</memory_md>"
+const testSection = MemorySectionHead + "<memory_md>\nfact\n</memory_md>"
 
 func readOrEmpty(path string) string {
 	content, _ := os.ReadFile(path)
@@ -113,10 +113,10 @@ func TestMemorySection_AgentsMd(t *testing.T) {
 
 			for _, own := range []string{"Mine", "Mine\n", "Mine\n\n\n"} {
 				must(t, os.WriteFile(path, []byte(own), 0o600))
-				write("old")
+				write(MemorySectionHead + "old")
 				write(testSection)
 				process()
-				if got := readOrEmpty(path); !strings.HasPrefix(got, own) || strings.Contains(got, "old") {
+				if got := readOrEmpty(path); !strings.HasPrefix(got, own) || strings.Contains(got, "\nold") {
 					t.Fatalf("got %q", got)
 				}
 				must(t, os.WriteFile(path, []byte(readOrEmpty(path)+"added later\n"), 0o600))
@@ -148,5 +148,44 @@ func TestMemorySection_AgentsMd(t *testing.T) {
 				t.Fatalf("got %q, want only the rules", got)
 			}
 		})
+	}
+}
+
+func TestMemorySection_LeavesTheUsersOwnTextAlone(t *testing.T) {
+	home, _ := memoryHome(t)
+	rule := claudeMemoryRulePath(home)
+	must(t, os.MkdirAll(filepath.Dir(rule), 0o755))
+	must(t, os.WriteFile(rule, []byte("mine"), 0o644))
+	must(t, WriteMemorySection("claude", home, ""))
+	if WriteMemorySection("claude", home, testSection) == nil || readOrEmpty(rule) != "mine" {
+		t.Fatalf("the user's rule now holds %q", readOrEmpty(rule))
+	}
+
+	path := codexAgentsMd(home)
+	must(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	block := memorySectionStart + "\n" + testSection + "\n" + memorySectionEnd + "\n"
+	for name, own := range map[string]string{
+		"example":            "```\n" + memorySectionStart + "\n...\n" + memorySectionEnd + "\n```\nMine\n",
+		"copy of a section":  "```\n" + block + "```\nMine\n",
+		"only a start":       "Mine\n\n" + memorySectionStart + "\nMore\n",
+		"only an end":        "Mine\n" + memorySectionEnd + "\nMore\n",
+		"start of a section": "Mine\n\n" + memorySectionStart + "\n" + MemorySectionHead + "More\n",
+	} {
+		must(t, os.WriteFile(path, []byte(own), 0o644))
+		must(t, WriteMemorySection("codex", home, ""))
+		if got := readOrEmpty(path); got != own {
+			t.Errorf("%s, memory off: got %q", name, got)
+		}
+		// Memory can hold the markers too.
+		withMarkers := testSection + "\n" + block + memorySectionStart
+		must(t, WriteMemorySection("codex", home, withMarkers))
+		must(t, WriteMemorySection("codex", home, withMarkers))
+		if got := readOrEmpty(path); got != withMemorySection(own, withMarkers) {
+			t.Errorf("%s, memory on: got %q", name, got)
+		}
+		must(t, WriteMemorySection("codex", home, ""))
+		if got := readOrEmpty(path); got != own {
+			t.Errorf("%s, off again: got %q", name, got)
+		}
 	}
 }

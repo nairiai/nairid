@@ -231,8 +231,9 @@ func parseMemoryListing(r *bufio.Reader, maxFileBytes int64) (*MemoryFolder, err
 }
 
 // ChangeMemoryFolder makes dir if it is missing, removes the files in deletes with the folders that leaves empty,
-// and then writes the files in writes. A path this system can't have in dir is left out, with an error. A link in the way is removed, never followed,
-// so nothing outside dir changes. A folder in the way of a file stays, and the file is not written.
+// and then writes the files in writes. A path this system can't have in dir is left out, with an error. A link is
+// never followed, so nothing outside dir changes. What is in the way stays, and the file is not written: a folder
+// at its path, or a file or link where it needs a folder.
 func ChangeMemoryFolder(ctx context.Context, dir string, deletes []string, writes map[string][]byte) error {
 	var failed []error
 	unusable := func(name string) bool {
@@ -308,9 +309,7 @@ func writeMemoryFile(root *os.Root, dir, file string, content []byte) error {
 				continue
 			}
 			if err == nil {
-				if err := root.Remove(folder); err != nil {
-					return err
-				}
+				return fmt.Errorf("%s is in the way of a folder", folder)
 			}
 			if err := root.Mkdir(folder, 0o755); err != nil {
 				return err
@@ -342,7 +341,7 @@ in_real_folder() {
     parent=$parent${rest%%/*}; rest=${rest#*/}
     if [ -L "./$parent" ] || [ ! -d "./$parent" ]; then
       [ "$2" = make ] || return 1
-      rm -f -- "./$parent" && mkdir -- "./$parent" || return 1
+      mkdir -- "./$parent" || return 1
     fi
     parent=$parent/
   done
@@ -398,11 +397,17 @@ func RemoveMemoryFolder(dir string) error {
 	return removeAllAsTargetUser(dir)
 }
 
-// SetMemoryFolderAside renames dir, for files nairid did not put there, and returns the new path.
+// SetMemoryFolderAside renames dir and returns the new path, or "" when there is no dir.
 func SetMemoryFolderAside(ctx context.Context, dir string) (string, error) {
-	aside := fmt.Sprintf("%s-before-%s", dir, time.Now().UTC().Format("20060102-150405"))
+	aside := fmt.Sprintf("%s-before-%s", dir, time.Now().UTC().Format("20060102-150405.000000000"))
 	if execUser, asAgent := agentUserOwning(dir); asAgent {
-		if output, err := runAsUserContext(ctx, execUser, "mv", "--", dir, aside).CombinedOutput(); err != nil {
+		const script = `if [ ! -e "$1" ] && [ ! -L "$1" ]; then exit 91; fi; mv -- "$1" "$2"`
+		output, err := runAsUserContext(ctx, execUser, "bash", "-c", script, "bash", dir, aside).CombinedOutput()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 91 {
+			return "", nil
+		}
+		if err != nil {
 			return "", fmt.Errorf(
 				"failed to move the memory folder aside: %w (%s)",
 				err,
@@ -411,7 +416,11 @@ func SetMemoryFolderAside(ctx context.Context, dir string) (string, error) {
 		}
 		return aside, nil
 	}
-	return aside, os.Rename(dir, aside)
+	err := os.Rename(dir, aside)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return aside, err
 }
 
 func memoryOwnerPath(dir string) string { return dir + ".owner" }

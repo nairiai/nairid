@@ -6,10 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"time"
+
+	"github.com/gofrs/flock"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -38,6 +43,7 @@ type Syncer struct {
 	targetHomeDir string
 	dir           string
 	statePath     string
+	folderLock    string // a file; other processes may sync the same folder
 	running       chan struct{}
 	sectionGone   bool // the harness file is known to hold no Memory section
 	othersCleared bool // so are the files of the harnesses the agent does not run on now
@@ -45,20 +51,25 @@ type Syncer struct {
 	notOursLogged bool
 	foldsCase     bool // Notes.md and notes.md are one file here
 	canHave       func(name string) bool
+	changeFolder  func(ctx context.Context, dir string, deletes []string, writes map[string][]byte) error
 }
 
-// New makes a Syncer that keeps its state in configDir. targetHomeDir is the home of the user the agent runs as; ""
-// is the current user's.
-func New(client *clients.AgentsApiClient, configDir, agentType, targetHomeDir string) (*Syncer, error) {
+// New makes a Syncer that keeps its state in configDir, apart from that of other instances of nairid. targetHomeDir
+// is the home of the user the agent runs as; "" is the current user's.
+func New(client *clients.AgentsApiClient, configDir, instance, agentType, targetHomeDir string) (*Syncer, error) {
 	dir, err := utils.MemoryDir(targetHomeDir)
 	if err != nil {
 		return nil, err
 	}
 	return &Syncer{
 		client: client, agentType: agentType, targetHomeDir: targetHomeDir, dir: dir,
-		statePath: filepath.Join(configDir, "memory-sync.json"), running: make(chan struct{}, 1),
-		foldsCase: runtime.GOOS == "darwin" || runtime.GOOS == "windows",
-		canHave:   func(name string) bool { return systemCanHave(runtime.GOOS, name) },
+		statePath:  filepath.Join(configDir, "memory-sync-"+hashOf([]byte(instance))[:16]+".json"),
+		folderLock: filepath.Join(os.TempDir(), "nairid-memory-"+hashOf([]byte(dir))[:16]+".lock"),
+		running:    make(chan struct{}, 1),
+		foldsCase:  runtime.GOOS == "darwin" || runtime.GOOS == "windows",
+		canHave:    func(name string) bool { return systemCanHave(runtime.GOOS, name) },
+
+		changeFolder: utils.ChangeMemoryFolder,
 	}, nil
 }
 
@@ -73,6 +84,13 @@ func (s *Syncer) Sync(ctx context.Context, jobIDs []string) {
 		log.Warn("🧠 Skipped a memory sync: another one is still running")
 		return
 	}
+	// Another process halfway through its download would look like an agent that deleted the rest.
+	lock := flock.New(s.folderLock)
+	if _, err := lock.TryLockContext(ctx, 50*time.Millisecond); err != nil {
+		log.Warn("🧠 Skipped a memory sync, could not lock the folder for it: %v", err)
+		return
+	}
+	defer func() { _ = lock.Close() }()
 	if err := s.sync(ctx, jobIDs); err != nil {
 		log.Warn("🧠 Failed to sync the agent's memory, the next sync tries again: %v", err)
 	}
@@ -102,8 +120,8 @@ func (s *Syncer) sync(ctx context.Context, jobIDs []string) error {
 	if err != nil {
 		return errors.Join(err, s.turnOff())
 	}
-	if len(local.files) == 0 && len(local.notSaved) == 0 && len(state.Files) > 0 {
-		log.Warn("🧠 The memory folder is missing or empty, downloading it again")
+	if local.lost(state.Files) {
+		log.Warn("🧠 The memory folder lost all its files, downloading them again")
 		state = &syncState{AgentID: state.AgentID, Identity: state.Identity, Enabled: true}
 		if err := state.save(s.statePath); err != nil {
 			return errors.Join(err, s.turnOff())
@@ -144,7 +162,7 @@ func diskContext(ctx context.Context) (context.Context, context.CancelFunc) {
 func (s *Syncer) change(ctx context.Context, deletes []string, writes map[string][]byte) error {
 	ctx, cancel := diskContext(ctx)
 	defer cancel()
-	return utils.ChangeMemoryFolder(ctx, s.dir, deletes, writes)
+	return s.changeFolder(ctx, s.dir, deletes, writes)
 }
 
 func (s *Syncer) read(ctx context.Context, state *syncState) (*localFiles, error) {
@@ -179,9 +197,14 @@ func (s *Syncer) download(ctx context.Context, state *syncState, local *localFil
 	}
 	if !remote.Enabled {
 		if owner != "" && owner == remote.AgentID && (state == nil || !state.Enabled) {
-			state = &syncState{AgentID: owner, Removing: true} // turning on was cut short, or the state was lost
+			// Turning memory on or off was cut short, or the state was lost.
+			removing := &syncState{AgentID: owner, Removing: true}
+			if state != nil && state.AgentID == owner {
+				removing.Files = state.Files
+			}
+			state = removing
 		}
-		return s.disable(state, remote.AgentID, remote.Revision, remote.ETag)
+		return s.disable(ctx, state, remote.AgentID, remote.Revision, remote.ETag)
 	}
 	if s.notOurs {
 		if !s.notOursLogged {
@@ -223,6 +246,13 @@ func (s *Syncer) download(ctx context.Context, state *syncState, local *localFil
 			files = append(files, clients.AgentMemoryFile{Path: name, Deleted: true})
 		}
 	}
+	if !state.Downloaded && local.inTheWay(state, files) {
+		// Written after the folder was lost or while it was changed. An upload could replace what Nairi has.
+		if err := s.setAside(ctx, state.Files); err != nil {
+			return errors.Join(err, s.turnOff())
+		}
+		local = &localFiles{}
+	}
 	return s.finish(ctx, state, local, &incoming{files: files, revision: remote.Revision, etag: remote.ETag})
 }
 
@@ -257,7 +287,7 @@ func (s *Syncer) upload(
 			break
 		}
 		if !answer.Enabled {
-			return s.disable(state, state.AgentID, answer.Revision, "")
+			return s.disable(ctx, state, state.AgentID, answer.Revision, "")
 		}
 		since = answer.Revision
 		noteResults(state, batch, answer.Results)
@@ -345,9 +375,8 @@ func (s *Syncer) finish(ctx context.Context, state *syncState, local *localFiles
 	if in != nil {
 		settled, err := s.apply(ctx, state, local, in)
 		problems = err
-		state.Downloaded = true
 		state.ETag = ""
-		if settled {
+		if settled && state.Downloaded {
 			state.Revision = in.revision
 			state.ETag = in.etag
 		}
@@ -367,7 +396,8 @@ func (s *Syncer) finish(ctx context.Context, state *syncState, local *localFiles
 }
 
 // apply writes files that differ from what is on disk, but none that changed there since local was read: the next
-// sync uploads those, as a conflict. settled is false when something Nairi has is not in the folder.
+// sync uploads those, as a conflict. settled is false when something Nairi has is not in the folder. It also finds
+// out whether the folder has the whole memory now, for state.Downloaded.
 func (s *Syncer) apply(
 	ctx context.Context, state *syncState, local *localFiles, in *incoming,
 ) (settled bool, err error) {
@@ -394,6 +424,7 @@ func (s *Syncer) apply(
 		}
 	}
 	if len(wanted) == 0 {
+		state.Downloaded = true
 		return settled, nil
 	}
 
@@ -427,13 +458,19 @@ func (s *Syncer) apply(
 			}
 		}
 	}
-	changeErr := s.change(ctx, deletes, writes)
-	log.Info("🧠 Updated the memory folder: %d file(s) written, %d removed", len(writes), len(deletes))
-
-	// Only what is really there counts as synced. Otherwise a failed write looks like a deletion next time.
-	after, err := s.read(ctx, state)
-	if err != nil {
-		return false, errors.Join(changeErr, err)
+	downloaded, after := state.Downloaded, now
+	var changeErr error
+	if len(wanted) > 0 {
+		state.Downloaded, state.ETag = false, ""
+		if err := state.save(s.statePath); err != nil {
+			return false, err
+		}
+		changeErr = s.change(ctx, deletes, writes)
+		log.Info("🧠 Updated the memory folder: %d file(s) written, %d removed", len(writes), len(deletes))
+		// Only what is really there counts as synced. Otherwise a failed write looks like a deletion next time.
+		if after, err = s.read(ctx, state); err != nil {
+			return false, errors.Join(changeErr, err)
+		}
 	}
 	for name, file := range wanted {
 		switch {
@@ -446,6 +483,19 @@ func (s *Syncer) apply(
 			settled = false
 		}
 	}
+
+	// Files that were there when the sync began and that it did not write. If all are gone, so was the folder.
+	untouched := maps.Clone(state.Files)
+	maps.DeleteFunc(untouched, func(name string, _ fileState) bool {
+		_, written := writes[name]
+		return written || local.hashes[name] == ""
+	})
+	if after.lost(untouched) {
+		log.Warn("🧠 The memory folder went away during a sync, the next one downloads it again")
+		state.Files, state.Refused, state.Downloaded = nil, nil, false
+		return false, changeErr
+	}
+	state.Downloaded = downloaded || !after.inTheWay(state, in.files)
 	return settled, changeErr
 }
 
@@ -466,32 +516,55 @@ func (s *Syncer) goOnWithout(ctx context.Context, state *syncState, local *local
 	return errors.Join(cause, s.turnOn(state, local))
 }
 
-// clear empties the folder before the agent's memory is first downloaded into it. Files nairid knows nothing of,
-// written while memory was off or before its state was lost, are moved aside instead.
+// clear empties the folder before the agent's memory is first downloaded into it.
 func (s *Syncer) clear(ctx context.Context, state *syncState) error {
-	if state != nil && state.Enabled {
+	if state == nil {
+		return s.setAside(ctx, nil)
+	}
+	if state.Enabled {
 		// Saved first: half a folder must not look like deletions.
-		if err := (&syncState{AgentID: state.AgentID, Enabled: true}).save(s.statePath); err != nil {
+		reset := &syncState{AgentID: state.AgentID, Enabled: true, Files: state.Files}
+		if err := reset.save(s.statePath); err != nil {
 			return err
 		}
-		return utils.RemoveMemoryFolder(s.dir)
 	}
+	return s.setAside(ctx, state.Files)
+}
+
+// setAside takes the memory folder away. It is deleted only if Nairi has every file in it as it is, by the hashes in
+// synced. Otherwise it stays under another name. It is renamed before the check, so nothing is written in between.
+func (s *Syncer) setAside(ctx context.Context, synced map[string]fileState) error {
 	ctx, cancel := diskContext(ctx)
 	defer cancel()
-	folder, err := utils.ReadMemoryFolder(ctx, s.dir, maxFileBytes)
-	if err != nil || len(folder.Files)+len(folder.Large)+len(folder.Skipped) == 0 {
-		return err
-	}
 	aside, err := utils.SetMemoryFolderAside(ctx, s.dir)
 	if err != nil {
-		return err
+		return fmt.Errorf("failed to take the memory folder away: %w", err)
 	}
-	log.Warn("🧠 %s held files nairid did not put there, moved them to %s", s.dir, aside)
+	if aside == "" {
+		return nil
+	}
+	folder, err := utils.ReadMemoryFolder(ctx, aside, maxFileBytes)
+	if err != nil || !allSynced(folder, synced) {
+		log.Warn("🧠 %s held files that Nairi does not have, moved it to %s", s.dir, aside)
+		return nil
+	}
+	if err := utils.RemoveMemoryFolder(aside); err != nil {
+		return fmt.Errorf("failed to remove %s: %w", aside, err)
+	}
 	return nil
 }
 
+func allSynced(folder *utils.MemoryFolder, synced map[string]fileState) bool {
+	for name, content := range folder.Files {
+		if path.Base(name) != ".DS_Store" && synced[name].Hash != hashOf(content) {
+			return false
+		}
+	}
+	return len(folder.Large)+len(folder.Skipped) == 0
+}
+
 // disable forgets the memory on disk once Nairi says it is off. Nairi keeps the files.
-func (s *Syncer) disable(state *syncState, agentID string, revision int64, etag string) error {
+func (s *Syncer) disable(ctx context.Context, state *syncState, agentID string, revision int64, etag string) error {
 	err := s.turnOff()
 	if state == nil {
 		return err // never on, so whatever is in the folder is not nairid's
@@ -499,12 +572,12 @@ func (s *Syncer) disable(state *syncState, agentID string, revision int64, etag 
 	if state.Enabled || state.Removing {
 		log.Info("🧠 Memory is off for this agent, removing it from disk")
 		// Saved first: if this is cut short and memory comes back on, half a folder must not look like deletions.
-		removing := &syncState{AgentID: state.AgentID, Removing: true}
+		removing := &syncState{AgentID: state.AgentID, Removing: true, Files: state.Files}
 		if err := removing.save(s.statePath); err != nil {
 			return err
 		}
-		if removeErr := utils.RemoveMemoryFolder(s.dir); removeErr != nil {
-			return errors.Join(err, fmt.Errorf("failed to remove the memory folder: %w", removeErr))
+		if removeErr := s.setAside(ctx, state.Files); removeErr != nil {
+			return errors.Join(err, removeErr)
 		}
 		if releaseErr := utils.ReleaseMemoryFolder(s.dir); releaseErr != nil {
 			return errors.Join(err, fmt.Errorf("failed to release the memory folder: %w", releaseErr))
