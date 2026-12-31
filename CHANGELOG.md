@@ -6,6 +6,7 @@
 
 ### Bugfixes
 
+- An agent whose merge was refused, for example because of failing checks, no longer tries it again when a later message asks for something else ([#372](https://github.com/nairiai/nairid/pull/372))
 - Codex and OpenCode, and Claude Code on Windows, no longer take Nairi's own instructions for a person's words and save them to memory. The instructions now stand in a `<system_instructions>` block in front of the message ([#371](https://github.com/nairiai/nairid/pull/371))
 
 ### Upgrade and rollback
