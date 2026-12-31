@@ -105,8 +105,9 @@ func (c *CodexClient) buildServerArgs(ctx context.Context, options *clients.Code
 	args = append(args, sharedOverrides()...)
 	set("approval_policy", "never")
 	set("sandbox_mode", c.sandboxMode(options))
-	if c.permissionMode != "bypassPermissions" && options.OutboundDir != "" && codexTakesOutboundDir(ctx) {
-		roots, _ := json.Marshal([]string{options.OutboundDir})
+	dirs := clients.ExtraDirs(options.OutboundDir)
+	if c.permissionMode != "bypassPermissions" && len(dirs) > 0 && codexTakesOutboundDir(ctx) {
+		roots, _ := json.Marshal(dirs)
 		set("sandbox_workspace_write.writable_roots", string(roots))
 	}
 	return append(args, "--search", "app-server")

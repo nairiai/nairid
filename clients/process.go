@@ -26,6 +26,33 @@ func IsRepoMode() bool {
 	return repoMode.Load()
 }
 
+var memoryDir atomic.Value
+
+// SetMemoryDir gives the coding tool the agent's memory folder to work in; "" takes it away.
+func SetMemoryDir(dir string) {
+	memoryDir.Store(dir)
+}
+
+// MemoryDir is the agent's memory folder, or "" while memory is off.
+func MemoryDir() string {
+	dir, _ := memoryDir.Load().(string)
+	return dir
+}
+
+// ExtraDirs are the folders outside its own that the coding tool may write to.
+func ExtraDirs(outboundDir string) []string {
+	var dirs []string
+	for _, dir := range []string{outboundDir, MemoryDir()} {
+		if dir != "" {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+// disableAutoMemoryVariable turns off Claude Code's own memory, which would never reach Nairi.
+const disableAutoMemoryVariable = "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+
 // PushGuardVariable is set for the coding tool only, never for nairid's own git. nairid's pre-push hook
 // refuses a push to the default branch only when it is set. Codex drops names with KEY, SECRET or TOKEN.
 const PushGuardVariable = "NAIRI_PUSH_GUARD"
@@ -169,6 +196,12 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 	// personal connectors, so turn them off for every claude invocation.
 	if name == "claude" {
 		filteredEnv = append(filteredEnv, "ENABLE_CLAUDEAI_MCP_SERVERS=false")
+	}
+	if name == "claude" && MemoryDir() != "" {
+		filteredEnv = slices.DeleteFunc(filteredEnv, func(entry string) bool {
+			return strings.HasPrefix(entry, disableAutoMemoryVariable+"=")
+		})
+		filteredEnv = append(filteredEnv, disableAutoMemoryVariable+"=1")
 	}
 	if name == "opencode" {
 		filteredEnv = disableNpmAudit(filteredEnv)

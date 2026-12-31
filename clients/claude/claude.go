@@ -223,8 +223,14 @@ func (c *ClaudeClient) buildPermissionArgs(ctx context.Context, options *clients
 		return []string{"--dangerously-skip-permissions"}
 	}
 	args := []string{"--permission-mode", c.permissionMode}
-	if options != nil && options.OutboundDir != "" && claudeTakesOutboundDir(ctx) {
-		args = append(args, "--add-dir", options.OutboundDir)
+	outboundDir := ""
+	if options != nil {
+		outboundDir = options.OutboundDir
+	}
+	if dirs := clients.ExtraDirs(outboundDir); len(dirs) > 0 && claudeTakesOutboundDir(ctx) {
+		for _, dir := range dirs {
+			args = append(args, "--add-dir", dir)
+		}
 	}
 	if c.allowedTools == nil {
 		return args

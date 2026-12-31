@@ -1,0 +1,477 @@
+// Package memory keeps the agent's memory folder, ~/.nairi/memory, the same as its memory in Nairi, and puts
+// MEMORY.md and an index of the other files where the agent's harness loads them.
+package memory
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"time"
+
+	"nairid/clients"
+	"nairid/core/log"
+	"nairid/utils"
+)
+
+const (
+	// The backend takes 16 MB and 1000 changes in one upload. JSON can make text up to six times longer.
+	maxUploadBytes   = 2 << 20
+	maxUploadChanges = 500
+	maxJobIDs        = 20
+)
+
+// Timeouts for one Sync. What a sync could not do, the next one does.
+const (
+	BeforeWorkTimeout = 10 * time.Second // at startup and before a new conversation, which wait for it
+	AfterTurnTimeout  = 20 * time.Second
+
+	diskTimeout = 15 * time.Second // for one read or change of the folder
+)
+
+// Syncer syncs one agent's memory. One Sync runs at a time.
+type Syncer struct {
+	client        *clients.AgentsApiClient
+	agentType     string
+	targetHomeDir string
+	dir           string
+	statePath     string
+	running       chan struct{}
+	sectionGone   bool // the harness file is known to hold no Memory section
+	othersCleared bool // so are the files of the harnesses the agent does not run on now
+}
+
+// New makes a Syncer that keeps its state in configDir. targetHomeDir is the home of the user the agent runs as; ""
+// is the current user's.
+func New(client *clients.AgentsApiClient, configDir, agentType, targetHomeDir string) (*Syncer, error) {
+	dir, err := utils.MemoryDir(targetHomeDir)
+	if err != nil {
+		return nil, err
+	}
+	return &Syncer{
+		client: client, agentType: agentType, targetHomeDir: targetHomeDir, dir: dir,
+		statePath: filepath.Join(configDir, "memory-sync.json"), running: make(chan struct{}, 1),
+	}, nil
+}
+
+// Sync uploads what changed in the folder, downloads what is newer in Nairi and rebuilds the Memory section. It
+// only logs a failure: memory never fails a turn or a start. jobIDs are the conversations that may have made the
+// changes.
+func (s *Syncer) Sync(ctx context.Context, jobIDs []string) {
+	select {
+	case s.running <- struct{}{}:
+		defer func() { <-s.running }()
+	case <-ctx.Done():
+		log.Warn("🧠 Skipped a memory sync: another one is still running")
+		return
+	}
+	if err := s.sync(ctx, jobIDs); err != nil {
+		log.Warn("🧠 Failed to sync the agent's memory, the next sync tries again: %v", err)
+	}
+}
+
+func (s *Syncer) sync(ctx context.Context, jobIDs []string) error {
+	state, err := loadState(s.statePath)
+	if err != nil {
+		return errors.Join(err, s.turnOff())
+	}
+	if state == nil || !state.Enabled {
+		return s.download(ctx, state, nil)
+	}
+
+	local, err := s.read(ctx, state)
+	if err != nil {
+		return errors.Join(err, s.turnOff())
+	}
+	if len(local.files) == 0 && len(local.notSaved) == 0 && len(state.Files) > 0 {
+		log.Warn("🧠 The memory folder is missing or empty, downloading it again")
+		state = &syncState{AgentID: state.AgentID, Identity: state.Identity, Enabled: true}
+		if err := state.save(s.statePath); err != nil {
+			return errors.Join(err, s.turnOff())
+		}
+	}
+	if state.Downloaded {
+		if changes := local.changes(state); len(changes) > 0 {
+			return s.upload(ctx, state, local, changes, jobIDs)
+		}
+	}
+	return s.download(ctx, state, local)
+}
+
+// diskContext gives work on the folder its own time, so a backend that used up the sync's does not leave the
+// folder and the Memory section half done.
+func diskContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), diskTimeout)
+}
+
+func (s *Syncer) change(ctx context.Context, deletes []string, writes map[string][]byte) error {
+	ctx, cancel := diskContext(ctx)
+	defer cancel()
+	return utils.ChangeMemoryFolder(ctx, s.dir, deletes, writes)
+}
+
+func (s *Syncer) read(ctx context.Context, state *syncState) (*localFiles, error) {
+	ctx, cancel := diskContext(ctx)
+	defer cancel()
+	folder, err := utils.ReadMemoryFolder(ctx, s.dir, maxFileBytes)
+	if err != nil {
+		return nil, err
+	}
+	return sortLocalFiles(folder, state), nil
+}
+
+// download brings the folder up to Nairi when the folder has nothing to upload. local is nil while memory was off.
+func (s *Syncer) download(ctx context.Context, state *syncState, local *localFiles) error {
+	etag := ""
+	if state != nil {
+		etag = state.ETag
+	}
+	remote, err := s.client.FetchAgentMemory(ctx, etag)
+	if err != nil {
+		return s.goOnWithout(ctx, state, local, err)
+	}
+	if remote.NotModified {
+		if !state.Enabled {
+			return s.turnOff()
+		}
+		state.Identity = s.client.Identity()
+		return s.finish(ctx, state, local, nil)
+	}
+	if !remote.Enabled {
+		return s.disable(state, remote.AgentID, remote.Revision, remote.ETag)
+	}
+
+	if state == nil || !state.Enabled || state.AgentID != remote.AgentID {
+		if err := s.clear(ctx, state); err != nil {
+			return errors.Join(err, s.turnOff())
+		}
+		state = &syncState{AgentID: remote.AgentID, Enabled: true}
+		local = &localFiles{}
+		log.Info("🧠 Memory is on for this agent, in %s", s.dir)
+	}
+	state.Identity = s.client.Identity()
+	// Saved before any file is written: if nairid stops in between, the files are known to be this agent's.
+	if err := state.save(s.statePath); err != nil {
+		return errors.Join(err, s.turnOff())
+	}
+
+	files := remote.Files
+	listed := map[string]bool{}
+	for _, file := range files {
+		listed[file.Path] = true
+	}
+	for name := range state.Files {
+		if !listed[name] {
+			files = append(files, clients.AgentMemoryFile{Path: name, Deleted: true})
+		}
+	}
+	return s.finish(ctx, state, local, &incoming{files: files, revision: remote.Revision, etag: remote.ETag})
+}
+
+func (s *Syncer) upload(
+	ctx context.Context, state *syncState, local *localFiles, changes []clients.AgentMemoryChange, jobIDs []string,
+) error {
+	log.Info("🧠 Uploading %d memory change(s)", len(changes))
+	since := state.Revision
+	newer := map[string]clients.AgentMemoryFile{}
+	var uploadErr error
+	for len(changes) > 0 {
+		batch := changes[:batchLength(changes)]
+		changes = changes[len(batch):]
+		answer, err := s.client.UploadAgentMemory(ctx, clients.AgentMemoryUpload{
+			AgentID: state.AgentID, SinceRevision: since,
+			JobIDs: append([]string{}, jobIDs[:min(len(jobIDs), maxJobIDs)]...), Changes: batch,
+		})
+		if errors.Is(err, clients.ErrAgentMemoryOtherAgent) {
+			log.Warn("🧠 The memory on disk belongs to another agent, replacing it")
+			if err := s.clear(ctx, state); err != nil {
+				return errors.Join(err, s.turnOff())
+			}
+			state = &syncState{Enabled: true}
+			if err := state.save(s.statePath); err != nil {
+				return errors.Join(err, s.turnOff())
+			}
+			return s.download(ctx, state, &localFiles{})
+		}
+		if err != nil {
+			uploadErr = err
+			break
+		}
+		if !answer.Enabled {
+			return s.disable(state, state.AgentID, answer.Revision, "")
+		}
+		since = answer.Revision
+		noteResults(state, batch, answer.Results)
+		for _, file := range answer.Files {
+			newer[file.Path] = file
+		}
+	}
+	if uploadErr != nil && since == state.Revision && len(newer) == 0 {
+		// Nothing went through, or only identical writes, which the next sync can repeat.
+		return s.goOnWithout(ctx, state, local, uploadErr)
+	}
+	state.Identity = s.client.Identity()
+	files := make([]clients.AgentMemoryFile, 0, len(newer))
+	for _, file := range newer {
+		files = append(files, file)
+	}
+	return errors.Join(uploadErr, s.finish(ctx, state, local, &incoming{files: files, revision: since}))
+}
+
+func batchLength(changes []clients.AgentMemoryChange) int {
+	size := 0
+	for i, change := range changes {
+		size += len(change.Content) + len(change.Path)
+		if i > 0 && (size > maxUploadBytes || i == maxUploadChanges) {
+			return i
+		}
+	}
+	return len(changes)
+}
+
+// noteResults takes the changes the backend saved into state. One in conflict keeps its old revision: the answer
+// has the current version, and until that is on disk the next upload is a conflict too.
+func noteResults(state *syncState, sent []clients.AgentMemoryChange, results []clients.AgentMemoryUploadResult) {
+	statuses := map[string]clients.AgentMemoryUploadResult{}
+	for _, result := range results {
+		statuses[result.Path] = result
+	}
+	for _, change := range sent {
+		result := statuses[change.Path]
+		hash := hashOf([]byte(change.Content))
+		delete(state.Refused, change.Path)
+		switch result.Status {
+		case clients.AgentMemoryApplied:
+			if change.Op == clients.AgentMemoryDelete {
+				delete(state.Files, change.Path)
+			} else {
+				setFile(state, change.Path, fileState{Revision: result.Revision, Hash: hash})
+			}
+		case clients.AgentMemoryConflict:
+			log.Info("🧠 A person changed the memory file %q too, their version stays", change.Path)
+		case clients.AgentMemoryTooLarge, clients.AgentMemoryInvalid:
+			log.Warn("🧠 Nairi did not save the memory file %q: %s", change.Path, result.Status)
+			if change.Op == clients.AgentMemoryWrite {
+				if state.Refused == nil {
+					state.Refused = map[string]refusedFile{}
+				}
+				state.Refused[change.Path] = refusedFile{Hash: hash, Status: result.Status}
+			}
+		}
+	}
+}
+
+func setFile(state *syncState, name string, file fileState) {
+	if state.Files == nil {
+		state.Files = map[string]fileState{}
+	}
+	state.Files[name] = file
+}
+
+// incoming is what Nairi has that the folder may not.
+type incoming struct {
+	files    []clients.AgentMemoryFile
+	revision int64
+	etag     string
+}
+
+// finish writes what came in, saves the state and rebuilds the Memory section from what is then on disk.
+func (s *Syncer) finish(ctx context.Context, state *syncState, local *localFiles, in *incoming) error {
+	var problems error
+	if in != nil {
+		settled, err := s.apply(ctx, state, local, in.files)
+		problems = err
+		state.Downloaded = true
+		state.ETag = ""
+		if settled {
+			state.Revision = in.revision
+			state.ETag = in.etag
+		}
+	}
+	if err := state.save(s.statePath); err != nil {
+		problems = errors.Join(problems, err)
+	}
+	after, err := s.read(ctx, state)
+	if err == nil && !after.exists {
+		// The agent is told to write there, and its sandbox may allow only a folder that exists.
+		err = s.change(ctx, nil, nil)
+	}
+	if err != nil {
+		return errors.Join(problems, err, s.turnOff())
+	}
+	return errors.Join(problems, s.turnOn(state, after))
+}
+
+// apply writes files that differ from what is on disk, but none that changed there since local was read: the next
+// sync uploads those, as a conflict. settled is false when something Nairi has is not in the folder.
+func (s *Syncer) apply(
+	ctx context.Context, state *syncState, local *localFiles, files []clients.AgentMemoryFile,
+) (settled bool, err error) {
+	settled = true
+	wanted := map[string]clients.AgentMemoryFile{}
+	for _, file := range files {
+		switch {
+		case !allowedPath(file.Path):
+			log.Warn("🧠 Ignored a memory file with the path %q", file.Path)
+		case local.blocked(file.Path), refusedAsItIs(state, local, file.Path):
+			// The agent's text can't be uploaded, so writing over it would lose it.
+			settled = false
+		case file.Deleted && local.hashes[file.Path] == "":
+			delete(state.Files, file.Path)
+		case !file.Deleted && local.hashes[file.Path] == hashOf([]byte(file.Content)):
+			setFile(state, file.Path, fileState{Revision: file.Revision, Hash: local.hashes[file.Path]})
+		default:
+			wanted[file.Path] = file
+		}
+	}
+	if len(wanted) == 0 {
+		return settled, nil
+	}
+
+	now, err := s.read(ctx, state)
+	if err != nil {
+		return false, err
+	}
+	var deletes []string
+	writes := map[string][]byte{}
+	for name, file := range wanted {
+		switch {
+		case now.hashes[name] != local.hashes[name]:
+			settled = false
+			delete(wanted, name)
+		case file.Deleted:
+			deletes = append(deletes, name)
+		default:
+			writes[name] = []byte(file.Content)
+		}
+	}
+	slices.Sort(deletes)
+	changeErr := s.change(ctx, deletes, writes)
+	log.Info("🧠 Updated the memory folder: %d file(s) written, %d removed", len(writes), len(deletes))
+
+	// Only what is really there counts as synced. Otherwise a failed write looks like a deletion next time.
+	after, err := s.read(ctx, state)
+	if err != nil {
+		return false, errors.Join(changeErr, err)
+	}
+	for name, file := range wanted {
+		switch {
+		case file.Deleted && after.hashes[name] == "":
+			delete(state.Files, name)
+		case !file.Deleted && after.hashes[name] == hashOf(writes[name]):
+			setFile(state, name, fileState{Revision: file.Revision, Hash: after.hashes[name]})
+			delete(state.Refused, name)
+		default:
+			settled = false
+		}
+	}
+	return settled, changeErr
+}
+
+func refusedAsItIs(state *syncState, local *localFiles, name string) bool {
+	refused, ok := state.Refused[name]
+	return ok && refused.Hash == local.hashes[name]
+}
+
+// goOnWithout keeps what is on disk when the backend gave no answer: the last copy stays in use if it is this
+// agent's, and there is no memory otherwise.
+func (s *Syncer) goOnWithout(ctx context.Context, state *syncState, local *localFiles, cause error) error {
+	if errors.Is(cause, clients.ErrAgentMemoryNotFound) {
+		return s.turnOff()
+	}
+	if state == nil || !state.Enabled || !state.Downloaded || state.Identity != s.client.Identity() {
+		return errors.Join(cause, s.turnOff())
+	}
+	return errors.Join(cause, s.turnOn(state, local))
+}
+
+// clear empties the folder before the agent's memory is first downloaded into it. Files nairid knows nothing of,
+// as when its state is gone, are moved aside instead.
+func (s *Syncer) clear(ctx context.Context, state *syncState) error {
+	if state != nil {
+		return utils.RemoveMemoryFolder(s.dir)
+	}
+	ctx, cancel := diskContext(ctx)
+	defer cancel()
+	folder, err := utils.ReadMemoryFolder(ctx, s.dir, maxFileBytes)
+	if err != nil || len(folder.Files)+len(folder.Large)+len(folder.Skipped) == 0 {
+		return err
+	}
+	aside, err := utils.SetMemoryFolderAside(ctx, s.dir)
+	if err != nil {
+		return err
+	}
+	log.Warn("🧠 %s held files nairid did not put there, moved them to %s", s.dir, aside)
+	return nil
+}
+
+// disable forgets the memory on disk once Nairi says it is off. Nairi keeps the files.
+func (s *Syncer) disable(state *syncState, agentID string, revision int64, etag string) error {
+	err := s.turnOff()
+	if state == nil {
+		return err // never on, so whatever is in the folder is not nairid's
+	}
+	if state.Enabled {
+		log.Info("🧠 Memory is off for this agent, removing it from disk")
+		if removeErr := utils.RemoveMemoryFolder(s.dir); removeErr != nil {
+			// Still on in the state, so the next sync removes it.
+			return errors.Join(err, fmt.Errorf("failed to remove the memory folder: %w", removeErr))
+		}
+	}
+	off := &syncState{AgentID: agentID, Identity: s.client.Identity(), Revision: revision, ETag: etag}
+	return errors.Join(err, off.save(s.statePath))
+}
+
+func (s *Syncer) turnOn(state *syncState, local *localFiles) error {
+	notSaved := map[string]string{}
+	for name, reason := range local.notSaved {
+		notSaved[name] = reason
+	}
+	for name, refused := range state.Refused {
+		if !refusedAsItIs(state, local, name) || notSaved[name] != "" {
+			continue
+		}
+		notSaved[name] = badPathReason
+		if refused.Status == clients.AgentMemoryTooLarge {
+			notSaved[name] = tooLargeReason
+		}
+	}
+	s.sectionGone = false
+	s.clearOtherHarnesses()
+	err := utils.WriteMemorySection(s.agentType, s.targetHomeDir, renderSection(local.files, notSaved))
+	if err != nil {
+		return errors.Join(err, s.turnOff())
+	}
+	clients.SetMemoryDir(s.dir)
+	return nil
+}
+
+// turnOff stops telling the agent about memory. It leaves the folder alone.
+func (s *Syncer) turnOff() error {
+	clients.SetMemoryDir("")
+	s.clearOtherHarnesses()
+	if s.sectionGone {
+		return nil
+	}
+	err := utils.WriteMemorySection(s.agentType, s.targetHomeDir, "")
+	s.sectionGone = err == nil
+	return err
+}
+
+// clearOtherHarnesses takes out the section an agent left behind when it was moved to another harness.
+func (s *Syncer) clearOtherHarnesses() {
+	if s.othersCleared {
+		return
+	}
+	s.othersCleared = true
+	for _, agentType := range []string{"claude", "codex", "opencode"} {
+		if agentType == s.agentType {
+			continue
+		}
+		if err := utils.WriteMemorySection(agentType, s.targetHomeDir, ""); err != nil {
+			s.othersCleared = false
+			log.Warn("🧠 Failed to remove the Memory section for %s: %v", agentType, err)
+		}
+	}
+}
