@@ -23,6 +23,9 @@ const (
 	maxPathBytes     = 255
 )
 
+// markerFile is in the memory folder and holds syncState.Token. It is not part of the memory.
+const markerFile = ".nairid-sync"
+
 const (
 	tooLargeReason = "over the size limit, make it smaller"
 	notTextReason  = "not a text file"
@@ -35,6 +38,7 @@ const (
 // localFiles is a read of the memory folder, sorted into what can be uploaded and what can't.
 type localFiles struct {
 	exists   bool
+	marker   string // the token in the marker file
 	folders  map[string]bool
 	files    map[string][]byte // all files that could be read, for the Memory section
 	hashes   map[string]string
@@ -45,14 +49,16 @@ func sortLocalFiles(folder *utils.MemoryFolder, state *syncState) *localFiles {
 	local := &localFiles{
 		exists: folder.Exists, folders: folder.Folders, files: map[string][]byte{}, hashes: map[string]string{}, notSaved: map[string]string{},
 	}
+	local.marker = string(folder.Files[markerFile])
 	for name := range folder.Skipped {
 		local.notSaved[name] = linkReason
 	}
 	for name := range folder.Large {
 		local.notSaved[name] = tooLargeReason
 	}
+	delete(local.notSaved, markerFile)
 	for name, content := range folder.Files {
-		if path.Base(name) == ".DS_Store" {
+		if name == markerFile || path.Base(name) == ".DS_Store" {
 			continue
 		}
 		local.files[name] = content
@@ -102,7 +108,9 @@ func (l *localFiles) leaveOutWhatDoesNotFit(state *syncState) {
 // allowedPath is also the check on paths from the backend, so a download stays in the folder.
 func allowedPath(name string) bool {
 	badRune := strings.ContainsFunc(name, func(r rune) bool { return r == '\\' || unicode.IsControl(r) })
-	return name != "." && len(name) <= maxPathBytes && fs.ValidPath(name) && !badRune && path.Base(name) != ".DS_Store"
+	first, _, _ := strings.Cut(name, "/")
+	return name != "." && len(name) <= maxPathBytes && fs.ValidPath(name) && !badRune &&
+		path.Base(name) != ".DS_Store" && !strings.EqualFold(first, markerFile)
 }
 
 // blocked says a file is on disk in a form that can't be uploaded, or behind a link, so it does not count as deleted.
@@ -115,28 +123,41 @@ func (l *localFiles) blocked(name string) bool {
 	return false
 }
 
-// lost says that of the files that were synced before, not one is there. Somebody removed the folder then: an agent
-// that tidies up leaves some.
-func (l *localFiles) lost(synced map[string]fileState) bool {
-	for name := range synced {
-		if l.hashes[name] != "" || l.blocked(name) {
-			return false
-		}
-	}
-	return len(synced) > 0
+// describedBy says that this is the folder that state is about, and all that is different was done to it since.
+func (l *localFiles) describedBy(state *syncState) bool {
+	return state.Token != "" && l.marker == state.Token
 }
 
 // inTheWay says that text that never reached Nairi is where one of the files goes.
 func (l *localFiles) inTheWay(state *syncState, files []clients.AgentMemoryFile) bool {
-	return slices.ContainsFunc(files, func(file clients.AgentMemoryFile) bool {
-		if !allowedPath(file.Path) {
-			return false
+	theirs := map[string]string{}
+	for _, file := range files {
+		if allowedPath(file.Path) {
+			theirs[file.Path] = ""
+			if !file.Deleted {
+				theirs[file.Path] = hashOf([]byte(file.Content))
+			}
 		}
-		hash := l.hashes[file.Path]
-		known := hash == "" || hash == state.Files[file.Path].Hash ||
-			(!file.Deleted && hash == hashOf([]byte(file.Content)))
-		return l.blocked(file.Path) || !known
-	})
+	}
+	clash := func(name string) bool {
+		for other := range theirs {
+			if other == name || strings.HasPrefix(other, name+"/") || strings.HasPrefix(name, other+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	for name := range l.notSaved {
+		if clash(name) {
+			return true
+		}
+	}
+	for name, hash := range l.hashes {
+		if hash != state.Files[name].Hash && hash != theirs[name] && clash(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // changes are the deletes and then the writes that bring Nairi up to the folder. Files the backend refused go along

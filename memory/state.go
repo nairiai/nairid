@@ -21,9 +21,9 @@ type syncState struct {
 	Enabled  bool   `json:"enabled"`
 	// Removing says memory went off and the folder may not be gone yet. Files then still says what Nairi has.
 	Removing bool `json:"removing,omitempty"`
-	// Downloaded says the folder has the whole memory, so a file that is missing there was deleted. It is false while
-	// nairid changes the folder, so that a crash in between is followed by a full download and not by deletions.
-	Downloaded bool `json:"downloaded"`
+	// Token is in the folder's marker file too while Files describes that folder, so that a file missing there was
+	// deleted. They differ once the folder was replaced, another nairid was there, or a sync did not get to its end.
+	Token string `json:"token,omitempty"`
 	// Revision is the last one of which everything reached the folder.
 	Revision int64 `json:"revision"`
 	// ETag is "" when the folder may lack something Nairi has, so the next download is a full one.

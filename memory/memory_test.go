@@ -284,6 +284,9 @@ func (s *setup) onDisk() map[string]string {
 		}
 		content, err := os.ReadFile(path)
 		rel, _ := filepath.Rel(s.dir, path)
+		if rel == markerFile {
+			return err
+		}
 		files[filepath.ToSlash(rel)] = string(content)
 		return err
 	})
@@ -538,19 +541,17 @@ func TestWriteDuringAnUploadGoesWithTheNextOne(t *testing.T) {
 }
 
 func TestMissingOrEmptyFolderIsNoDeletion(t *testing.T) {
-	for _, remove := range []string{"folder", "files"} {
+	for _, remove := range []string{"folder", "folder made again"} {
 		t.Run(remove, func(t *testing.T) {
 			s := newSetup(t)
 			s.nairi.personWrites("MEMORY.md", "fact")
 			s.nairi.personWrites("a/b.md", "b")
 			s.sync()
-			if remove == "folder" {
-				if err := os.RemoveAll(s.dir); err != nil {
+			s.removeFolder()
+			if remove == "folder made again" {
+				if err := os.Mkdir(s.dir, 0o755); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				s.agentDeletes("MEMORY.md")
-				s.agentDeletes("a/b.md")
 			}
 			// Nairi is down at first, and the agent writes in the empty folder in between.
 			s.nairi.set(func() { s.nairi.status = 500 })
@@ -1183,7 +1184,28 @@ func TestFolderRemovedDuringASync(t *testing.T) {
 	s.wantDisk(want)
 }
 
-func TestCrashWhileTheFolderIsChanged(t *testing.T) {
+// writesOnly stands in for the disk: it writes just the files that ok lets through, and then ends as told.
+func writesOnly(ok func(name string) bool, end func() error) func(context.Context, string, utils.MemoryChange) error {
+	return func(ctx context.Context, dir string, change utils.MemoryChange) error {
+		if _, marker := change.Writes[markerFile]; marker {
+			return utils.ChangeMemoryFolder(ctx, dir, change)
+		}
+		maps.DeleteFunc(change.Writes, func(name string, _ []byte) bool { return !ok(name) })
+		return errors.Join(utils.ChangeMemoryFolder(ctx, dir, change), end())
+	}
+}
+
+func (s *setup) crashingSync(ok func(name string) bool) {
+	s.syncer.changeFolder = writesOnly(ok, func() error { panic("nairid stops here") })
+	defer func() {
+		if recover() == nil {
+			s.Fatal("the sync did not change the folder")
+		}
+	}()
+	s.sync()
+}
+
+func TestCrashAndThenAFullDisk(t *testing.T) {
 	s := newSetup(t)
 	want := files{"a.md": "a", "b.md": "b", "c.md": "c", "d.md": "d"}
 	s.nairi.personWrites("a.md", "a")
@@ -1191,18 +1213,18 @@ func TestCrashWhileTheFolderIsChanged(t *testing.T) {
 	s.sync()
 	s.nairi.personWrites("c.md", "c")
 	s.nairi.personWrites("d.md", "d")
-	s.syncer.changeFolder = func(ctx context.Context, dir string, _ []string, writes map[string][]byte) error {
-		s.agentDeletes("b.md")
-		_ = utils.ChangeMemoryFolder(ctx, dir, nil, map[string][]byte{"c.md": writes["c.md"]})
-		panic("nairid stops here")
-	}
-	func() {
-		defer func() { _ = recover() }()
-		s.sync()
-	}()
+	s.crashingSync(func(name string) bool { return name == "c.md" })
+	s.agentDeletes("b.md")
 	s.wantDisk(files{"a.md": "a", "c.md": "c"})
+
 	s.restart("key-1")
+	s.syncer.changeFolder = writesOnly(
+		func(name string) bool { return name != "b.md" }, func() error { return errors.New("disk full") },
+	)
 	s.sync()
+	s.sync()
+	s.wantNairi(want)
+	s.syncer.changeFolder = utils.ChangeMemoryFolder
 	s.sync()
 	s.wantNairi(want)
 	s.wantDisk(want)
@@ -1236,10 +1258,10 @@ func TestSameNameWrittenAfterTheFolderWasLost(t *testing.T) {
 func TestSameNameWrittenDuringTheFirstDownload(t *testing.T) {
 	s := newSetup(t)
 	s.nairi.files["MEMORY.md"] = storedFile{revision: 1, content: "from another machine"}
-	s.syncer.changeFolder = func(ctx context.Context, dir string, deletes []string, _ map[string][]byte) error {
+	s.syncer.changeFolder = writesOnly(func(string) bool { return false }, func() error {
 		s.agentWrites("MEMORY.md", "new")
 		return errors.New("disk full")
-	}
+	})
 	s.sync()
 	s.syncer.changeFolder = utils.ChangeMemoryFolder
 	s.sync()
@@ -1325,21 +1347,18 @@ func TestTwoProcessesForOneAgent(t *testing.T) {
 	second := *first
 	second.instance = "second"
 	second.restart("key-1")
-	second.syncer.changeFolder = func(
-		ctx context.Context, dir string, deletes []string, writes map[string][]byte,
-	) error {
-		half := map[string][]byte{"n0.md": writes["n0.md"]}
-		if err := utils.ChangeMemoryFolder(ctx, dir, deletes, half); err != nil {
-			return err
-		}
-		short, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	// The first one tries while the second one writes, which the lock prevents, and after the second one has died.
+	second.crashingSync(func(name string) bool {
+		short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 		first.syncer.Sync(short, nil)
-		return utils.ChangeMemoryFolder(ctx, dir, deletes, writes)
-	}
+		return name == "n0.md"
+	})
+	first.sync()
+	first.wantDisk(want)
+	second.restart("key-1")
 	second.sync()
 	first.sync()
-	second.sync()
 	first.wantNairi(want)
 	first.wantDisk(want)
 	if len(first.nairi.uploads) != 0 {
@@ -1349,14 +1368,104 @@ func TestTwoProcessesForOneAgent(t *testing.T) {
 
 func TestFolderReplacedBetweenSyncs(t *testing.T) {
 	s := newSetup(t)
-	s.nairi.personWrites("a.md", "a")
+	want := files{"MEMORY.md": "facts", "b.md": "b", "new.md": "new"}
+	s.nairi.personWrites("MEMORY.md", "facts")
 	s.nairi.personWrites("b.md", "b")
 	s.sync()
 	s.removeFolder()
 	s.agentWrites("new.md", "new")
 	s.sync()
 	s.sync()
-	want := files{"a.md": "a", "b.md": "b", "new.md": "new"}
 	s.wantNairi(want)
 	s.wantDisk(want)
+
+	// A known name in the new folder changes nothing.
+	s.removeFolder()
+	s.agentWrites("MEMORY.md", "one new fact")
+	s.sync()
+	s.sync()
+	s.wantNairi(want)
+	s.wantDisk(want)
+	s.wantAside("MEMORY.md", "one new fact")
+}
+
+func TestAgentCanDeleteEverything(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("MEMORY.md", "fact")
+	s.nairi.personWrites("a/b.md", "b")
+	s.sync()
+	s.agentDeletes("MEMORY.md")
+	s.agentDeletes("a/b.md")
+	s.sync()
+	s.wantNairi(files{})
+}
+
+func TestUnsavableFileWrittenDuringASyncStays(t *testing.T) {
+	big := strings.Repeat("x", maxFileBytes+1)
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "a")
+	s.sync()
+	s.nairi.personWrites("notes.md", "from a person")
+	s.nairi.onFetch = func() { s.agentWrites("notes.md", big) }
+	s.sync()
+	s.nairi.onFetch = nil
+	s.sync()
+	s.wantDisk(files{"a.md": "a", "notes.md": big})
+	s.wantNairi(files{"a.md": "a", "notes.md": "from a person"})
+}
+
+// The agent saves a file after nairid's last look and right before nairid's write.
+func TestFileWrittenRightBeforeNairidsWriteStays(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("a.md", "old")
+	s.sync()
+	s.nairi.personWrites("a.md", "from a person")
+	s.nairi.personWrites("new.md", "from a person")
+	s.syncer.changeFolder = func(ctx context.Context, dir string, change utils.MemoryChange) error {
+		s.agentWrites("a.md", "agent")
+		s.agentWrites("new.md", "agent")
+		return utils.ChangeMemoryFolder(ctx, dir, change)
+	}
+	s.sync()
+	s.wantDisk(files{"a.md": "agent", "new.md": "agent"})
+	s.syncer.changeFolder = utils.ChangeMemoryFolder
+	s.sync()
+	s.wantDisk(files{"a.md": "from a person", "new.md": "from a person"}) // both were conflicts, which Nairi keeps
+	if len(s.nairi.uploads) != 1 {
+		t.Fatalf("uploads: %+v", s.nairi.uploads)
+	}
+}
+
+func TestLinkedDataFolderIsLeftAlone(t *testing.T) {
+	for _, linked := range []string{".nairi", ".nairi/memory"} {
+		t.Run(linked, func(t *testing.T) {
+			s := newSetup(t)
+			outside := t.TempDir()
+			own := filepath.Join(outside, "memory", "own.md")
+			if err := os.MkdirAll(filepath.Dir(own), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(own, []byte("mine"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(s.home, linked)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outside, filepath.Join(s.home, linked)); err != nil {
+				t.Fatal(err)
+			}
+			s.sync()
+			s.sync()
+			s.wantOn(false)
+			if content, _ := os.ReadFile(own); string(content) != "mine" {
+				t.Fatal("the user's folder was moved")
+			}
+			if entries, _ := os.ReadDir(outside); len(entries) != 1 {
+				t.Fatalf("something was written there: %v", entries)
+			}
+			if info, err := os.Lstat(filepath.Join(s.home, linked)); err != nil || info.Mode()&fs.ModeSymlink == 0 {
+				t.Fatalf("the link is gone: %v", err)
+			}
+		})
+	}
 }
