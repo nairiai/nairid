@@ -1,3 +1,19 @@
+## [v0.0.164] - 2026-12-31
+
+### Features
+
+- A reply always continues a conversation, however old it is. nairid used to forget a job about a day after its last turn. It still removes the worktree then, to free the disk, but keeps the job and its session. The next message makes a new worktree at the same place, on the old branch if it still exists, and resumes the session. The agent is told that the worktree is new ([#373](https://github.com/nairiai/nairid/pull/373))
+- When the saved session itself is gone, the job goes on in a new session, with the earlier messages Nairi sent. A usage limit or a login error never does this ([#373](https://github.com/nairiai/nairid/pull/373))
+
+### Improvements
+
+- `NAIRID_JOB_IDLE_TIME` sets how long a job may be inactive before its worktree is removed, for example `48h`. The default stays 25 hours ([#373](https://github.com/nairiai/nairid/pull/373))
+
+### Upgrade and rollback
+
+- Uncommitted files are still lost when a worktree is removed, as before
+- To go back, use 0.0.163. It ignores the jobs this version kept
+
 ## [v0.0.163] - 2026-12-31
 
 ### Improvements
