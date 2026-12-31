@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -860,16 +861,7 @@ func TestStartupKeepsTheFolderARebuildMovedAside(t *testing.T) {
 	if _, err := os.Stat(old); !os.IsNotExist(err) {
 		t.Errorf("the old folder is still there: %v", err)
 	}
-}
-
-func TestAFailedRebuildPutsTheOldFolderBack(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job_1")
-	kept := path + ".old-1"
-	if err := os.Mkdir(kept, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	(&GitUseCase{}).putOldFolderBack(kept, path)
-	if _, err := os.Stat(path); err != nil {
-		t.Error(err)
+	if got := OldFolders(filepath.Join(base, "job_1")); !slices.Equal(got, []string{recent}) {
+		t.Errorf("the agent is told of %v", got)
 	}
 }

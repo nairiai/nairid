@@ -975,6 +975,9 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		Repos:         jobData.Repos,
 	})
 	message := finalPrompt
+	if note := oldFoldersNote(jobData.WorktreePath); note != "" {
+		message = services.WithInstructions(note, message)
+	}
 	if rebuiltNote != "" {
 		message = services.WithInstructions(noteOnBranch(rebuiltNote, jobData.BranchName), message)
 	}

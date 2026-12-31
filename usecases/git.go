@@ -920,7 +920,7 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 func (g *GitUseCase) clearExistingWorktree(jobID, path string) error {
 	// A follow-up on a job the lost state forgot arrives here as a new conversation.
 	if g.appState.CleanupHold() != "" {
-		if _, err := g.keepExistingWorktree(path, ".kept-"); err != nil {
+		if err := g.keepExistingWorktree(path, ".kept-"); err != nil {
 			log.Error("❌ Failed to keep existing worktree for jobID %s: %v", jobID, err)
 			return fmt.Errorf("failed to keep existing worktree: %w", err)
 		}
@@ -946,23 +946,23 @@ func (g *GitUseCase) clearExistingWorktree(jobID, path string) error {
 }
 
 // keepExistingWorktree moves a worktree out of the way of a new one without losing what is in it.
-func (g *GitUseCase) keepExistingWorktree(worktreePath, mark string) (keptPath string, err error) {
+func (g *GitUseCase) keepExistingWorktree(worktreePath, mark string) error {
 	if _, err := os.Lstat(worktreePath); os.IsNotExist(err) {
-		return "", nil
+		return nil
 	}
-	keptPath = fmt.Sprintf("%s%s%d", worktreePath, mark, time.Now().UnixNano())
+	keptPath := fmt.Sprintf("%s%s%d", worktreePath, mark, time.Now().UnixNano())
 	log.Error("🛑 Keeping a worktree that is in the way of a new one: moving %s to %s", worktreePath, keptPath)
 	if g.gitClient.WorktreeExists(worktreePath) && g.gitClient.MoveWorktree(worktreePath, keptPath) == nil {
-		return keptPath, nil
+		return nil
 	}
 	if err := os.Rename(worktreePath, keptPath); err != nil {
-		return "", err
+		return err
 	}
 	// git refuses to add a worktree at a path it still has registered.
 	if err := g.gitClient.PruneWorktrees(); err != nil {
 		log.Warn("⚠️ Failed to prune worktrees after moving %s: %v", worktreePath, err)
 	}
-	return keptPath, nil
+	return nil
 }
 
 // A worktree a rebuild moved aside has oldFolderMark in its name and stays for oldFolderKeptFor.

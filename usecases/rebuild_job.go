@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nairid/clients"
 	"nairid/core/log"
@@ -11,13 +12,13 @@ import (
 
 // RebuildJobWorktree makes the worktree of a job again after the clean-up removed it, at the same path, because
 // Claude Code finds a session by the folder it ran in. It checks out the job's branch, or a new branch from the
-// default one when that branch is gone here and on GitHub. It returns the branch it is on, and where the folder
-// that was still at the path is now, if any.
-func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch, keptPath string, err error) {
+// default one when that branch is gone here and on GitHub. It returns the branch it is on. A folder that was
+// still at the path is in OldFolders after this.
+func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (string, error) {
 	log.Info("📋 Starting to rebuild worktree %s for branch %s", worktreePath, branchName)
 	if g.worktreePool != nil {
 		if err := g.worktreePool.waitForInitialFill(); err != nil {
-			return "", "", err
+			return "", err
 		}
 	}
 	g.InstallPushGuard()
@@ -25,18 +26,18 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch
 		log.Warn("⚠️ Failed to prune worktrees: %v", err)
 	}
 	if err := clients.EnsureWorktreeBaseDir(filepath.Dir(worktreePath)); err != nil {
-		return "", "", fmt.Errorf("failed to create worktree base directory: %w", err)
+		return "", fmt.Errorf("failed to create worktree base directory: %w", err)
 	}
 	base, newBranch, err := g.whereJobBranchIs(branchName)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
 	if g.worktreePool != nil {
 		g.worktreePool.LockBranches()
 		defer g.worktreePool.UnlockBranches()
 	}
-	if keptPath, err = g.moveUnlistedFolderAside(worktreePath); err != nil {
-		return "", "", err
+	if err := g.moveUnlistedFolderAside(worktreePath); err != nil {
+		return "", err
 	}
 	if base == "" {
 		err = g.gitClient.AddWorktreeForBranch(worktreePath, branchName)
@@ -44,8 +45,7 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch
 		err = g.gitClient.CreateWorktree(worktreePath, newBranch, base)
 	}
 	if err != nil {
-		g.putOldFolderBack(keptPath, worktreePath)
-		return "", "", fmt.Errorf("failed to rebuild worktree: %w", err)
+		return "", fmt.Errorf("failed to rebuild worktree: %w", err)
 	}
 	if base == "origin/"+branchName {
 		if err := g.gitClient.SetUpstreamInWorktree(worktreePath, newBranch, base); err != nil {
@@ -53,7 +53,7 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch
 		}
 	}
 	log.Info("✅ Rebuilt worktree %s on branch %s", worktreePath, newBranch)
-	return newBranch, keptPath, nil
+	return newBranch, nil
 }
 
 // whereJobBranchIs returns what to make the job's branch from: "" when the branch is here, GitHub's copy of it,
@@ -100,34 +100,35 @@ func (g *GitUseCase) fetchBranch(branch string) error {
 }
 
 // moveUnlistedFolderAside makes room at the worktree's path. A folder git no longer lists can hold the only copy
-// of uncommitted work, so it is moved, and stays for oldFolderKeptFor. It returns where, "" when there was none.
-func (g *GitUseCase) moveUnlistedFolderAside(worktreePath string) (string, error) {
+// of uncommitted work, so it is moved, and stays for oldFolderKeptFor.
+func (g *GitUseCase) moveUnlistedFolderAside(worktreePath string) error {
 	registered, err := g.gitClient.WorktreeRegistered(worktreePath)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if registered {
-		return "", fmt.Errorf("worktree %s already exists", worktreePath)
+		return fmt.Errorf("worktree %s already exists", worktreePath)
 	}
-	keptPath, err := g.keepExistingWorktree(worktreePath, oldFolderMark)
-	if err != nil {
-		return "", fmt.Errorf("failed to move the leftover folder aside: %w", err)
+	if err := g.keepExistingWorktree(worktreePath, oldFolderMark); err != nil {
+		return fmt.Errorf("failed to move the leftover folder aside: %w", err)
 	}
-	return keptPath, nil
+	return nil
 }
 
-// putOldFolderBack undoes moveUnlistedFolderAside, so the next try finds the folder and tells the agent about it.
-func (g *GitUseCase) putOldFolderBack(keptPath, worktreePath string) {
-	if keptPath == "" {
-		return
+// OldFolders returns where rebuilds moved the earlier folders of a job, while they are kept. It reads the disk,
+// so a failed try or a restart in between forgets none.
+func OldFolders(worktreePath string) []string {
+	entries, err := os.ReadDir(filepath.Dir(worktreePath))
+	if err != nil {
+		return nil
 	}
-	if _, err := os.Lstat(worktreePath); !os.IsNotExist(err) {
-		log.Warn("⚠️ The old folder of %s stays at %s: its path is taken", worktreePath, keptPath)
-		return
+	var folders []string
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), filepath.Base(worktreePath)+oldFolderMark) && keptRecently(entry.Name()) {
+			folders = append(folders, filepath.Join(filepath.Dir(worktreePath), entry.Name()))
+		}
 	}
-	if err := os.Rename(keptPath, worktreePath); err != nil {
-		log.Error("❌ Failed to move %s back to %s: %v", keptPath, worktreePath, err)
-	}
+	return folders
 }
 
 // BranchIsGone says whether a branch is neither here nor on GitHub.

@@ -44,7 +44,7 @@ const (
 		"Each is on a new branch from the default branch. Your earlier branches, which may still be on GitHub: %s. " + goneWithTheFolder
 	branchGoneNote = "FYI: the branch of this thread is gone. You are on a new branch from the default branch, %s. " + goneWithTheFolder
 
-	oldFolderKeptNote = " Your previous folder was broken, and its files are in %s for a day."
+	oldFolderKeptNote = "FYI: an earlier folder of this thread was broken. Its files are in %s for a day."
 
 	goneWithTheFolder = "Uncommitted and gitignored files, installed dependencies and running processes from before may be gone. " +
 		"Check the current state before you continue."
@@ -85,15 +85,12 @@ func (mh *MessageHandler) rebuildWorkspace(job *models.JobData) (string, error) 
 	if job.WorktreePath == "" {
 		return mh.replaceGoneBranch(job)
 	}
-	branch, keptPath, err := mh.gitUseCase.RebuildJobWorktree(job.WorktreePath, job.BranchName)
+	branch, err := mh.gitUseCase.RebuildJobWorktree(job.WorktreePath, job.BranchName)
 	if err != nil {
 		return "", folderNotPrepared("failed to rebuild the job's worktree", fmt.Errorf("failed to rebuild the job's worktree: %w", err))
 	}
 	if err := mh.storeRebuilt(job, func(stored *models.JobData) { useBranch(stored, branch) }); err != nil {
 		return "", err
-	}
-	if keptPath != "" {
-		return worktreeRebuiltNote + fmt.Sprintf(oldFolderKeptNote, keptPath), nil
 	}
 	return worktreeRebuiltNote, nil
 }
@@ -170,6 +167,18 @@ func (mh *MessageHandler) rebuildJobFolder(payload models.UserMessagePayload, jo
 		return "", false, err
 	}
 	return fmt.Sprintf(jobFolderRebuiltNote, strings.Join(oldBranches, ", ")), true, nil
+}
+
+// oldFoldersNote tells the agent about folders a rebuild moved aside, on every turn while they are kept.
+func oldFoldersNote(worktreePath string) string {
+	if worktreePath == "" {
+		return ""
+	}
+	folders := usecases.OldFolders(worktreePath)
+	if len(folders) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(oldFolderKeptNote, strings.Join(folders, " and "))
 }
 
 // noteOnBranch names the branch the turn runs on, known only once the turn's folder is ready.
