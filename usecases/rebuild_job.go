@@ -1,9 +1,7 @@
 package usecases
 
 import (
-	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 
 	"nairid/clients"
@@ -12,12 +10,13 @@ import (
 
 // RebuildJobWorktree makes the worktree of a job again after the clean-up removed it, at the same path, because
 // Claude Code finds a session by the folder it ran in. It checks out the job's branch, or a new branch from the
-// default one when that branch is gone here and on GitHub, and returns the branch it is on.
-func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (string, error) {
+// default one when that branch is gone here and on GitHub. It returns the branch it is on, and where the folder
+// that was still at the path is now, if any.
+func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch, keptPath string, err error) {
 	log.Info("📋 Starting to rebuild worktree %s for branch %s", worktreePath, branchName)
 	if g.worktreePool != nil {
 		if err := g.worktreePool.waitForInitialFill(); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
 	g.InstallPushGuard()
@@ -25,15 +24,15 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (string
 		log.Warn("⚠️ Failed to prune worktrees: %v", err)
 	}
 	if err := clients.EnsureWorktreeBaseDir(filepath.Dir(worktreePath)); err != nil {
-		return "", fmt.Errorf("failed to create worktree base directory: %w", err)
+		return "", "", fmt.Errorf("failed to create worktree base directory: %w", err)
 	}
-	if err := g.removeUnlistedFolder(worktreePath); err != nil {
-		return "", err
+	if keptPath, err = g.moveUnlistedFolderAside(worktreePath); err != nil {
+		return "", "", err
 	}
 
 	base, newBranch, err := g.whereJobBranchIs(branchName)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if g.worktreePool != nil {
 		g.worktreePool.LockBranches()
@@ -45,7 +44,7 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (string
 		err = g.gitClient.CreateWorktree(worktreePath, newBranch, base)
 	}
 	if err != nil {
-		return "", fmt.Errorf("failed to rebuild worktree: %w", err)
+		return "", "", fmt.Errorf("failed to rebuild worktree: %w", err)
 	}
 	if base == "origin/"+branchName {
 		if err := g.gitClient.SetUpstreamInWorktree(worktreePath, newBranch, base); err != nil {
@@ -53,7 +52,7 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (string
 		}
 	}
 	log.Info("✅ Rebuilt worktree %s on branch %s", worktreePath, newBranch)
-	return newBranch, nil
+	return newBranch, keptPath, nil
 }
 
 // whereJobBranchIs returns what to make the job's branch from: "" when the branch is here, GitHub's copy of it,
@@ -99,23 +98,21 @@ func (g *GitUseCase) fetchBranch(branch string) error {
 	return g.gitClient.FetchOriginBranch(branch)
 }
 
-// removeUnlistedFolder removes a folder at the worktree's path that git does not list as a worktree, as the
-// orphan clean-up does. When git cannot list them it stays: it may be a job's live worktree.
-func (g *GitUseCase) removeUnlistedFolder(worktreePath string) error {
-	if _, err := os.Lstat(worktreePath); errors.Is(err, os.ErrNotExist) {
-		return nil
+// moveUnlistedFolderAside makes room at the worktree's path. A folder git no longer lists can hold the only copy
+// of uncommitted work, so it is moved, and stays for oldFolderKeptFor. It returns where, "" when there was none.
+func (g *GitUseCase) moveUnlistedFolderAside(worktreePath string) (string, error) {
+	registered, err := g.gitClient.WorktreeRegistered(worktreePath)
+	if err != nil {
+		return "", err
 	}
-	if _, err := g.gitClient.ListWorktrees(); err != nil {
-		return err
+	if registered {
+		return "", fmt.Errorf("worktree %s already exists", worktreePath)
 	}
-	if g.gitClient.WorktreeExists(worktreePath) {
-		return fmt.Errorf("worktree %s already exists", worktreePath)
+	keptPath, err := g.keepExistingWorktree(worktreePath, oldFolderMark)
+	if err != nil {
+		return "", fmt.Errorf("failed to move the leftover folder aside: %w", err)
 	}
-	log.Warn("⚠️ Removing %s, which is no longer a git worktree", worktreePath)
-	if err := os.RemoveAll(worktreePath); err != nil {
-		return fmt.Errorf("failed to remove leftover folder: %w", err)
-	}
-	return nil
+	return keptPath, nil
 }
 
 // BranchIsGone says whether a branch is neither here nor on GitHub.

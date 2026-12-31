@@ -130,6 +130,51 @@ func TestAReplyToAnEndedJobContinuesItsSessionInANewWorktree(t *testing.T) {
 	}
 }
 
+func TestReplyRebuildsAWorktreeGitAndTheDiskDisagreeOn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lose     func(f *continueFixture, worktree string) error
+		keepsOld bool
+	}{
+		"folder gone": {func(_ *continueFixture, worktree string) error { return os.RemoveAll(worktree) }, false},
+		"git forgot it": {func(f *continueFixture, _ string) error {
+			return os.RemoveAll(filepath.Join(f.repo, ".git", "worktrees"))
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newContinueFixture(t, "2")
+			before, _ := f.handler.appState.GetJobData("j1")
+			if err := os.WriteFile(filepath.Join(before.WorktreePath, "draft.txt"), []byte("draft"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.lose(f, before.WorktreePath); err != nil {
+				t.Fatal(err)
+			}
+
+			prompt, job := f.reply(t)
+
+			if job.WorktreePath != before.WorktreePath || f.git(job.WorktreePath, "branch", "--show-current") != job.BranchName {
+				t.Errorf("job ended as %+v", job)
+			}
+			if err := f.handler.gitUseCase.CleanupOrphanedWorktrees(); err != nil {
+				t.Fatal(err)
+			}
+			kept, _ := filepath.Glob(before.WorktreePath + ".old-*")
+			if !tc.keepsOld {
+				if len(kept) != 0 {
+					t.Errorf("kept %v", kept)
+				}
+				return
+			}
+			if len(kept) != 1 || !strings.Contains(prompt, kept[0]) {
+				t.Fatalf("kept %v, prompt:\n%s", kept, prompt)
+			}
+			if _, err := os.Stat(filepath.Join(kept[0], "draft.txt")); err != nil {
+				t.Errorf("the uncommitted file is lost: %v", err)
+			}
+		})
+	}
+}
+
 func TestAReplyInTheSharedCloneGetsANewBranchWhenItsOwnIsGone(t *testing.T) {
 	f := newContinueFixture(t, "1")
 	before, _ := f.handler.appState.GetJobData("j1")

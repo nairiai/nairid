@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -716,6 +717,10 @@ func (mh *MessageHandler) jobWorkspaceExists(job *models.JobData) bool {
 		return true
 	}
 	if job.WorktreePath != "" {
+		// git still lists a worktree whose folder something else removed.
+		if _, err := os.Stat(job.WorktreePath); errors.Is(err, os.ErrNotExist) {
+			return false
+		}
 		return mh.gitUseCase.WorktreeExists(job.WorktreePath)
 	}
 	// When git cannot tell, the branch is taken to be there: SwitchToJobBranch reports what is wrong.
@@ -739,6 +744,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		return errLeftForPoller
 	}
 	rebuiltNote := ""
+	mh.waitForFolderRemoval()
 	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
 		note, rebuilt, err := mh.rebuildJobFolder(payload, jobData)
 		if err != nil {

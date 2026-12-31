@@ -47,13 +47,16 @@ func (a *AppState) ReopenJob(jobID string) (bool, error) {
 	return true, nil
 }
 
-// EndedJobIDs is the ended jobs a message can still continue.
-func (a *AppState) EndedJobIDs() []string {
+// KeptJobIDs is every job a message can still continue, open or ended, read at one moment.
+func (a *AppState) KeptJobIDs() map[string]bool {
 	a.mutex.RLock()
 	defer a.mutex.RUnlock()
-	jobIDs := make([]string, 0, len(a.endedJobs))
+	jobIDs := make(map[string]bool, len(a.jobs)+len(a.endedJobs))
+	for jobID := range a.jobs {
+		jobIDs[jobID] = true
+	}
 	for jobID := range a.endedJobs {
-		jobIDs = append(jobIDs, jobID)
+		jobIDs[jobID] = true
 	}
 	return jobIDs
 }

@@ -2089,19 +2089,13 @@ func (cr *CmdRunner) removeWhatEndedJobsLeft(reportUnsupported *bool) {
 	if forgotten > 0 {
 		log.Info("🧹 Forgot %d jobs that ended more than %d days ago", forgotten, endedJobKeepDays)
 	}
-	activeJobIDs := make(map[string]bool)
-	for _, jobID := range cr.appState.EndedJobIDs() {
-		activeJobIDs[jobID] = true
-	}
-	for jobID := range cr.appState.GetAllJobs() {
-		activeJobIDs[jobID] = true
-	}
+	keptJobIDs := cr.appState.KeptJobIDs()
 	modifiedBefore := time.Now().Add(-endedJobGrace)
 
 	cr.removeEndedAttachments(modifiedBefore)
 
 	if cr.appState.GetRepositoryContext().IsRepoMode {
-		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
+		cr.removeEndedSessions(keptJobIDs, modifiedBefore, reportUnsupported)
 	}
 }
 

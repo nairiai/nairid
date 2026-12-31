@@ -43,6 +43,8 @@ type JobFolderMaker interface {
 	MakeJobFolder(jobID string) (string, []models.JobRepo, func(), error)
 	HasRepos(jobRepos []models.JobRepo) bool
 	StartFreshBranch(repo models.JobRepo, pullRequest clients.BranchPullRequest) (string, error)
+	// WaitForRemoval returns once no clean-up is removing a folder.
+	WaitForRemoval()
 }
 
 // SetJobFolders gives every new job of an agent with two or more repos a job folder. Call it before the first

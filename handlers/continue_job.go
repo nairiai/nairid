@@ -44,6 +44,8 @@ const (
 		"Each is on a new branch from the default branch. Your earlier branches, which may still be on GitHub: %s. " + goneWithTheFolder
 	branchGoneNote = "FYI: the branch of this thread is gone. You are on a new branch from the default branch, %s. " + goneWithTheFolder
 
+	oldFolderKeptNote = " Your previous folder was broken, and its files are in %s for a day."
+
 	goneWithTheFolder = "Uncommitted and gitignored files, installed dependencies and running processes from before may be gone. " +
 		"Check the current state before you continue."
 
@@ -63,6 +65,17 @@ func (mh *MessageHandler) reopenIfEnded(jobID string) bool {
 	return reopened
 }
 
+// waitForFolderRemoval lets a clean-up finish that chose a folder before its job was opened again. Later ones
+// leave the job alone, so what is on disk after this stays.
+func (mh *MessageHandler) waitForFolderRemoval() {
+	if mh.gitUseCase != nil {
+		mh.gitUseCase.WaitForOrphanRemoval()
+	}
+	if mh.jobFolders != nil {
+		mh.jobFolders.WaitForRemoval()
+	}
+}
+
 // rebuildWorkspace gives a job its folder and branch back when the clean-up removed them. It returns the note
 // for the agent, "" when nothing was missing. job is updated, in the state too.
 func (mh *MessageHandler) rebuildWorkspace(job *models.JobData) (string, error) {
@@ -72,12 +85,15 @@ func (mh *MessageHandler) rebuildWorkspace(job *models.JobData) (string, error) 
 	if job.WorktreePath == "" {
 		return mh.replaceGoneBranch(job)
 	}
-	branch, err := mh.gitUseCase.RebuildJobWorktree(job.WorktreePath, job.BranchName)
+	branch, keptPath, err := mh.gitUseCase.RebuildJobWorktree(job.WorktreePath, job.BranchName)
 	if err != nil {
 		return "", folderNotPrepared("failed to rebuild the job's worktree", fmt.Errorf("failed to rebuild the job's worktree: %w", err))
 	}
 	if err := mh.storeRebuilt(job, func(stored *models.JobData) { useBranch(stored, branch) }); err != nil {
 		return "", err
+	}
+	if keptPath != "" {
+		return worktreeRebuiltNote + fmt.Sprintf(oldFolderKeptNote, keptPath), nil
 	}
 	return worktreeRebuiltNote, nil
 }
@@ -158,10 +174,7 @@ func (mh *MessageHandler) rebuildJobFolder(payload models.UserMessagePayload, jo
 
 // noteOnBranch names the branch the turn runs on, known only once the turn's folder is ready.
 func noteOnBranch(note, branch string) string {
-	if note == worktreeRebuiltNote || note == branchGoneNote {
-		return fmt.Sprintf(note, branchForText(branch))
-	}
-	return note
+	return strings.Replace(note, "%s", branchForText(branch), 1)
 }
 
 // newSessionPrompts is what a job's turn gets when its saved session is gone: the prompts of a first turn, and

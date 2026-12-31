@@ -24,7 +24,7 @@ func TestEndedJobsSurviveARestartUntilForgotten(t *testing.T) {
 	}
 	restarted := NewAppState("agent", path)
 	restarted.RestoreEndedJobs(loaded.EndedJobs)
-	if ids := restarted.EndedJobIDs(); len(ids) != 1 || ids[0] != "with" {
+	if ids := restarted.KeptJobIDs(); len(ids) != 1 || !ids["with"] {
 		t.Fatalf("ended jobs after a restart: %v", ids)
 	}
 
@@ -35,14 +35,14 @@ func TestEndedJobsSurviveARestartUntilForgotten(t *testing.T) {
 		t.Fatalf("reopened %v, %v", reopened, err)
 	}
 	job, open := restarted.GetJobData("with")
-	if !open || job.ClaudeSessionID != "session-1" || time.Since(job.UpdatedAt) > time.Minute || len(restarted.EndedJobIDs()) != 0 {
+	if !open || job.ClaudeSessionID != "session-1" || time.Since(job.UpdatedAt) > time.Minute || len(restarted.endedJobs) != 0 {
 		t.Fatalf("reopened as %+v", job)
 	}
 
 	if err := state.RemoveJob("with"); err != nil {
 		t.Fatal(err)
 	}
-	if ids := state.EndedJobIDs(); len(ids) != 0 {
+	if ids := state.KeptJobIDs(); len(ids) != 0 {
 		t.Errorf("a job moved to another agent is still kept: %v", ids)
 	}
 }

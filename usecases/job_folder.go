@@ -347,6 +347,12 @@ func (f *JobFolders) claim(jobID string) bool {
 	return true
 }
 
+// WaitForRemoval returns once no clean-up is removing a folder it chose before its job was opened again.
+func (f *JobFolders) WaitForRemoval() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+}
+
 func (f *JobFolders) release(jobID string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

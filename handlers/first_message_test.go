@@ -732,7 +732,8 @@ func TestAFinishedFirstTurnLeavesNoStoredMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(state), "start_payload") || strings.Contains(string(state), firstPrompt) {
+	// The instructions stay, for a new session if this one gets lost.
+	if strings.Contains(string(state), "start_payload") || strings.Contains(string(state), firstText) {
 		t.Errorf("state still holds the first message:\n%s", state)
 	}
 }

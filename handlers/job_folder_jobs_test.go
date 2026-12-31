@@ -379,6 +379,8 @@ func TestAJobFolderJobEndsWithOneMessageWhenTheAgentLacksOneOfItsRepos(t *testin
 
 type fakeJobFolders struct{ err error }
 
+func (m fakeJobFolders) WaitForRemoval() {}
+
 func (m fakeJobFolders) MakeJobFolder(string) (string, []models.JobRepo, func(), error) {
 	return "", nil, nil, m.err
 }

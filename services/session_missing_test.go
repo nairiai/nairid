@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"nairid/clients"
 	"nairid/core"
 )
 
@@ -18,6 +19,10 @@ func TestSessionMissingError(t *testing.T) {
 		if got := core.IsSessionMissing(SessionMissingError(err, "s1", notice, ranMark)); got != want {
 			t.Errorf("%s: missing = %v", output, got)
 		}
+	}
+	partly := &clients.PartlyAnswered{Err: &core.ErrClaudeCommandErr{Agent: "OpenCode", Err: errors.New("exit status 1"), Output: notice}}
+	if SessionMissingError(partly, "s1", notice, ranMark) != nil {
+		t.Error("a run that answered a message counts as one without a session")
 	}
 	if SessionMissingError(nil, "s1", notice, ranMark) != nil {
 		t.Error("no error became one")
