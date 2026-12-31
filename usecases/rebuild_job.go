@@ -2,6 +2,7 @@ package usecases
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"nairid/clients"
@@ -26,10 +27,6 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch
 	if err := clients.EnsureWorktreeBaseDir(filepath.Dir(worktreePath)); err != nil {
 		return "", "", fmt.Errorf("failed to create worktree base directory: %w", err)
 	}
-	if keptPath, err = g.moveUnlistedFolderAside(worktreePath); err != nil {
-		return "", "", err
-	}
-
 	base, newBranch, err := g.whereJobBranchIs(branchName)
 	if err != nil {
 		return "", "", err
@@ -38,12 +35,16 @@ func (g *GitUseCase) RebuildJobWorktree(worktreePath, branchName string) (branch
 		g.worktreePool.LockBranches()
 		defer g.worktreePool.UnlockBranches()
 	}
+	if keptPath, err = g.moveUnlistedFolderAside(worktreePath); err != nil {
+		return "", "", err
+	}
 	if base == "" {
 		err = g.gitClient.AddWorktreeForBranch(worktreePath, branchName)
 	} else {
 		err = g.gitClient.CreateWorktree(worktreePath, newBranch, base)
 	}
 	if err != nil {
+		g.putOldFolderBack(keptPath, worktreePath)
 		return "", "", fmt.Errorf("failed to rebuild worktree: %w", err)
 	}
 	if base == "origin/"+branchName {
@@ -113,6 +114,20 @@ func (g *GitUseCase) moveUnlistedFolderAside(worktreePath string) (string, error
 		return "", fmt.Errorf("failed to move the leftover folder aside: %w", err)
 	}
 	return keptPath, nil
+}
+
+// putOldFolderBack undoes moveUnlistedFolderAside, so the next try finds the folder and tells the agent about it.
+func (g *GitUseCase) putOldFolderBack(keptPath, worktreePath string) {
+	if keptPath == "" {
+		return
+	}
+	if _, err := os.Lstat(worktreePath); !os.IsNotExist(err) {
+		log.Warn("⚠️ The old folder of %s stays at %s: its path is taken", worktreePath, keptPath)
+		return
+	}
+	if err := os.Rename(keptPath, worktreePath); err != nil {
+		log.Error("❌ Failed to move %s back to %s: %v", keptPath, worktreePath, err)
+	}
 }
 
 // BranchIsGone says whether a branch is neither here nor on GitHub.
