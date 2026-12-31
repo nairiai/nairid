@@ -271,6 +271,9 @@ func (c *CodexService) ContinueConversationWithOptions(
 	}
 	if err != nil {
 		log.Error("Failed to continue Codex session: %v", err)
+		if missing := services.SessionMissingError(err, sessionID, "no rollout found for thread id "+sessionID, `"turn.started"`); missing != nil {
+			return nil, missing
+		}
 		return nil, c.handleCodexClientError(err, "failed to continue Codex session")
 	}
 

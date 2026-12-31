@@ -61,6 +61,7 @@ type MessageHandler struct {
 	// Set while startup recovery runs, before the sender does: thread posts wait in the outbox.
 	beforeSender atomic.Bool
 	idleReporter *IdleReporter
+	jobIdleTime  time.Duration                              // how long a job may be inactive before it is closed
 	syncMemory   func(ctx context.Context, jobIDs []string) // nil without agent memory
 }
 
@@ -85,6 +86,7 @@ func NewMessageHandler(
 		messageSender:   messageSender,
 		agentsApiClient: agentsApiClient,
 		turns:           newTurnRegistry(),
+		jobIdleTime:     JobIdleTime(),
 	}
 }
 
@@ -339,9 +341,8 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
 	}
 	// A start would replace the job's branch and session and lose its work, so a job that already has a
-	// session continues it, as recovery does. A job whose worktree or branch is gone starts fresh.
-	if exists && jobData.ClaudeSessionID != "" &&
-		mh.jobWorkspaceExists(jobData) {
+	// session continues it, as recovery does.
+	if exists && jobData.ClaudeSessionID != "" {
 		log.Warn("⚠️ Job %s already has a session; handling start %s as a reply", payload.JobID, payload.ProcessedMessageID)
 		return mh.handleUserMessage(turnCtx, models.BaseMessage{
 			ID:   msg.ID,
@@ -491,6 +492,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusInProgress,
 		Mode:               payload.Mode,
+		SystemPrompt:       payload.SystemPrompt,
 		ReasoningEffort:    payload.ReasoningEffort,
 		EffortModel:        payload.ReasoningEffortModel,
 		SessionTimeoutMs:   payload.SessionTimeoutMs,
@@ -523,14 +525,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Get appropriate system prompt based on agent type and mode
 	// If the backend provided a custom system prompt, use it as base and append dynamic sections
 	// Otherwise, fall back to the built-in defaults
-	var systemPrompt string
-	if payload.SystemPrompt != "" {
-		systemPrompt = AppendRepoContext(withoutOldNoCommitsLine(payload.SystemPrompt), repoContext, worktreePath, jobRepos)
-		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
-	} else {
-		systemPrompt = GetClaudeSystemPrompt(repoContext, worktreePath, jobRepos)
-		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
-	}
+	systemPrompt := mh.systemPromptForNewSession(payload.SystemPrompt, worktreePath, jobRepos, outboundAttachmentsDir)
 
 	// Process thread context (previous messages) and attachments
 	attachmentSessionID := fmt.Sprintf("job_%s", payload.JobID)
@@ -623,6 +618,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 			MessageLink:        payload.MessageLink,
 			Status:             models.JobStatusFailed,
 			Mode:               payload.Mode,
+			SystemPrompt:       payload.SystemPrompt,
 			ReasoningEffort:    payload.ReasoningEffort,
 			EffortModel:        payload.ReasoningEffortModel,
 			SessionTimeoutMs:   payload.SessionTimeoutMs,
@@ -677,6 +673,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusCompleted,
 		Mode:               payload.Mode,
+		SystemPrompt:       payload.SystemPrompt,
 		ReasoningEffort:    payload.ReasoningEffort,
 		EffortModel:        payload.ReasoningEffortModel,
 		SessionTimeoutMs:   payload.SessionTimeoutMs,
@@ -709,8 +706,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	return nil
 }
 
-// jobWorkspaceExists reports whether a reply could run in the job's worktree or branch. It checks what
-// recovery checks, so a job swept from disk is not continued.
+// jobWorkspaceExists reports whether a reply could run in the job's worktree or branch as it is.
 func (mh *MessageHandler) jobWorkspaceExists(job *models.JobData) bool {
 	if usesJobFolder(job) {
 		return usecases.JobReposExist(job.Repos)
@@ -721,7 +717,7 @@ func (mh *MessageHandler) jobWorkspaceExists(job *models.JobData) bool {
 	if job.WorktreePath != "" {
 		return mh.gitUseCase.WorktreeExists(job.WorktreePath)
 	}
-	// When git cannot tell, the job is kept: a fresh start would overwrite it.
+	// When git cannot tell, the branch is taken to be there: SwitchToJobBranch reports what is wrong.
 	exists, err := mh.gitUseCase.BranchExists(job.BranchName)
 	return err != nil || exists
 }
@@ -740,8 +736,16 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		log.Info("⚠️ JobID %s not found in AppState, leaving message %s to the poller", payload.JobID, payload.ProcessedMessageID)
 		return errLeftForPoller
 	}
+	rebuiltNote := ""
 	if usesJobFolder(jobData) && !mh.jobFolderCanGoOn(jobData) {
-		return mh.endJobFolderJob(payload.JobID)
+		note, rebuilt, err := mh.rebuildJobFolder(payload, jobData)
+		if err != nil {
+			return err
+		}
+		if !rebuilt {
+			return mh.endJobFolderJob(payload.JobID)
+		}
+		rebuiltNote = note
 	}
 
 	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
@@ -775,6 +779,14 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	}
 
 	sessionID := jobData.ClaudeSessionID
+	if !usesJobFolder(jobData) {
+		note, err := mh.rebuildWorkspace(jobData)
+		if err != nil {
+			log.Error("❌ Failed to rebuild the folder of job %s: %v", payload.JobID, err)
+			return err
+		}
+		rebuiltNote = note
+	}
 
 	// Get repository context to check if we're in repo mode
 	repoContext := mh.appState.GetRepositoryContext()
@@ -897,6 +909,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusInProgress,
 		Mode:               jobData.Mode,
+		SystemPrompt:       jobData.SystemPrompt,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,
 		SessionTimeoutMs:   sessionTimeoutMs,
@@ -953,7 +966,11 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		FreshBranch:   freshBranch,
 		Repos:         jobData.Repos,
 	})
-	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
+	message := finalPrompt
+	if rebuiltNote != "" {
+		message = services.WithInstructions(noteOnBranch(rebuiltNote, jobData.BranchName), message)
+	}
+	finalPrompt, systemPrompt = withTurnRules(message, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
 		// Claude Code keeps the system prompt of a session's first turn.
 		finalPrompt = services.WithInstructions(freshBranch, finalPrompt)
@@ -982,6 +999,11 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
 	}
 	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	if core.IsSessionMissing(err) && turnGoesOn(turnCtx) {
+		log.Warn("⚠️ The saved session of job %s is gone, starting a new one: %v", payload.JobID, err)
+		finalPrompt, systemPrompt, jobData.SessionHasRules = mh.newSessionPrompts(jobData, message, rules, outboundAttachmentsDir)
+		claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(withoutSteering(turnCtx), jobData.Repos, jobData.WorktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	}
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
@@ -1018,6 +1040,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 			MessageLink:        payload.MessageLink,
 			Status:             models.JobStatusFailed,
 			Mode:               jobData.Mode,
+			SystemPrompt:       jobData.SystemPrompt,
 			ReasoningEffort:    jobData.ReasoningEffort,
 			EffortModel:        jobData.EffortModel,
 			SessionTimeoutMs:   sessionTimeoutMs,
@@ -1065,6 +1088,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		WorkSavedTold:      jobData.WorkSavedTold,
 		OutsideFilesTold:   jobData.OutsideFilesTold,
 		Mode:               jobData.Mode,
+		SystemPrompt:       jobData.SystemPrompt,
 		ReasoningEffort:    jobData.ReasoningEffort,
 		EffortModel:        jobData.EffortModel,
 		SessionTimeoutMs:   sessionTimeoutMs,
@@ -1138,9 +1162,9 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 
 	// A merged or closed PR does not end a job: the next message continues it on a fresh branch.
 	reason := "Job complete - Thread is inactive"
-	shouldComplete := time.Since(jobData.UpdatedAt) > 25*time.Hour
+	shouldComplete := time.Since(jobData.UpdatedAt) > mh.jobIdleTime
 	if shouldComplete {
-		log.Info("⏰ Job %s has been inactive for more than 25 hours - marking as complete", jobID)
+		log.Info("⏰ Job %s has been inactive for more than %s - marking as complete", jobID, mh.jobIdleTime)
 	}
 
 	if shouldComplete {
@@ -1165,11 +1189,11 @@ func (mh *MessageHandler) checkJobIdleness(jobID string, jobData models.JobData)
 			return fmt.Errorf("failed to send job complete message: %w", err)
 		}
 
-		// Remove job and its queued messages from app state since it's complete
+		// The next message in its thread continues the job, in a new worktree and the same session.
 		if err := mh.appState.RemoveQueuedMessagesForJob(jobID); err != nil {
 			log.Warn("⚠️ Failed to clean up queued messages for completed job %s: %v", jobID, err)
 		}
-		if err := mh.appState.RemoveJob(jobID); err != nil {
+		if err := mh.appState.EndJob(jobID); err != nil {
 			log.Error("❌ Failed to remove job from app state: %v", err)
 			return fmt.Errorf("failed to remove job from app state: %w", err)
 		}

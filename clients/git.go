@@ -1109,6 +1109,16 @@ func (g *GitClient) CreateBranch(branchName, baseRef string) error {
 	return nil
 }
 
+// SetUpstreamInWorktree makes a branch follow one of origin's, such as origin/feature.
+func (g *GitClient) SetUpstreamInWorktree(worktreePath, branchName, upstream string) error {
+	cmd := newRepoCommand("git", "branch", "--set-upstream-to="+upstream, branchName)
+	cmd.Dir = worktreePath
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to set the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	return nil
+}
+
 // AddWorktreeForBranch creates a worktree at the specified path that checks out an existing branch.
 // It creates no branch, so unlike CreateWorktree it never writes .git/config.
 func (g *GitClient) AddWorktreeForBranch(worktreePath, branchName string) error {

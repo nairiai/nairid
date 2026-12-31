@@ -280,6 +280,10 @@ func (o *OpenCodeService) ContinueConversationWithOptions(
 	}
 	if err != nil {
 		log.Error("Failed to continue OpenCode session: %v", err)
+		// OpenCode 2 makes a missing session instead, with nothing in it.
+		if missing := services.SessionMissingError(err, sessionID, "Session not found", `"type":"step_start"`); missing != nil {
+			return nil, missing
+		}
 		return nil, o.handleOpenCodeClientError(err, "failed to continue OpenCode session")
 	}
 

@@ -292,6 +292,9 @@ func (c *ClaudeService) ContinueConversationWithOptions(
 	}
 	if err != nil {
 		log.Error("Failed to continue Claude session: %v", err)
+		if missing := services.SessionMissingError(err, sessionID, "No conversation found with session ID: "+sessionID, `"type":"assistant"`); missing != nil {
+			return nil, missing
+		}
 		handledErr := c.handleClaudeClientError(err, "failed to continue Claude session")
 
 		// Check if this is actually a successful response despite CLI exit code

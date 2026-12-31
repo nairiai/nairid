@@ -1066,6 +1066,10 @@ func (g *GitUseCase) cleanupOrphanedWorktreesIn(worktreeBasePath string, poolIsH
 		if !trackedWorktrees[worktreePath] && !slices.ContainsFunc(trackedPaths, func(tracked string) bool {
 			return isSameFolder(tracked, worktreePath)
 		}) {
+			// A message may have reopened the job since the jobs were listed.
+			if _, reopened := g.appState.GetJobData(entry.Name()); reopened {
+				continue
+			}
 			log.Info("🗑️ Found orphaned worktree: %s", worktreePath)
 
 			// Remove the worktree via git first

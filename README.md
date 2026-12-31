@@ -180,6 +180,7 @@ Only `NAIRI_API_KEY` is always required. You can also put the variables in a `.e
 | `NAIRI_CONFIG_DIR` | `~/.config/nairid` | Config folder, with the state and logs. |
 | `MAX_CONCURRENCY` | `1` | How many jobs run at the same time. Above 1, each job works in a git worktree of its own. |
 | `WORKTREE_POOL_SIZE` | value of `MAX_CONCURRENCY` | How many worktrees nairid prepares in advance. |
+| `NAIRID_JOB_IDLE_TIME` | `25h` | How long a job may be inactive before nairid closes it and removes its worktree. At least `1m`. A later message still continues the job. |
 | `NAIRI_MAX_SESSION_MS` | `3600000` (1 hour) | Longest time one run of the agent CLI may take, in milliseconds, before nairid stops it. Invalid values and values of 0 or less are ignored. See [Session timeout](#session-timeout). |
 | `NAIRI_LOG_FILES` | `true` | Set to `false` where stdout is collected, such as in a Kubernetes pod. nairid then writes no log files and removes the ones left from before. |
 | `NAIRI_SHUTDOWN_DRAIN_MS` | `25000` (25 seconds) | How long nairid waits for running turns when it is told to stop. See [Stopping nairid](#stopping-nairid). |
@@ -211,7 +212,9 @@ The daemon log names the job and the message size, and leaves out the prompt. Wh
 
 Log files are kept for 7 days. Older daemon logs are removed when a new daemon log file is started. Older session logs of the current CLI are removed at startup and then every hour. With `NAIRI_LOG_FILES=false`, the session logs of other instances that share the folder are removed too.
 
-Every hour nairid also removes what ended jobs left behind: their outbound attachment folders and, for Claude Code, their saved sessions. It keeps a folder that changed in the last 2 hours, and the attachment folder of a job that another instance with the same config folder holds. If nairid started without its state file (it logs that the file was set aside), this clean-up waits until the set-aside file is removed.
+nairid closes a job after `NAIRID_JOB_IDLE_TIME` without a message and then removes its worktree. A later message in the same thread still continues the job: nairid makes the worktree again at the same path, on the job's branch, and resumes the saved session. When the branch is gone, the job gets a new one. When the session is gone, a new session starts with the thread's history if Nairi sent it. The agent is told what was replaced. Uncommitted files are not brought back.
+
+Every hour nairid also removes what ended jobs left behind: their outbound attachment folders and, for Claude Code, the saved sessions of jobs inactive for more than 30 days. It keeps a folder that changed in the last 2 hours, and the attachment folder of a job that another instance with the same config folder holds. If nairid started without its state file (it logs that the file was set aside), this clean-up waits until the set-aside file is removed.
 
 ## Development
 

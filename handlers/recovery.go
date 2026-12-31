@@ -99,7 +99,7 @@ func RecoverJobs(
 					log.Warn("⚠️ Failed to cleanup worktree for stale job %s: %v", jobID, err)
 				}
 			}
-			if err := appState.RemoveJob(jobID); err != nil {
+			if err := appState.EndJob(jobID); err != nil {
 				log.Error("❌ Failed to remove stale job %s: %v", jobID, err)
 			} else {
 				removedJobsCount++
@@ -117,7 +117,7 @@ func RecoverJobs(
 			if jobData.WorktreePath != "" {
 				if !gitUseCase.WorktreeExists(jobData.WorktreePath) {
 					log.Warn("⚠️ Worktree %s for job %s no longer exists, removing job", jobData.WorktreePath, jobID)
-					if err := appState.RemoveJob(jobID); err != nil {
+					if err := appState.EndJob(jobID); err != nil {
 						log.Error("❌ Failed to remove job with missing worktree %s: %v", jobID, err)
 					} else {
 						removedJobsCount++
@@ -134,7 +134,7 @@ func RecoverJobs(
 				}
 				if !branchExists {
 					log.Warn("⚠️ Branch %s for job %s no longer exists, removing job", jobData.BranchName, jobID)
-					if err := appState.RemoveJob(jobID); err != nil {
+					if err := appState.EndJob(jobID); err != nil {
 						log.Error("❌ Failed to remove job with missing branch %s: %v", jobID, err)
 					} else {
 						removedJobsCount++
@@ -362,6 +362,7 @@ func RestoreAppState(statePath string) (*models.AppState, string, error) {
 		}
 	}
 	appState.RestoreWaitingStarts(loadedState.WaitingStarts)
+	appState.RestoreEndedJobs(loadedState.EndedJobs)
 	// One write for everything: a crash mid-restore must not leave a file missing any part.
 	if err := appState.Restore(loadedState.Jobs, loadedState.QueuedMessages, done, loadedState.Outbox); err != nil {
 		log.Warn("⚠️ Failed to persist restored state: %v", err)

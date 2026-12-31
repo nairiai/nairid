@@ -179,6 +179,17 @@ func (mp *MessagePoller) pollAndDispatch() {
 				break
 			}
 
+			if !jobExists {
+				reopened, err := mp.appState.ReopenJob(job.ID)
+				if err != nil {
+					log.Warn("📡 MessagePoller: Failed to save that job %s is open again: %v", job.ID, err)
+				}
+				if reopened {
+					log.Info("📡 MessagePoller: Job %s had ended here and goes on with message %s", job.ID, msg.ID)
+				}
+				jobExists = reopened
+			}
+
 			var baseMsg models.BaseMessage
 			if !jobExists {
 				// Job not in local state — upgrade to start_conversation
