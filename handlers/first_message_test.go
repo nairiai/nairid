@@ -280,8 +280,8 @@ func assertRanWithWholeFirstMessage(t *testing.T, run agentRun) {
 	if !strings.Contains(run.systemPrompt, firstPrompt) {
 		t.Errorf("system prompt lost the customer's prompt:\n%s", run.systemPrompt)
 	}
-	if !strings.Contains(run.systemPrompt, "ASK mode") {
-		t.Errorf("system prompt lost ask mode:\n%s", run.systemPrompt)
+	if !strings.Contains(run.prompt+run.systemPrompt, agreedLookOnlyRule) {
+		t.Errorf("the tool did not get the look-only rule:\n%s\n%s", run.prompt, run.systemPrompt)
 	}
 	for _, want := range []string{firstText, earlierText, senderLabel} {
 		if !strings.Contains(run.prompt, want) {
@@ -1017,7 +1017,7 @@ func TestAReplyWithNoLocalJobIsLeftForThePoller(t *testing.T) {
 	if len(starts) != 1 {
 		t.Fatalf("ran %d starts, want 1", len(starts))
 	}
-	if !strings.Contains(starts[0].systemPrompt, firstPrompt) || !strings.Contains(starts[0].systemPrompt, "ASK mode") {
+	if !strings.Contains(starts[0].systemPrompt, firstPrompt) || !strings.Contains(starts[0].systemPrompt, agreedLookOnlyRule) {
 		t.Errorf("system prompt is:\n%s", starts[0].systemPrompt)
 	}
 	job, _ := live.state.GetJobData("j1")

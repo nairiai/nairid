@@ -203,10 +203,7 @@ func (o *OpenCodeService) StartNewConversationWithSystemPrompt(
 ) (*services.CLIAgentResult, error) {
 	// OpenCode doesn't have a system prompt option like Claude
 	// We prepend it to the prompt instead
-	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
-		systemPrompt + "\n\n" +
-		"# USER MESSAGE\n" +
-		prompt
+	finalPrompt := services.WithInstructions(systemPrompt, prompt)
 	log.Info("Prepending system prompt to user prompt with clear delimiters")
 	return o.StartNewConversationWithOptions(context.Background(), finalPrompt, nil, nil)
 }
@@ -242,10 +239,7 @@ func (o *OpenCodeService) StartNewConversationWithSystemPromptInDir(
 ) (*services.CLIAgentResult, error) {
 	// OpenCode doesn't have a system prompt option like Claude
 	// We prepend it to the prompt instead
-	finalPrompt := "# BEHAVIOR INSTRUCTIONS\n" +
-		systemPrompt + "\n\n" +
-		"# USER MESSAGE\n" +
-		prompt
+	finalPrompt := services.WithInstructions(systemPrompt, prompt)
 	log.Info("Prepending system prompt to user prompt with clear delimiters")
 	return o.StartNewConversationWithOptions(context.Background(), finalPrompt, &clients.OpenCodeOptions{
 		WorkDir: workDir,
@@ -395,13 +389,7 @@ func (o *OpenCodeService) StartNewConversationWithProgress(
 	outboundDir string,
 	emitter services.ProgressEmitter,
 ) (*services.CLIAgentResult, error) {
-	finalPrompt := prompt
-	if systemPrompt != "" {
-		finalPrompt = "# BEHAVIOR INSTRUCTIONS\n" +
-			systemPrompt + "\n\n" +
-			"# USER MESSAGE\n" +
-			prompt
-	}
+	finalPrompt := services.WithInstructions(systemPrompt, prompt)
 	return o.StartNewConversationWithOptions(ctx, finalPrompt, openCodeOptionsFor(workDir, effort, sessionTimeout), emitter)
 }
 

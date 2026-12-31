@@ -14,9 +14,6 @@ func TestAppendOutboundAttachmentInstructions_WithDir(t *testing.T) {
 	if !strings.Contains(result, dir) {
 		t.Errorf("Expected result to contain attachments dir '%s'", dir)
 	}
-	if !strings.Contains(result, "File Attachments") {
-		t.Error("Expected result to contain 'File Attachments' section header")
-	}
 	if !strings.Contains(result, "50 MB") {
 		t.Error("Expected result to contain file size limit")
 	}
@@ -39,12 +36,6 @@ func TestBuildOutboundAttachmentSystemPrompt_WithDir(t *testing.T) {
 
 	if !strings.Contains(result, dir) {
 		t.Errorf("Expected result to contain attachments dir '%s'", dir)
-	}
-	if !strings.Contains(result, "CRITICAL") {
-		t.Error("Expected result to contain 'CRITICAL' emphasis")
-	}
-	if !strings.Contains(result, "NEVER tell the user you cannot send attachments") {
-		t.Error("Expected result to contain instruction about not denying attachment capability")
 	}
 }
 

@@ -525,11 +525,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Otherwise, fall back to the built-in defaults
 	var systemPrompt string
 	if payload.SystemPrompt != "" {
-		systemPrompt = AppendRepoContext(payload.SystemPrompt, repoContext, worktreePath, jobRepos)
+		systemPrompt = AppendRepoContext(withoutOldNoCommitsLine(payload.SystemPrompt), repoContext, worktreePath, jobRepos)
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
-		systemPrompt = AppendModeInstructions(systemPrompt, payload.Mode)
 	} else {
-		systemPrompt = GetClaudeSystemPrompt(payload.Mode, repoContext, worktreePath, jobRepos)
+		systemPrompt = GetClaudeSystemPrompt(repoContext, worktreePath, jobRepos)
 		systemPrompt = AppendOutboundAttachmentInstructions(systemPrompt, outboundAttachmentsDir)
 	}
 
@@ -957,7 +956,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, jobData.SessionHasRules)
 	if freshBranch != "" && jobData.SessionHasRules {
 		// Claude Code keeps the system prompt of a session's first turn.
-		finalPrompt = freshBranch + "\n\n" + finalPrompt
+		finalPrompt = services.WithInstructions(freshBranch, finalPrompt)
 	}
 
 	// Continue Claude session with progress streaming
@@ -1377,9 +1376,10 @@ func (mh *MessageHandler) sendGitActivitySystemMessage(
 }
 
 // prependSenderMetadata prepends a sender identification header to the message
-// if user metadata is available. Returns the original message unchanged if no metadata.
+// if user metadata is available. All text from people passes here, so it also loses Nairi's markers here.
 func prependSenderMetadata(message string, metadata *models.UserMetadata) string {
-	label := models.FormatSenderLabel(metadata)
+	message = services.WithoutInstructionMarkers(message)
+	label := services.WithoutInstructionMarkers(models.FormatSenderLabel(metadata))
 	if label == "" {
 		return message
 	}
