@@ -3,6 +3,7 @@ package usecases
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -772,4 +773,69 @@ func TestReplenish_ResetsMainRepoBeforeCreatingWorktree(t *testing.T) {
 
 	pool.Stop()
 	_ = pool.CleanupPool()
+}
+
+// failWorktreeMoves puts a git in front of the real one that refuses `git worktree move` with message.
+func failWorktreeMoves(t *testing.T, message string) {
+	t.Helper()
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nif [ \"$1 $2\" = 'worktree move' ]; then echo \"fatal: failed to move: %s\" >&2; exit 128; fi\nexec '%s' \"$@\"\n", message, realGit)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+func TestAcquire_FailedMove(t *testing.T) {
+	for name, tc := range map[string]struct {
+		message     string
+		wantInvalid bool
+		wantSpares  int
+	}{
+		"a disk that can't rename drops every spare": {"Invalid cross-device link", true, 0},
+		"any other failure keeps the other spares":   {"Permission denied", false, 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			mainRepo, worktreeBase, cleanup := setupTestGitRepoWithRemote(t)
+			defer cleanup()
+			gitClient := clients.NewGitClient()
+			gitClient.SetRepoPathProvider(func() string { return mainRepo })
+			pool := NewWorktreePool(gitClient, worktreeBase, 3)
+			var paths []string
+			for i := range 3 {
+				wt := PooledWorktree{
+					Path:       filepath.Join(worktreeBase, fmt.Sprintf("pool-%d", i)),
+					BranchName: fmt.Sprintf("nairid/pool-ready-%d", i),
+				}
+				if err := gitClient.CreateWorktree(wt.Path, wt.BranchName, ""); err != nil {
+					t.Fatal(err)
+				}
+				pool.ready = append(pool.ready, wt)
+				paths = append(paths, wt.Path)
+			}
+			failWorktreeMoves(t, tc.message)
+
+			_, err := pool.Acquire("job-1", "nairid/job-1")
+
+			if err == nil || errors.Is(err, ErrWorktreeInvalid) != tc.wantInvalid {
+				t.Fatalf("Acquire error = %v, want ErrWorktreeInvalid: %v", err, tc.wantInvalid)
+			}
+			if got := pool.GetPoolSize(); got != tc.wantSpares {
+				t.Errorf("pool size = %d, want %d", got, tc.wantSpares)
+			}
+			if !tc.wantInvalid {
+				return
+			}
+			pool.deleteDiscarded(context.Background())
+			for _, path := range paths {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("discarded spare %s is still there", path)
+				}
+			}
+		})
+	}
 }
