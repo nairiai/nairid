@@ -135,7 +135,7 @@ nairid
 
 One nairid runs one agent. To run several agents on the same machine, isolate them from each other: give each its own container or virtual machine, or use a sandbox service such as [Shard](https://useshards.com).
 
-nairid writes an agent's rules, MCP servers, skills and memory to fixed places in the home folder, such as `~/.claude`, `~/.codex` and `~/.nairi/memory`. Agents that share a home folder overwrite each other's setup and mix up their memory. A different `NAIRI_AGENT_ID` for each does not prevent this, because it separates only their state, logs and worktrees.
+nairid writes an agent's rules, MCP servers, skills and memory to fixed places in the home folder, such as `~/.claude`, `~/.codex` and `~/.nairi/memory`. Agents that share a home folder overwrite each other's setup, and only the first one gets memory. A different `NAIRI_AGENT_ID` for each does not prevent this, because it separates only their state, logs and worktrees.
 
 ### Agents and models
 

@@ -48,10 +48,18 @@ const (
 )
 
 type AgentMemoryChange struct {
-	Op           string `json:"op"`
-	Path         string `json:"path"`
-	BaseRevision int64  `json:"base_revision"` // 0 for a new file
-	Content      string `json:"content,omitempty"`
+	Op           string  `json:"op"`
+	Path         string  `json:"path"`
+	BaseRevision int64   `json:"base_revision"`     // 0 for a new file
+	Content      *string `json:"content,omitempty"` // set on every write, also of an empty file, and nil on a delete
+}
+
+// Text is the file's new text, or "" for a delete.
+func (c AgentMemoryChange) Text() string {
+	if c.Content == nil {
+		return ""
+	}
+	return *c.Content
 }
 
 type AgentMemoryUpload struct {

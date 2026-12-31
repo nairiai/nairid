@@ -55,6 +55,9 @@ func writeAgentsMdMemory(path, section string) error {
 		return fmt.Errorf("failed to read %s: %w", path, err)
 	}
 	rest, _ := splitMemorySection(string(existing))
+	if section == "" && rest == string(existing) {
+		return nil // no section to take out, so the file is the user's or the rules step's
+	}
 	return writeOrRemove(path, withMemorySection(rest, section))
 }
 

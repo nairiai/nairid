@@ -19,6 +19,8 @@ type syncState struct {
 	// Identity names the backend, agent and key that AgentID came from.
 	Identity string `json:"identity"`
 	Enabled  bool   `json:"enabled"`
+	// Removing says memory went off and the folder, which nairid filled, may not be gone yet.
+	Removing bool `json:"removing,omitempty"`
 	// Downloaded says the folder has had the whole memory, so a file that is missing there was deleted.
 	Downloaded bool `json:"downloaded"`
 	// Revision is the last one of which everything reached the folder.

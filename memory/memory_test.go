@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -39,9 +40,11 @@ type fakeNairi struct {
 	secret   string // hidden in saved text
 	refuse   map[string]string
 	uploads  []clients.AgentMemoryUpload
-	statuses []int  // of GETs
-	onUpload func() // before an upload is handled
-	onFetch  func()
+	statuses []int // of GETs
+	// failAfter fails uploads once this many were handled.
+	failAfter int
+	onUpload  func() // before an upload is handled
+	onFetch   func()
 }
 
 func newFakeNairi() *fakeNairi {
@@ -133,9 +136,17 @@ func (n *fakeNairi) get(w http.ResponseWriter, r *http.Request) {
 }
 
 func (n *fakeNairi) post(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
 	var upload clients.AgentMemoryUpload
-	if err := json.NewDecoder(r.Body).Decode(&upload); err != nil {
+	var raw struct {
+		Changes []map[string]any `json:"changes"` // as sent, whatever nairid's own struct makes of it
+	}
+	if json.Unmarshal(body, &upload) != nil || json.Unmarshal(body, &raw) != nil {
 		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if n.failAfter > 0 && len(n.uploads) == n.failAfter {
+		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	n.uploads = append(n.uploads, upload)
@@ -153,13 +164,16 @@ func (n *fakeNairi) post(w http.ResponseWriter, r *http.Request) {
 	applied := map[string]bool{}
 	next := n.revision + 1
 	used := false
-	for _, change := range upload.Changes {
+	for i, change := range upload.Changes {
+		_, hasContent := raw.Changes[i]["content"].(string)
 		current := n.files[change.Path]
 		status := "applied"
 		switch {
+		case hasContent != (change.Op == "write"):
+			status = "invalid"
 		case n.refuse[change.Path] != "":
 			status = n.refuse[change.Path]
-		case change.Op == "write" && !current.deleted && current.revision > 0 && current.content == change.Content:
+		case change.Op == "write" && !current.deleted && current.revision > 0 && current.content == change.Text():
 		case current.byPerson && current.revision > change.BaseRevision &&
 			(!current.deleted || current.revision > upload.SinceRevision):
 			status = "conflict"
@@ -168,7 +182,7 @@ func (n *fakeNairi) post(w http.ResponseWriter, r *http.Request) {
 			n.files[change.Path] = storedFile{revision: next, deleted: true}
 			used = true
 		default:
-			content := change.Content
+			content := change.Text()
 			if n.secret != "" && strings.Contains(content, n.secret) {
 				content = strings.ReplaceAll(content, n.secret, "[hidden]")
 				send[change.Path] = true
@@ -559,8 +573,38 @@ func TestMemoryOff(t *testing.T) {
 			s.wantOn(true)
 			s.wantDisk(files{"MEMORY.md": "fact"})
 			s.wantNairi(files{"MEMORY.md": "fact"})
+			if aside, _ := filepath.Glob(s.dir + "-before-*/leftover.md"); len(aside) != 1 {
+				t.Fatal("a file written while memory was off is gone")
+			}
 		})
 	}
+}
+
+func TestRemovalCutShortDeletesNothingInNairi(t *testing.T) {
+	s := newSetup(t)
+	want := files{"MEMORY.md": "fact", "a.md": "a", "dir/b.md": "b"}
+	for path, content := range want {
+		s.nairi.personWrites(path, content)
+	}
+	s.sync()
+	s.nairi.set(func() { s.nairi.enabled = false; s.nairi.revision++ })
+	locked := filepath.Join(s.dir, "dir")
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	s.sync() // removes what is not in dir
+	if err := os.Chmod(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.onDisk(); got["dir/b.md"] == "" || len(got) == len(want) {
+		t.Fatalf("the removal was not cut short: %q", got)
+	}
+	s.restart("key-1")
+	s.nairi.set(func() { s.nairi.enabled = true; s.nairi.revision++ })
+	s.sync()
+	s.sync()
+	s.wantNairi(want)
+	s.wantDisk(want)
 }
 
 func TestMemoryNeverOnTouchesNothing(t *testing.T) {
@@ -622,6 +666,78 @@ func TestOtherAgentUnderTheSameUser(t *testing.T) {
 			s.wantOn(true)
 		})
 	}
+}
+
+// second is another nairid under the same user, with its own config folder and its own agent.
+func (s *setup) second() *setup {
+	s.Helper()
+	nairi := newFakeNairi()
+	nairi.agentID = "cci_other"
+	server := httptest.NewServer(nairi)
+	s.Cleanup(server.Close)
+	other := &setup{T: s.T, nairi: nairi, url: server.URL, home: s.home, config: s.TempDir(), dir: s.dir}
+	other.restart("key-other")
+	return other
+}
+
+func TestTwoAgentsUnderOneUserStayApart(t *testing.T) {
+	first := newSetup(t)
+	first.nairi.personWrites("MEMORY.md", "first")
+	first.sync()
+	second := first.second()
+	second.nairi.personWrites("MEMORY.md", "second")
+	section := first.section()
+
+	second.sync()
+	if clients.MemoryDir() != "" {
+		t.Fatal("the second agent got the first one's folder")
+	}
+	first.agentWrites("a.md", "of the first")
+	second.sync()
+	second.nairi.set(func() { second.nairi.enabled = false; second.nairi.revision++ })
+	second.sync()
+	second.nairi.set(func() { second.nairi.enabled = true; second.nairi.revision++ })
+	first.wantDisk(files{"MEMORY.md": "first", "a.md": "of the first"})
+	if first.section() != section {
+		t.Fatalf("the second agent changed the first one's section:\n%s", first.section())
+	}
+	first.sync()
+	first.wantNairi(files{"MEMORY.md": "first", "a.md": "of the first"})
+
+	// The folder is free once the first agent's memory is off, and then it is the second's.
+	first.nairi.set(func() { first.nairi.enabled = false; first.nairi.revision++ })
+	first.sync()
+	second.sync()
+	second.wantOn(true)
+	second.wantDisk(files{"MEMORY.md": "second"})
+	first.nairi.set(func() { first.nairi.enabled = true; first.nairi.revision++ })
+	first.sync()
+	second.agentWrites("b.md", "of the second")
+	first.sync()
+	second.sync()
+	second.wantNairi(files{"MEMORY.md": "second", "b.md": "of the second"})
+	first.wantNairi(files{"MEMORY.md": "first", "a.md": "of the first"})
+}
+
+func TestFolderTakenOverWhileMemoryWasOn(t *testing.T) {
+	first := newSetup(t)
+	first.nairi.personWrites("MEMORY.md", "first")
+	first.sync()
+	// The owner file was removed by hand, and the second agent came first.
+	if err := os.Remove(first.dir + ".owner"); err != nil {
+		t.Fatal(err)
+	}
+	second := first.second()
+	second.nairi.personWrites("MEMORY.md", "second")
+	second.sync()
+	second.agentWrites("private.md", "of the second")
+	first.sync()
+	first.wantNairi(files{"MEMORY.md": "first"})
+	if len(first.nairi.uploads) != 0 {
+		t.Fatalf("uploaded the second agent's memory: %+v", first.nairi.uploads)
+	}
+	second.sync()
+	second.wantNairi(files{"MEMORY.md": "second", "private.md": "of the second"})
 }
 
 func TestFilesOverALimit(t *testing.T) {
@@ -804,6 +920,102 @@ func TestBigUploadIsSplit(t *testing.T) {
 	if got := len(s.nairi.uploads); got != 3 {
 		t.Fatalf("%d uploads after another sync, want 3", got)
 	}
+}
+
+func TestUploadCutShortKeepsUnsentEdits(t *testing.T) {
+	s := newSetup(t)
+	s.nairi.personWrites("z.md", "v1")
+	s.sync()
+	s.nairi.personWrites("z.md", "person")
+	big := strings.Repeat("b", 250<<10)
+	for i := range 9 {
+		s.agentWrites(fmt.Sprintf("%d.md", i), big)
+	}
+	s.agentWrites("z.md", "agent")
+	s.nairi.failAfter = 1
+	s.sync()
+	if got := s.onDisk()["z.md"]; len(s.nairi.uploads) != 1 || got != "agent" {
+		t.Fatalf("after %d uploads z.md is %q, want the edit that was not sent", len(s.nairi.uploads), got)
+	}
+	s.nairi.set(func() { s.nairi.failAfter = 0 })
+	s.sync()
+	if got := s.onDisk()["z.md"]; got != "person" || len(s.nairi.live()) != 10 {
+		t.Fatalf("z.md is %q with %d files in Nairi", got, len(s.nairi.live()))
+	}
+}
+
+func TestEmptyFileIsUploaded(t *testing.T) {
+	s := newSetup(t)
+	s.sync()
+	s.agentWrites("empty.md", "")
+	s.sync()
+	s.wantNairi(files{"empty.md": ""})
+	s.agentWrites("other.md", "x")
+	s.agentDeletes("empty.md")
+	s.sync()
+	s.wantNairi(files{"other.md": "x"})
+}
+
+func TestNamesThatDifferInCaseOnly(t *testing.T) {
+	s := newSetup(t)
+	s.syncer.foldsCase = true // so that Linux is tested too
+	all := files{"Notes.md": "upper", "notes.md": "lower", "Dir/a.md": "a", "dir/b.md": "b"}
+	for path, content := range all {
+		s.nairi.personWrites(path, content)
+	}
+	s.sync()
+	s.sync()
+	s.wantDisk(files{"Notes.md": "upper", "Dir/a.md": "a"})
+	s.wantNairi(all)
+
+	s.agentWrites("Notes.md", "edited")
+	s.sync()
+	s.sync()
+	all["Notes.md"] = "edited"
+	s.wantNairi(all)
+
+	// One of the two goes, or a person changes only the case of a name.
+	s.nairi.personDeletes("Notes.md")
+	s.nairi.personDeletes("Dir/a.md")
+	s.sync()
+	s.sync()
+	s.wantDisk(files{"notes.md": "lower", "dir/b.md": "b"})
+	if len(s.nairi.uploads) != 1 {
+		t.Fatalf("uploads %+v", s.nairi.uploads)
+	}
+}
+
+func TestNamesThatDifferInCaseOnlyOnLinux(t *testing.T) {
+	s := newSetup(t)
+	if s.syncer.foldsCase {
+		t.Skip("this system ignores case")
+	}
+	s.nairi.personWrites("Notes.md", "upper")
+	s.nairi.personWrites("notes.md", "lower")
+	s.sync()
+	s.wantDisk(files{"Notes.md": "upper", "notes.md": "lower"})
+}
+
+func TestNameThisSystemCantHave(t *testing.T) {
+	for name, want := range map[string]bool{
+		"a.md": true, "a:b.md": false, "dir./a.md": false, "a ": false, "what?.md": false,
+	} {
+		if systemCanHave("windows", name) != want || !systemCanHave("linux", name) {
+			t.Errorf("%q: want %v on Windows and true on Linux", name, want)
+		}
+	}
+	s := newSetup(t)
+	s.syncer.canHave = func(name string) bool { return systemCanHave("windows", name) }
+	want := files{"a:b.md": "x", "good.md": "good"}
+	for path, content := range want {
+		s.nairi.personWrites(path, content)
+	}
+	s.sync()
+	s.wantDisk(files{"good.md": "good"})
+	s.agentWrites("good.md", "better")
+	s.sync()
+	want["good.md"] = "better"
+	s.wantNairi(want)
 }
 
 func TestDamagedStateLosesNothing(t *testing.T) {

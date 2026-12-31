@@ -48,6 +48,10 @@ func TestChangeMemoryFolder_NeverLeavesIt(t *testing.T) {
 			if entries, _ := os.ReadDir(filepath.Dir(dir)); len(entries) != 1 {
 				t.Errorf("left something beside the folder: %v", entries)
 			}
+			err = ChangeMemoryFolder(ctx, dir, nil, map[string][]byte{"../out.md": nil, "y.md": []byte("new")})
+			if err == nil || readOrEmpty(filepath.Join(dir, "y.md")) != "new" {
+				t.Errorf("one bad path kept the other file from being written: %v", err)
+			}
 			for _, name := range []string{"../a.md", "/a.md", ".", "a/../../b.md"} {
 				if ChangeMemoryFolder(ctx, dir, nil, map[string][]byte{name: nil}) == nil ||
 					ChangeMemoryFolder(ctx, dir, []string{name}, nil) == nil {

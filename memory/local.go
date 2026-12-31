@@ -27,6 +27,7 @@ const (
 	tooLargeReason = "over the size limit, make it smaller"
 	notTextReason  = "not a text file"
 	badPathReason  = "its path is not allowed"
+	invalidReason  = "its path is not allowed, or clashes with another file or folder"
 	noRoomReason   = "memory is full, remove or merge files"
 	linkReason     = "links are not saved"
 )
@@ -34,6 +35,7 @@ const (
 // localFiles is a read of the memory folder, sorted into what can be uploaded and what can't.
 type localFiles struct {
 	exists   bool
+	folders  map[string]bool
 	files    map[string][]byte // all files that could be read, for the Memory section
 	hashes   map[string]string
 	notSaved map[string]string // why a file can't be uploaded; it stays on disk as it is
@@ -41,7 +43,7 @@ type localFiles struct {
 
 func sortLocalFiles(folder *utils.MemoryFolder, state *syncState) *localFiles {
 	local := &localFiles{
-		exists: folder.Exists, files: map[string][]byte{}, hashes: map[string]string{}, notSaved: map[string]string{},
+		exists: folder.Exists, folders: folder.Folders, files: map[string][]byte{}, hashes: map[string]string{}, notSaved: map[string]string{},
 	}
 	for name := range folder.Skipped {
 		local.notSaved[name] = linkReason
@@ -129,8 +131,9 @@ func (l *localFiles) changes(state *syncState) []clients.AgentMemoryChange {
 		if l.notSaved[name] != "" || known.Hash == l.hashes[name] {
 			continue
 		}
+		content := string(l.files[name])
 		change := clients.AgentMemoryChange{
-			Op: clients.AgentMemoryWrite, Path: name, BaseRevision: known.Revision, Content: string(l.files[name]),
+			Op: clients.AgentMemoryWrite, Path: name, BaseRevision: known.Revision, Content: &content,
 		}
 		if state.Refused[name].Hash == l.hashes[name] {
 			refused = append(refused, change)

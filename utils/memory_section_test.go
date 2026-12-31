@@ -94,6 +94,13 @@ func TestMemorySection_AgentsMd(t *testing.T) {
 			write := func(section string) { t.Helper(); must(t, WriteMemorySection(agentType, home, section)) }
 			process := func() { t.Helper(); must(t, tt.processor.ProcessRules(home)) }
 
+			must(t, os.MkdirAll(filepath.Dir(path), 0o755))
+			must(t, os.WriteFile(path, nil, 0o600))
+			write("")
+			if _, err := os.Stat(path); err != nil {
+				t.Fatalf("the user's empty file is gone: %v", err)
+			}
+
 			write(testSection)
 			process()
 			if _, section := splitMemorySection(readOrEmpty(path)); section != testSection {

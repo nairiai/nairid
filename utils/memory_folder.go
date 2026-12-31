@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -26,6 +27,8 @@ const maxMemoryReadBytes = 32 << 20
 type MemoryFolder struct {
 	Exists bool
 	Files  map[string][]byte
+	// Folders are the folders in it, empty ones too. They are not listed for a hosted agent.
+	Folders map[string]bool
 	// Large are files over the size asked for, or past maxMemoryReadBytes, so their text was not read.
 	Large map[string]bool
 	// Skipped are links and other things that are no regular file. They are never followed.
@@ -33,7 +36,9 @@ type MemoryFolder struct {
 }
 
 func newMemoryFolder() *MemoryFolder {
-	return &MemoryFolder{Files: map[string][]byte{}, Large: map[string]bool{}, Skipped: map[string]bool{}}
+	return &MemoryFolder{
+		Files: map[string][]byte{}, Folders: map[string]bool{}, Large: map[string]bool{}, Skipped: map[string]bool{},
+	}
 }
 
 // MemoryDir is the agent's memory folder in the home of the user the agent runs as.
@@ -87,8 +92,14 @@ func readMemoryFolder(ctx context.Context, dir string, maxFileBytes int64) (*Mem
 	defer func() { _ = root.Close() }()
 	var read int64
 	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
+		if err != nil {
 			return err
+		}
+		if entry.IsDir() {
+			if name != "." {
+				folder.Folders[name] = true
+			}
+			return nil
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -220,21 +231,21 @@ func parseMemoryListing(r *bufio.Reader, maxFileBytes int64) (*MemoryFolder, err
 }
 
 // ChangeMemoryFolder makes dir if it is missing, removes the files in deletes with the folders that leaves empty,
-// and then writes the files in writes. Paths must be valid fs paths. A link in the way is removed, never followed,
+// and then writes the files in writes. A path this system can't have in dir is left out, with an error. A link in the way is removed, never followed,
 // so nothing outside dir changes. A folder in the way of a file stays, and the file is not written.
 func ChangeMemoryFolder(ctx context.Context, dir string, deletes []string, writes map[string][]byte) error {
-	paths := make([]string, 0, len(writes))
-	for name := range writes {
-		paths = append(paths, name)
-	}
-	slices.Sort(paths)
-	for _, name := range slices.Concat(deletes, paths) {
-		if name == "." || !fs.ValidPath(name) || !filepath.IsLocal(filepath.FromSlash(name)) {
-			return fmt.Errorf("%q is not a path in the memory folder", name)
+	var failed []error
+	unusable := func(name string) bool {
+		if name != "." && fs.ValidPath(name) && filepath.IsLocal(filepath.FromSlash(name)) {
+			return false
 		}
+		failed = append(failed, fmt.Errorf("%q is not a path in the memory folder", name))
+		return true
 	}
+	deletes = slices.DeleteFunc(slices.Clone(deletes), unusable)
+	paths := slices.DeleteFunc(slices.Sorted(maps.Keys(writes)), unusable)
 	if execUser, asAgent := agentUserOwning(dir); asAgent {
-		return changeMemoryFolderAs(ctx, execUser, dir, deletes, paths, writes)
+		return errors.Join(append(failed, changeMemoryFolderAs(ctx, execUser, dir, deletes, paths, writes))...)
 	}
 
 	// Opened one level up: a file is written beside the memory folder and then moved in, so the agent never
@@ -257,7 +268,6 @@ func ChangeMemoryFolder(ctx context.Context, dir string, deletes []string, write
 	if err := root.MkdirAll(name, 0o755); err != nil {
 		return err
 	}
-	var failed []error
 	for _, file := range deletes {
 		failed = append(failed, removeMemoryFile(root, name, filepath.FromSlash(file)))
 	}
@@ -402,6 +412,49 @@ func SetMemoryFolderAside(ctx context.Context, dir string) (string, error) {
 		return aside, nil
 	}
 	return aside, os.Rename(dir, aside)
+}
+
+func memoryOwnerPath(dir string) string { return dir + ".owner" }
+
+// ReadMemoryOwner returns the id of the agent that dir is in use for, or "" when it is free.
+func ReadMemoryOwner(dir string) (string, error) {
+	content, err := readFileAsTargetUser(memoryOwnerPath(dir))
+	if os.IsNotExist(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to read whose memory folder it is: %w", err)
+	}
+	return strings.TrimSpace(string(content)), nil
+}
+
+// ClaimMemoryFolder notes that dir is in use for agentID, in place of the agent it was in use for, or of "". When
+// two agents of one user claim a free folder at once, one of them gets an error.
+func ClaimMemoryFolder(dir, agentID, before string) error {
+	file := memoryOwnerPath(dir)
+	if err := mkdirAllAsTargetUser(filepath.Dir(file)); err != nil {
+		return fmt.Errorf("failed to create %s: %w", filepath.Dir(file), err)
+	}
+	if _, asAgent := agentUserOwning(dir); before == "" && !asAgent {
+		created, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			_, err = created.WriteString(agentID + "\n")
+			err = errors.Join(err, created.Close())
+		}
+		if err != nil {
+			return fmt.Errorf("failed to claim the memory folder: %w", err)
+		}
+		return nil
+	}
+	if err := replaceFileAsTargetUser(file, []byte(agentID+"\n"), 0o644); err != nil {
+		return fmt.Errorf("failed to claim the memory folder: %w", err)
+	}
+	return nil
+}
+
+// ReleaseMemoryFolder frees dir for another agent.
+func ReleaseMemoryFolder(dir string) error {
+	return removeAllAsTargetUser(memoryOwnerPath(dir))
 }
 
 func runAsUserContext(ctx context.Context, user string, args ...string) *exec.Cmd {
