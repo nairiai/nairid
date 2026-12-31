@@ -336,6 +336,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	payload.MessageLink = plainLinkOrNone(payload.JobID, payload.MessageLink)
+	mh.reopenIfEnded(payload.JobID)
 	jobData, exists := mh.appState.GetJobData(payload.JobID)
 	if exists {
 		payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
@@ -730,6 +731,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		return fmt.Errorf("failed to unmarshal user message payload: %w", err)
 	}
 
+	mh.reopenIfEnded(payload.JobID)
 	// Get the current job data to retrieve the Claude session ID and branch
 	jobData, exists := mh.appState.GetJobData(payload.JobID)
 	if !exists {

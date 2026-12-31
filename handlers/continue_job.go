@@ -51,6 +51,18 @@ const (
 		"You may not see everything that was said and done before. Check the branch and any earlier messages, and ask if something important is missing."
 )
 
+// reopenIfEnded opens a job again that ended here, so its next message continues it.
+func (mh *MessageHandler) reopenIfEnded(jobID string) bool {
+	reopened, err := mh.appState.ReopenJob(jobID)
+	if err != nil {
+		log.Warn("⚠️ Failed to save that job %s is open again: %v", jobID, err)
+	}
+	if reopened {
+		log.Info("🔁 Job %s had ended here and goes on", jobID)
+	}
+	return reopened
+}
+
 // rebuildWorkspace gives a job its folder and branch back when the clean-up removed them. It returns the note
 // for the agent, "" when nothing was missing. job is updated, in the state too.
 func (mh *MessageHandler) rebuildWorkspace(job *models.JobData) (string, error) {

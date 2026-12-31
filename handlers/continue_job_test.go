@@ -74,9 +74,6 @@ func (f *continueFixture) endAndCleanUp(t *testing.T) {
 
 func (f *continueFixture) reply(t *testing.T) (string, *models.JobData) {
 	t.Helper()
-	if _, err := f.handler.appState.ReopenJob("j1"); err != nil {
-		t.Fatal(err)
-	}
 	if err := f.handler.handleUserMessage(context.Background(), followUpMessage()); err != nil {
 		t.Fatalf("reply: %v", err)
 	}
