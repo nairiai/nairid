@@ -4,6 +4,10 @@
 
 - Agents can keep a memory between conversations. When memory is on for an agent in Nairi, nairid keeps its notes in `~/.nairi/memory` in sync with Nairi and tells Claude Code, Codex and OpenCode where they are. A person can read and edit the notes in the dashboard, and a person's edit always wins. Memory is off until someone turns it on ([#368](https://github.com/nairiai/nairid/pull/368))
 
+### Bugfixes
+
+- A job starts normally when the disk refuses to rename a prepared working folder, as in a hosted sandbox that slept for more than a day. Before, the first few messages after such a sleep ended in "failed to prepare Git environment" ([#369](https://github.com/nairiai/nairid/pull/369))
+
 ### Improvements
 
 - The README explains how to run several agents on one machine: give each its own container, VM or sandbox ([#368](https://github.com/nairiai/nairid/pull/368))
