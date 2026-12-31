@@ -90,8 +90,7 @@ type CLIAgent interface {
 
 	// RemoveEndedSessions removes the CLI's own saved sessions of job folders directly under one of jobBases
 	// (the worktree folder and the job folder root) whose job is not in activeJobIDs and that have not
-	// changed since modifiedBefore. nairid never resumes the session of an ended job: a later message in its
-	// thread starts a new one. A CLI that cannot do this yet returns ErrSessionCleanupUnsupported.
+	// changed since modifiedBefore. An ended job counts as active while a later message can still continue it. A CLI that cannot do this yet returns ErrSessionCleanupUnsupported.
 	RemoveEndedSessions(jobBases []string, activeJobIDs map[string]bool, modifiedBefore time.Time) (int, error)
 
 	// AgentName returns the identifier for the concrete agent implementation

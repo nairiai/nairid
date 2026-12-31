@@ -639,8 +639,8 @@ func TestASecondStartForAJobWithASessionContinuesIt(t *testing.T) {
 }
 
 // A disk cleanup can remove the worktree or branch of a finished job. A later start for that job,
-// such as a task switched back, used to fail on every message; it starts fresh instead.
-func TestASecondStartForAJobWhoseWorkspaceIsGoneStartsFresh(t *testing.T) {
+// such as a task switched back, continues its session in a new one.
+func TestASecondStartForAJobWhoseWorkspaceIsGoneContinuesIt(t *testing.T) {
 	for _, tc := range []struct{ name, maxConcurrency string }{{"worktree", "2"}, {"branch", "1"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			git := gitWithoutUserConfig(t)
@@ -689,11 +689,11 @@ func TestASecondStartForAJobWhoseWorkspaceIsGoneStartsFresh(t *testing.T) {
 				t.Fatalf("second start: %v", err)
 			}
 			starts, continues := agent.runs()
-			if len(starts) != 2 || len(continues) != 0 {
-				t.Fatalf("got %d starts and %d continues, want the second start to start fresh", len(starts), len(continues))
+			if len(starts) != 1 || len(continues) != 1 {
+				t.Fatalf("got %d starts and %d continues, want the second start to continue the job", len(starts), len(continues))
 			}
 			job, _ := handler.appState.GetJobData("j1")
-			if job.BranchName == first.BranchName || job.ProcessedMessageID != "cmsg_2" {
+			if job.ClaudeSessionID != "session-1" || job.WorktreePath != first.WorktreePath || job.ProcessedMessageID != "cmsg_2" {
 				t.Errorf("job ended as %+v", job)
 			}
 		})
@@ -732,7 +732,8 @@ func TestAFinishedFirstTurnLeavesNoStoredMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(state), "start_payload") || strings.Contains(string(state), firstPrompt) {
+	// The instructions stay, for a new session if this one gets lost.
+	if strings.Contains(string(state), "start_payload") || strings.Contains(string(state), firstText) {
 		t.Errorf("state still holds the first message:\n%s", state)
 	}
 }

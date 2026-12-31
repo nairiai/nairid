@@ -1109,6 +1109,16 @@ func (g *GitClient) CreateBranch(branchName, baseRef string) error {
 	return nil
 }
 
+// SetUpstreamInWorktree makes a branch follow one of origin's, such as origin/feature.
+func (g *GitClient) SetUpstreamInWorktree(worktreePath, branchName, upstream string) error {
+	cmd := newRepoCommand("git", "branch", "--set-upstream-to="+upstream, branchName)
+	cmd.Dir = worktreePath
+	if output, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("failed to set the upstream of %s: %w\nOutput: %s", branchName, err, string(output))
+	}
+	return nil
+}
+
 // AddWorktreeForBranch creates a worktree at the specified path that checks out an existing branch.
 // It creates no branch, so unlike CreateWorktree it never writes .git/config.
 func (g *GitClient) AddWorktreeForBranch(worktreePath, branchName string) error {
@@ -1199,9 +1209,15 @@ func (g *GitClient) ListWorktrees() ([]WorktreeInfo, error) {
 
 // WorktreeExists checks if a worktree exists at the given path
 func (g *GitClient) WorktreeExists(worktreePath string) bool {
+	registered, err := g.WorktreeRegistered(worktreePath)
+	return err == nil && registered
+}
+
+// WorktreeRegistered says whether git lists a worktree at the path, whose folder may be gone.
+func (g *GitClient) WorktreeRegistered(worktreePath string) (bool, error) {
 	worktrees, err := g.ListWorktrees()
 	if err != nil {
-		return false
+		return false, err
 	}
 
 	// Resolve symlinks in the input path for accurate comparison.
@@ -1215,11 +1231,11 @@ func (g *GitClient) WorktreeExists(worktreePath string) bool {
 
 	for _, wt := range worktrees {
 		if wt.Path == normalizedInput {
-			return true
+			return true, nil
 		}
 	}
 
-	return false
+	return false, nil
 }
 
 // PruneWorktrees removes administrative files for worktrees that no longer exist on disk

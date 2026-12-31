@@ -296,6 +296,15 @@ func openCheckedDir(name string, info fs.FileInfo, open func(dirOnly string) (*o
 	return opened, nil
 }
 
+// jobFolderIsGone says whether a job had a folder with a worktree per repo and the clean-up removed it.
+func jobFolderIsGone(job *models.JobData) bool {
+	if len(job.Repos) < 2 || job.WorktreePath == "" {
+		return false
+	}
+	_, err := os.Lstat(job.WorktreePath)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
 // MakeJobFolder makes the folder of a new job with two or more repos: a fresh worktree of every repo on
 // branchName, never a spare folder of the pool. Call done once the job is saved, or given up: until then the
 // clean-up leaves the folder alone. On an error nothing is left behind and there is no done to call.
@@ -315,7 +324,7 @@ func (f *JobFolders) MakeJobFolder(jobID, branchName string) (string, []models.J
 	var once sync.Once
 	done := func() { once.Do(func() { f.release(jobID) }) }
 
-	if job, saved := f.appState.GetJobData(jobID); saved && (job.BranchName != "" || job.WorktreePath != "" || len(job.Repos) > 0) {
+	if job, saved := f.appState.GetJobData(jobID); saved && (job.BranchName != "" || job.WorktreePath != "" || len(job.Repos) > 0) && !jobFolderIsGone(job) {
 		done()
 		return "", nil, nil, fmt.Errorf("job %s already has its folder, and an open job keeps its layout", jobID)
 	}
@@ -336,6 +345,12 @@ func (f *JobFolders) claim(jobID string) bool {
 	}
 	f.making[key] = true
 	return true
+}
+
+// WaitForRemoval returns once no clean-up is removing a folder it chose before its job was opened again.
+func (f *JobFolders) WaitForRemoval() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 }
 
 func (f *JobFolders) release(jobID string) {

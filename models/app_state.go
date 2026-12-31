@@ -49,7 +49,7 @@ type JobData struct {
 	MessageLink        string    `json:"message_link"`               // Link to the original chat message
 	Status             JobStatus `json:"status"`                     // Current status of the job: "in_progress" or "completed"
 	Mode               AgentMode `json:"mode"`                       // "execute" or "ask" - determines if agent can modify files
-	SystemPrompt       string    `json:"system_prompt,omitempty"`    // The first message's instructions, to start the job over if a stop leaves it without a session
+	SystemPrompt       string    `json:"system_prompt,omitempty"`    // The first message's instructions, to start the job over when it has no session or its session is gone
 	ReasoningEffort    string    `json:"reasoning_effort,omitempty"` // CLI effort level the backend sent when the conversation started; empty = model default
 	EffortModel        string    `json:"effort_model,omitempty"`     // --model id the level was checked against; it applies only while the agent runs that model
 	// Latest per-agent cap on one CLI run the backend sent; 0 means NAIRI_MAX_SESSION_MS or 1h.
@@ -295,6 +295,8 @@ type PersistedState struct {
 	Outbox       map[string]*OutboxMessage `json:"outbox,omitempty"`
 	// ProcessedMessageID → a start that waits for its job folder. Written only while one waits.
 	WaitingStarts map[string]WaitingStart `json:"waiting_starts,omitempty"`
+	// Closed jobs whose folder is removed. A later message continues one in its saved session.
+	EndedJobs map[string]*JobData `json:"ended_jobs,omitempty"`
 }
 
 // WaitingStart is a start that waits for its job folder: since when, and whether its thread was told.
@@ -312,6 +314,7 @@ type LoadedState struct {
 	DoneMessages   map[string]time.Time
 	Outbox         map[string]*OutboxMessage
 	WaitingStarts  map[string]WaitingStart
+	EndedJobs      map[string]*JobData
 	Loaded         bool // Indicates whether state was successfully loaded from disk
 }
 
@@ -323,6 +326,7 @@ type AppState struct {
 	doneMessages   map[string]time.Time
 	outbox         map[string]*OutboxMessage
 	waitingStarts  map[string]WaitingStart
+	endedJobs      map[string]*JobData
 	statePath      string
 	repoContext    *RepositoryContext
 	mutex          sync.RWMutex
@@ -337,6 +341,7 @@ func NewAppState(agentID string, statePath string) *AppState {
 		doneMessages:   make(map[string]time.Time),
 		outbox:         make(map[string]*OutboxMessage),
 		waitingStarts:  make(map[string]WaitingStart),
+		endedJobs:      make(map[string]*JobData),
 		statePath:      statePath,
 		repoContext:    &RepositoryContext{}, // Initialize with empty context
 	}
@@ -441,11 +446,12 @@ func (a *AppState) GetJobData(jobID string) (*JobData, bool) {
 	return &jobCopy, true
 }
 
-// RemoveJob removes job data for a given JobID
+// RemoveJob removes job data for a given JobID, also of an ended job. EndJob keeps a job that may go on.
 func (a *AppState) RemoveJob(jobID string) error {
 	a.mutex.Lock()
 	defer a.mutex.Unlock()
 	delete(a.jobs, jobID)
+	delete(a.endedJobs, jobID)
 
 	// Persist state after removing
 	if err := a.persistStateLocked(); err != nil {
@@ -774,6 +780,16 @@ func (a *AppState) ForgetWaitingStart(processedMessageID string) error {
 	return nil
 }
 
+// RestoreEndedJobs puts back the ended jobs a state file held. The Restore that follows writes them.
+func (a *AppState) RestoreEndedJobs(ended map[string]*JobData) {
+	a.mutex.Lock()
+	defer a.mutex.Unlock()
+	for jobID, job := range ended {
+		copied := copyOfJob(job)
+		a.endedJobs[jobID] = &copied
+	}
+}
+
 // RestoreWaitingStarts puts back the waits a state file held. The Restore that follows writes them.
 func (a *AppState) RestoreWaitingStarts(starts map[string]WaitingStart) {
 	a.mutex.Lock()
@@ -879,6 +895,7 @@ func (a *AppState) persistStateLocked() error {
 		DoneMessages:   a.doneMessages,
 		Outbox:         a.outbox,
 		WaitingStarts:  a.waitingStarts,
+		EndedJobs:      a.endedJobs,
 	}
 
 	// Marshal to JSON with pretty printing
@@ -1085,6 +1102,7 @@ func LoadState(statePath string) (*LoadedState, error) {
 		DoneMessages:   state.DoneMessages,
 		Outbox:         state.Outbox,
 		WaitingStarts:  state.WaitingStarts,
+		EndedJobs:      state.EndedJobs,
 		Loaded:         true,
 	}, nil
 }

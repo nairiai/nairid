@@ -747,7 +747,7 @@ func cleanupStaleJobWorktreesIn(basePath string) error {
 		// Only process job worktree directories. Both j_* (legacy) and job_*
 		// (current, post-rename) prefixes are accepted.
 		name := entry.Name()
-		if !strings.HasPrefix(name, "j_") && !strings.HasPrefix(name, "job_") {
+		if !strings.HasPrefix(name, "j_") && !strings.HasPrefix(name, "job_") || keptRecently(name) {
 			continue
 		}
 

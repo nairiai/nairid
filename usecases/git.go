@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/lucasepe/codename"
@@ -25,7 +26,8 @@ type GitUseCase struct {
 	appState     *models.AppState
 	lastGHToken  string
 	worktreePool *WorktreePool
-	namespace    string // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
+	orphanMu     sync.Mutex // held while an orphaned worktree is checked for a last time and removed
+	namespace    string     // per-instance namespace for worktree isolation (sanitized agent ID or repo identifier)
 }
 
 type AutoCommitResult struct {
@@ -918,7 +920,7 @@ func (g *GitUseCase) CleanupJobWorktree(worktreePath, branchName string) error {
 func (g *GitUseCase) clearExistingWorktree(jobID, path string) error {
 	// A follow-up on a job the lost state forgot arrives here as a new conversation.
 	if g.appState.CleanupHold() != "" {
-		if err := g.keepExistingWorktree(path); err != nil {
+		if err := g.keepExistingWorktree(path, ".kept-"); err != nil {
 			log.Error("❌ Failed to keep existing worktree for jobID %s: %v", jobID, err)
 			return fmt.Errorf("failed to keep existing worktree: %w", err)
 		}
@@ -944,12 +946,12 @@ func (g *GitUseCase) clearExistingWorktree(jobID, path string) error {
 }
 
 // keepExistingWorktree moves a worktree out of the way of a new one without losing what is in it.
-func (g *GitUseCase) keepExistingWorktree(worktreePath string) error {
+func (g *GitUseCase) keepExistingWorktree(worktreePath, mark string) error {
 	if _, err := os.Lstat(worktreePath); os.IsNotExist(err) {
 		return nil
 	}
-	keptPath := fmt.Sprintf("%s.kept-%d", worktreePath, time.Now().UnixNano())
-	log.Error("🛑 Keeping the worktree of a job the lost state forgot: moving %s to %s", worktreePath, keptPath)
+	keptPath := fmt.Sprintf("%s%s%d", worktreePath, mark, time.Now().UnixNano())
+	log.Error("🛑 Keeping a worktree that is in the way of a new one: moving %s to %s", worktreePath, keptPath)
 	if g.gitClient.WorktreeExists(worktreePath) && g.gitClient.MoveWorktree(worktreePath, keptPath) == nil {
 		return nil
 	}
@@ -961,6 +963,25 @@ func (g *GitUseCase) keepExistingWorktree(worktreePath string) error {
 		log.Warn("⚠️ Failed to prune worktrees after moving %s: %v", worktreePath, err)
 	}
 	return nil
+}
+
+// A worktree a rebuild moved aside has oldFolderMark in its name and stays for oldFolderKeptFor.
+const (
+	oldFolderMark    = ".old-"
+	oldFolderKeptFor = 24 * time.Hour
+)
+
+// keptRecently says whether a rebuild moved the folder aside less than oldFolderKeptFor ago.
+func keptRecently(folderName string) bool {
+	_, movedAt, kept := strings.Cut(folderName, oldFolderMark)
+	nanos, err := strconv.ParseInt(movedAt, 10, 64)
+	return kept && err == nil && time.Since(time.Unix(0, nanos)) < oldFolderKeptFor
+}
+
+// WaitForOrphanRemoval returns once no clean-up is removing a worktree it listed before its job was opened again.
+func (g *GitUseCase) WaitForOrphanRemoval() {
+	g.orphanMu.Lock()
+	defer g.orphanMu.Unlock()
 }
 
 // cleanupHeld reports whether a lost state file is holding back the named cleanup.
@@ -1066,28 +1087,33 @@ func (g *GitUseCase) cleanupOrphanedWorktreesIn(worktreeBasePath string, poolIsH
 		if !trackedWorktrees[worktreePath] && !slices.ContainsFunc(trackedPaths, func(tracked string) bool {
 			return isSameFolder(tracked, worktreePath)
 		}) {
-			log.Info("🗑️ Found orphaned worktree: %s", worktreePath)
-
-			// Remove the worktree via git first
-			if err := g.gitClient.RemoveWorktree(worktreePath); err != nil {
-				// Fallback: when git can no longer reconcile the worktree (e.g. the bare
-				// repo's .git/worktrees/ has been wiped, or the worktree was never
-				// registered) git refuses to remove it. Drop the directory directly so
-				// the orphan doesn't accumulate on disk forever. Mirrors the pattern in
-				// cleanupFailedWorktree and CleanupStaleJobWorktrees.
-				log.Warn("⚠️ Failed to remove orphaned worktree via git %s: %v, falling back to os.RemoveAll", worktreePath, err)
-				if rmErr := os.RemoveAll(worktreePath); rmErr != nil {
-					log.Warn("⚠️ Failed to remove orphaned worktree directory %s: %v", worktreePath, rmErr)
-					// Continue with other worktrees
-					continue
-				}
+			if !keptRecently(entry.Name()) && g.removeOrphanedWorktree(entry.Name(), worktreePath) {
+				orphanedCount++
 			}
-			orphanedCount++
 		}
 	}
 
 	log.Info("✅ Cleaned up %d orphaned worktrees", orphanedCount)
 	return nil
+}
+
+// removeOrphanedWorktree removes a worktree unless a message has opened its job again since the jobs were listed.
+func (g *GitUseCase) removeOrphanedWorktree(jobID, worktreePath string) bool {
+	g.orphanMu.Lock()
+	defer g.orphanMu.Unlock()
+	if _, reopened := g.appState.GetJobData(jobID); reopened {
+		return false
+	}
+	log.Info("🗑️ Found orphaned worktree: %s", worktreePath)
+	if err := g.gitClient.RemoveWorktree(worktreePath); err != nil {
+		// git refuses a worktree it no longer has registered. Drop the folder, or it stays on disk forever.
+		log.Warn("⚠️ Failed to remove orphaned worktree via git %s: %v, falling back to os.RemoveAll", worktreePath, err)
+		if rmErr := os.RemoveAll(worktreePath); rmErr != nil {
+			log.Warn("⚠️ Failed to remove orphaned worktree directory %s: %v", worktreePath, rmErr)
+			return false
+		}
+	}
+	return true
 }
 
 // WorktreeExists checks if a worktree exists at the given path

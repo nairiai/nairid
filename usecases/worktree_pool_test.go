@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -837,5 +838,30 @@ func TestAcquire_FailedMove(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStartupKeepsTheFolderARebuildMovedAside(t *testing.T) {
+	base := t.TempDir()
+	folder := func(age time.Duration) string {
+		return filepath.Join(base, fmt.Sprintf("job_1.old-%d", time.Now().Add(-age).UnixNano()))
+	}
+	recent, old := folder(time.Hour), folder(25*time.Hour)
+	for _, path := range []string{recent, old} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := cleanupStaleJobWorktreesIn(base); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(recent); err != nil {
+		t.Errorf("the recent folder is gone: %v", err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Errorf("the old folder is still there: %v", err)
+	}
+	if got := OldFolders(filepath.Join(base, "job_1")); !slices.Equal(got, []string{recent}) {
+		t.Errorf("the agent is told of %v", got)
 	}
 }

@@ -2041,6 +2041,8 @@ const (
 	endedJobCleanupInterval = time.Hour
 	// endedJobGrace keeps a folder that changed this recently, such as one made for a job that is starting.
 	endedJobGrace = 2 * time.Hour
+	// endedJobKeepDays is how long after its last turn an ended job can go on in its saved session.
+	endedJobKeepDays = 30
 )
 
 // startEndedJobCleanupRoutine removes, now and every endedJobCleanupInterval, what jobs nairid no longer
@@ -2080,16 +2082,20 @@ func (cr *CmdRunner) cleanupEndedJobs(reportUnsupported *bool) {
 }
 
 func (cr *CmdRunner) removeWhatEndedJobsLeft(reportUnsupported *bool) {
-	activeJobIDs := make(map[string]bool)
-	for jobID := range cr.appState.GetAllJobs() {
-		activeJobIDs[jobID] = true
+	forgotten, err := cr.appState.ForgetEndedJobs(time.Now().AddDate(0, 0, -endedJobKeepDays))
+	if err != nil {
+		log.Warn("⚠️ Failed to save which ended jobs were forgotten: %v", err)
 	}
+	if forgotten > 0 {
+		log.Info("🧹 Forgot %d jobs that ended more than %d days ago", forgotten, endedJobKeepDays)
+	}
+	keptJobIDs := cr.appState.KeptJobIDs()
 	modifiedBefore := time.Now().Add(-endedJobGrace)
 
 	cr.removeEndedAttachments(modifiedBefore)
 
 	if cr.appState.GetRepositoryContext().IsRepoMode {
-		cr.removeEndedSessions(activeJobIDs, modifiedBefore, reportUnsupported)
+		cr.removeEndedSessions(keptJobIDs, modifiedBefore, reportUnsupported)
 	}
 }
 
@@ -2143,9 +2149,10 @@ func (cr *CmdRunner) removeEndedSessions(activeJobIDs map[string]bool, modifiedB
 }
 
 func (cr *CmdRunner) startCleanupRoutine(ctx context.Context) {
-	log.Info("🧹 Starting periodic cleanup routine (every 10 minutes)")
+	interval := min(10*time.Minute, handlers.JobIdleTime())
+	log.Info("🧹 Starting periodic cleanup routine (every %s)", interval)
 	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {

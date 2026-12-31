@@ -144,6 +144,13 @@ func (a *AgentJobFolders) CleanupOrphanedJobFolders() error {
 	return folders.CleanupOrphanedJobFolders()
 }
 
+// WaitForRemoval is JobFolders.WaitForRemoval. No clean-up has run before the clones are there.
+func (a *AgentJobFolders) WaitForRemoval() {
+	if folders, err := a.jobFolders(); err == nil {
+		folders.WaitForRemoval()
+	}
+}
+
 func (a *AgentJobFolders) jobFolders() (*JobFolders, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

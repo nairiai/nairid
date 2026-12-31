@@ -179,6 +179,10 @@ func (mp *MessagePoller) pollAndDispatch() {
 				break
 			}
 
+			if !jobExists {
+				jobExists = mp.messageHandler.reopenIfEnded(job.ID)
+			}
+
 			var baseMsg models.BaseMessage
 			if !jobExists {
 				// Job not in local state — upgrade to start_conversation
