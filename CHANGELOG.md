@@ -1,3 +1,13 @@
+## [v0.0.167] - 2027-01-01
+
+### Features
+
+- When Nairi turns on the Slack tools for an organization, its agents can open a file that was shared in one of their Slack channels. Nairi checks the channel and nairid puts the file next to the files of that conversation's messages. Without the Slack tools, nothing changes ([#PRNUM](https://github.com/nairiai/nairid/pull/PRNUM))
+
+### Upgrade and rollback
+
+- No settings change. To go back, use 0.0.166. Agents are then told that they can't get files during a turn, and files attached to a message for them still reach them
+
 ## [v0.0.166] - 2027-01-01
 
 ### Features

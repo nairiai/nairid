@@ -85,6 +85,7 @@ const (
 	MessageTypeMessageSteered    = "message_steered_v1"
 	MessageTypeRefreshConfig     = "refresh_config_v1"
 	MessageTypeUploadFiles       = "upload_files_v1"
+	MessageTypeDownloadFiles     = "download_files_v1"
 )
 
 type BaseMessage struct {
@@ -250,6 +251,14 @@ type UploadFilesPayload struct {
 	Files     []string `json:"files"`
 	MaxBytes  int64    `json:"max_bytes"`  // for all files together
 	TimeoutMs int64    `json:"timeout_ms"` // uploads stop then
+}
+
+// DownloadFilesPayload is the backend giving a job files in the middle of its turn. They go where the files of its
+// messages are. The answer is an UploadedFile for each, with the path as its file.
+type DownloadFilesPayload struct {
+	RequestID     string   `json:"request_id"`
+	JobID         string   `json:"job_id"`
+	AttachmentIDs []string `json:"attachment_ids"`
 }
 
 // UploadedFile answers for one of the files: its attachment, or why there is none, in words for the agent.

@@ -1861,7 +1861,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		case models.MessageTypeRefreshConfig:
 			// Not through the dispatcher: there is no job, and turns must not wait on downloads.
 			go cr.refreshConfig()
-		case models.MessageTypeUploadFiles:
+		case models.MessageTypeUploadFiles, models.MessageTypeDownloadFiles:
 			// The turn that asked is running and waits for it, so not behind that job's queue.
 			go cr.messageHandler.HandleMessage(msg)
 		default:

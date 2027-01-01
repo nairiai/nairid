@@ -343,6 +343,10 @@ func (mh *MessageHandler) HandleJobMessage(msg models.BaseMessage, queue steerQu
 		if err := mh.handleUploadFiles(msg); err != nil {
 			log.Error("❌ Error handling UploadFiles message: %v", err)
 		}
+	case models.MessageTypeDownloadFiles:
+		if err := mh.handleDownloadFiles(msg); err != nil {
+			log.Error("❌ Error handling DownloadFiles message: %v", err)
+		}
 	default:
 		log.Info("⚠️ Unhandled message type: %s", msg.Type)
 	}
