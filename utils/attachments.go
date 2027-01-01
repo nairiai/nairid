@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -261,7 +262,8 @@ func ScanOutboundAttachments(jobID string) ([]string, error) {
 
 // NewestOutboundAttachment returns when the last of the files a turn leaves for its reply was saved, or the zero
 // time when there is none. A file moved or copied into the folder counts from then, whatever its own date says.
-func NewestOutboundAttachment(jobID string) (time.Time, error) {
+// Files that were requested don't count unless they were saved again since.
+func NewestOutboundAttachment(jobID string, requested *RequestedFiles) (time.Time, error) {
 	folder, _, err := openOutboundFolder(jobID)
 	if err != nil {
 		return time.Time{}, err
@@ -277,7 +279,7 @@ func NewestOutboundAttachment(jobID string) (time.Time, error) {
 		if err != nil {
 			continue
 		}
-		if saved := savedAt(info); saved.After(newest) {
+		if saved := savedAt(info); saved.After(newest) && !requested.has(jobID, name, saved) {
 			newest = saved
 		}
 	}
@@ -309,7 +311,7 @@ func UploadOutboundAttachments(
 	}
 
 	for number, name := range names {
-		resp, err := uploadRegularFile(client, folder, name, name)
+		resp, err := uploadRegularFile(context.Background(), client, folder, name, name)
 		if err == nil {
 			files.AttachmentIDs = append(files.AttachmentIDs, resp.AttachmentID)
 			continue
@@ -405,14 +407,14 @@ func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
 
 // uploadRegularFile uploads the file called stored in folder under the given name.
 func uploadRegularFile(
-	client *clients.AgentsApiClient, folder *os.Root, stored, name string,
+	ctx context.Context, client *clients.AgentsApiClient, folder *os.Root, stored, name string,
 ) (*clients.UploadAttachmentResponse, error) {
 	file, size, err := openRegularFile(folder, stored)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	return uploadUpToLimit(client, name, file, size)
+	return uploadUpToLimit(ctx, client, name, file, size)
 }
 
 func openRegularFile(folder *os.Root, name string) (*os.File, int64, error) {
@@ -446,11 +448,11 @@ func (e *fileTooLargeError) Error() string {
 }
 
 // uploadUpToLimit sends nothing for a file over the limit, also when it grows past the limit while it is read.
-func uploadUpToLimit(client *clients.AgentsApiClient, name string, file io.Reader, size int64) (*clients.UploadAttachmentResponse, error) {
+func uploadUpToLimit(ctx context.Context, client *clients.AgentsApiClient, name string, file io.Reader, size int64) (*clients.UploadAttachmentResponse, error) {
 	if size > maxOutboundFileBytes {
 		return nil, &fileTooLargeError{size: size}
 	}
-	return client.UploadAttachment(name, &readUpToLimit{file: file, left: maxOutboundFileBytes})
+	return client.UploadAttachment(ctx, name, &readUpToLimit{file: file, left: maxOutboundFileBytes})
 }
 
 type readUpToLimit struct {

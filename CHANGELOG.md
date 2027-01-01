@@ -1,3 +1,13 @@
+## [v0.0.166] - 2027-01-01
+
+### Features
+
+- When Nairi turns on the Slack tools for an organization, its agents can send files in the middle of a turn, also to another channel or thread. nairid uploads the files that the agent names, and only from that conversation's attachments folder. Without the Slack tools, nothing changes ([#376](https://github.com/nairiai/nairid/pull/376))
+
+### Upgrade and rollback
+
+- No settings change. To go back, use 0.0.165. Agents are then told that they can't send files during a turn, and files still go out when it ends
+
 ## [v0.0.165] - 2027-01-01
 
 ### Features

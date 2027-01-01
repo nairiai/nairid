@@ -4,6 +4,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -56,7 +57,7 @@ func TestOutboundAttachments_AFileOverTheLimitIsNotReadNorSent(t *testing.T) {
 // The size decision is tested apart from the read, so the test does not hold a 50 MB upload in memory.
 func TestUploadUpToLimit_AFileOfExactlyTheLimitIsSent(t *testing.T) {
 	recorder, client := newUploadRecorder(t)
-	if _, err := uploadUpToLimit(client, "limit.bin", strings.NewReader("the file"), maxOutboundFileBytes); err != nil {
+	if _, err := uploadUpToLimit(context.Background(), client, "limit.bin", strings.NewReader("the file"), maxOutboundFileBytes); err != nil {
 		t.Fatal(err)
 	}
 	if got := recorder.uploaded(); len(got) != 1 || got["limit.bin"] != "the file" {
@@ -136,7 +137,7 @@ func TestUploadUpToLimit_AFileThatGrowsPastTheLimitAfterTheCheckIsNotSent(t *tes
 	}))
 	t.Cleanup(server.Close)
 
-	resp, err := uploadUpToLimit(clients.NewAgentsApiClient("test-key", server.URL, "test-agent"), "grows.bin", file, checkedSize)
+	resp, err := uploadUpToLimit(context.Background(), clients.NewAgentsApiClient("test-key", server.URL, "test-agent"), "grows.bin", file, checkedSize)
 	var tooLarge *fileTooLargeError
 	if !errors.As(err, &tooLarge) {
 		t.Errorf("upload gave %v, %v; want the file refused as too large", resp, err)
@@ -194,7 +195,7 @@ func TestOutboundAttachments_AFileWithinTheLimitIsSentByteForByteAsBefore(t *tes
 	}
 	defer func() { _ = before.Close() }()
 	beforeClient, beforeRequests := rawUploads(t)
-	if _, err := beforeClient.UploadAttachment("data file.bin", before); err != nil {
+	if _, err := beforeClient.UploadAttachment(context.Background(), "data file.bin", before); err != nil {
 		t.Fatal(err)
 	}
 
