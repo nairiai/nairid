@@ -1861,7 +1861,7 @@ func (cr *CmdRunner) startSocketIOClient(ctx context.Context, serverURLStr, apiK
 		case models.MessageTypeRefreshConfig:
 			// Not through the dispatcher: there is no job, and turns must not wait on downloads.
 			go cr.refreshConfig()
-		case models.MessageTypeUploadFiles:
+		case models.MessageTypeUploadFiles, models.MessageTypeDownloadFiles:
 			// The turn that asked is running and waits for it, so not behind that job's queue.
 			go cr.messageHandler.HandleMessage(msg)
 		default:
@@ -2141,6 +2141,15 @@ func (cr *CmdRunner) removeEndedAttachments(modifiedBefore time.Time) {
 	}
 	if err != nil {
 		log.Warn("⚠️ Failed to remove attachments of ended jobs: %v", err)
+	}
+
+	hasEnded := func(jobID string) bool { return cr.appState.KeptJobIDs()[jobID] && !heldByAnyInstance(jobID) }
+	removed, err = utils.RemoveFetchedFiles(hasEnded, modifiedBefore)
+	if removed > 0 {
+		log.Info("🧹 Removed the files that the agents of %d ended jobs fetched", removed)
+	}
+	if err != nil {
+		log.Warn("⚠️ Failed to remove files that ended jobs fetched: %v", err)
 	}
 }
 

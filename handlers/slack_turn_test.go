@@ -58,6 +58,10 @@ func newSlackBackend(t *testing.T, reminders ...string) *slackBackend {
 			b.uploads = append(b.uploads, file.Filename)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": "att_" + file.Filename})
+		case "/api/agents/attachments/att_shared":
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "att_shared", "data": "c2hhcmVk"})
+		case "/api/agents/attachments/att_gone":
+			w.WriteHeader(http.StatusNotFound)
 		case "/api/agents/file-requests/" + filepath.Base(r.URL.Path):
 			var answer struct{ Files []models.UploadedFile }
 			_ = json.NewDecoder(r.Body).Decode(&answer)

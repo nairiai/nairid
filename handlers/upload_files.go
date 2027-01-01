@@ -25,8 +25,12 @@ func (mh *MessageHandler) handleUploadFiles(msg models.BaseMessage) error {
 			files = append(files, models.UploadedFile{File: file, Error: "your attachments folder could not be read"})
 		}
 	}
-	err = retrySlack(context.Background(), func(ctx context.Context) error {
-		return mh.agentsApiClient.AnswerFileRequest(ctx, payload.RequestID, payload.JobID, files)
+	return mh.answerFileRequest(payload.RequestID, payload.JobID, files)
+}
+
+func (mh *MessageHandler) answerFileRequest(requestID, jobID string, files []models.UploadedFile) error {
+	err := retrySlack(context.Background(), func(ctx context.Context) error {
+		return mh.agentsApiClient.AnswerFileRequest(ctx, requestID, jobID, files)
 	})
 	if err != nil {
 		return fmt.Errorf("failed to answer a request for files: %w", err)

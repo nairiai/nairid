@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"nairid/core/env"
 )
 
 const (
@@ -39,6 +41,10 @@ func Main(m *testing.M) {
 		os.Exit(1)
 	}
 	sharedDir = dir
+	// The real folder is one for the whole machine, and a clean-up under test would remove a real nairid's files.
+	env.AttachmentsDir = env.RenamedDir{
+		Old: filepath.Join(dir, "old", "attachments"), New: filepath.Join(dir, "new", "attachments"),
+	}
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

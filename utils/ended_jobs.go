@@ -175,6 +175,59 @@ func RemoveEndedJobAttachments(holdsJob func(jobID string) bool, modifiedBefore 
 	return removed, errors.Join(failures...)
 }
 
+// FetchedFilesSession is the session of the files an agent asked for itself. They are apart from those of the job's
+// messages, as they can go earlier: the agent can ask for them again.
+func FetchedFilesSession(jobID string) string { return filepath.Join("job_"+jobID, fetchedFilesDir) }
+
+const fetchedFilesDir = "fetched"
+
+// RemoveFetchedFiles removes the files that agents asked for themselves, of each job that hasEnded is sure of and that
+// have not changed since modifiedBefore. Every nairid of this machine has its folders here, so nothing else may go: not
+// the files of a job this nairid does not know, and not those of a job's messages.
+func RemoveFetchedFiles(hasEnded func(jobID string) bool, modifiedBefore time.Time) (int, error) {
+	dir := env.AttachmentsDir.Path()
+	entries, err := os.ReadDir(dir)
+	if os.IsNotExist(err) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("failed to list %s: %w", dir, err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, fmt.Errorf("failed to open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	removed := 0
+	var failures []error
+	for _, entry := range entries {
+		jobID, isJob := strings.CutPrefix(entry.Name(), "job_")
+		if !isJob || !entry.IsDir() || !hasEnded(jobID) {
+			continue
+		}
+		fetched := FetchedFilesSession(jobID)
+		if info, err := root.Lstat(fetched); err != nil || !info.IsDir() {
+			continue
+		}
+		changed, err := LatestChange(filepath.Join(dir, fetched))
+		if err != nil {
+			failures = append(failures, fmt.Errorf("failed to check the fetched files of job %s: %w", jobID, err))
+			continue
+		}
+		jobCameBackDuringThePass := !hasEnded(jobID)
+		if !changed.Before(modifiedBefore) || jobCameBackDuringThePass {
+			continue
+		}
+		if err := root.RemoveAll(fetched); err != nil {
+			failures = append(failures, fmt.Errorf("failed to remove the fetched files of job %s: %w", jobID, err))
+			continue
+		}
+		removed++
+	}
+	return removed, errors.Join(failures...)
+}
+
 // FolderNamesAsAgentUser is the names of the folders directly in dir. The agent user can close a folder in
 // its home to nairid's own user, so a dir nairid may not open there is listed as the agent user.
 func FolderNamesAsAgentUser(dir string) ([]string, error) {
