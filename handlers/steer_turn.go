@@ -236,7 +236,11 @@ func (mh *MessageHandler) steeredPrompt(payload models.UserMessagePayload) (stri
 	if err != nil {
 		return "", fmt.Errorf("failed to process attachments: %w", err)
 	}
-	return prependSenderMetadata(prompt, payload.SenderMetadata), nil
+	prompt = prependSenderMetadata(prompt, payload.SenderMetadata)
+	if mh.turns.usesSlackTools(payload.JobID) {
+		prompt = withMessageID(prompt, payload.ProcessedMessageID)
+	}
+	return prompt, nil
 }
 
 func (mh *MessageHandler) sendMessageSteered(jobID, processedMessageID, intoMessageID string) {
@@ -247,6 +251,7 @@ func (mh *MessageHandler) sendMessageSteered(jobID, processedMessageID, intoMess
 			JobID:              jobID,
 			ProcessedMessageID: processedMessageID,
 			IntoMessageID:      intoMessageID,
+			SlackTools:         mh.turns.usesSlackTools(jobID),
 		},
 	})
 	log.Info("↪️ Message %s joined the turn of message %s (job %s)", processedMessageID, intoMessageID, jobID)

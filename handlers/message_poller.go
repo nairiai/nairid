@@ -203,6 +203,7 @@ func (mp *MessagePoller) pollAndDispatch() {
 					Attachments:          userPayload.Attachments,
 					PreviousMessages:     userPayload.PreviousMessages,
 					SenderMetadata:       userPayload.SenderMetadata,
+					SlackTools:           userPayload.SlackTools,
 					SystemPrompt:         job.SystemPrompt,
 					ReasoningEffort:      job.ReasoningEffort,
 					ReasoningEffortModel: job.ReasoningEffortModel,

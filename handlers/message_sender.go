@@ -460,7 +460,7 @@ func (ms *MessageSender) uploadFiles(entry *models.OutboxMessage) error {
 		}
 		if err != nil {
 			log.Warn("⚠️ MessageSender: Giving up on file %s of outbox message %s: %v", file.Name, entry.ID, err)
-			reply.Payload.Message += utils.MissingFileNote(file.Name, err)
+			reply.Payload.AddFileNotes(utils.MissingFileNote(file.Name, err))
 		} else {
 			reply.Payload.AttachmentIDs = append(reply.Payload.AttachmentIDs, attachmentID)
 		}

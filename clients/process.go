@@ -210,6 +210,7 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
 	}
 	filteredEnv = withGitCeiling(ctx, filteredEnv)
+	filteredEnv = withSlackMCP(ctx, name, filteredEnv)
 	filteredEnv = append(filteredEnv, extraEnv...)
 
 	log.Printf("[BuildAgentCommandWithContext] execUser=%q, name=%q", execUser, name)

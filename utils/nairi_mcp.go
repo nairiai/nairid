@@ -82,26 +82,21 @@ var agentMCPConfigFiles = map[string]struct{ path, serversKey string }{
 	"codex":    {filepath.Join(".codex", "config.toml"), "mcp_servers"},
 }
 
-// HasNairiMCPEntry reports whether the agent CLI's config under homeDir holds the gateway entry
-// for gatewayURL. A customer server the CLI wrote back under its name doesn't count. An agent CLI
-// without an MCP config reports true.
-func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
-	file, ok := agentMCPConfigFiles[agentType]
-	if !ok {
-		return true, nil
-	}
+// agentCLIServers returns the MCP servers in the agent CLI's config under homeDir, or none when it has no config.
+func agentCLIServers(agentType, homeDir string) (map[string]interface{}, error) {
+	file := agentMCPConfigFiles[agentType]
 	if homeDir == "" {
 		var err error
 		if homeDir, err = os.UserHomeDir(); err != nil {
-			return false, fmt.Errorf("failed to get home directory: %w", err)
+			return nil, fmt.Errorf("failed to get home directory: %w", err)
 		}
 	}
 	content, err := readFileAsTargetUser(filepath.Join(homeDir, file.path))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var config map[string]interface{}
 	unmarshal := json.Unmarshal
@@ -109,9 +104,30 @@ func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
 		unmarshal = toml.Unmarshal
 	}
 	if err := unmarshal(content, &config); err != nil {
-		return false, fmt.Errorf("failed to parse %s: %w", file.path, err)
+		return nil, fmt.Errorf("failed to parse %s: %w", file.path, err)
 	}
 	servers, _ := config[file.serversKey].(map[string]interface{})
+	return servers, nil
+}
+
+// HasMCPServer reports whether the agent CLI's config under homeDir has a server called name.
+func HasMCPServer(agentType, homeDir, name string) (bool, error) {
+	servers, err := agentCLIServers(agentType, homeDir)
+	_, has := servers[name]
+	return has, err
+}
+
+// HasNairiMCPEntry reports whether the agent CLI's config under homeDir holds the gateway entry
+// for gatewayURL. A customer server the CLI wrote back under its name doesn't count. An agent CLI
+// without an MCP config reports true.
+func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
+	if _, ok := agentMCPConfigFiles[agentType]; !ok {
+		return true, nil
+	}
+	servers, err := agentCLIServers(agentType, homeDir)
+	if err != nil {
+		return false, err
+	}
 	entry, _ := servers[NairiMCPServerName].(map[string]interface{})
 	url, _ := entry["url"].(string)
 	return url == gatewayURL, nil

@@ -38,6 +38,7 @@ type JobEvictor interface {
 var turnEndPause = 200 * time.Millisecond
 
 type MessageHandler struct {
+	slackServer     SlackServerFor // nil leaves every turn without the Slack tools
 	claudeService   services.CLIAgent
 	gitUseCase      *usecases.GitUseCase
 	appState        *models.AppState
@@ -357,6 +358,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 				Attachments:        payload.Attachments,
 				PreviousMessages:   payload.PreviousMessages,
 				SenderMetadata:     payload.SenderMetadata,
+				SlackTools:         payload.SlackTools,
 				SessionTimeoutMs:   payload.SessionTimeoutMs,
 			},
 		})
@@ -389,8 +391,10 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		defer inJobFolder.done()
 	}
 
+	slack := mh.openSlackTurn(turnCtx, payload.JobID, payload.ProcessedMessageID, payload.SlackTools)
+
 	// Send processing message notification that agent is starting to process
-	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
+	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID, slack != nil); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
 		return fmt.Errorf("failed to send processing message notification: %w", err)
 	}
@@ -493,6 +497,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusInProgress,
+		SlackTools:         payload.SlackTools,
 		Mode:               payload.Mode,
 		SystemPrompt:       payload.SystemPrompt,
 		ReasoningEffort:    payload.ReasoningEffort,
@@ -552,8 +557,9 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 
 	// Prepend sender metadata if available
-	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
+	finalPrompt = slack.labelled(prependSenderMetadata(finalPrompt, payload.SenderMetadata))
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, sessionHasRules)
+	finalPrompt = slack.prompt(finalPrompt)
 
 	mh.syncMemoryBeforeStart(turnCtx)
 
@@ -561,6 +567,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
 		progress.JobID = payload.JobID
 		progress.ProcessedMessageID = payload.ProcessedMessageID
+		progress.SlackTools = slack != nil
 		progressMsg := models.BaseMessage{
 			ID:      core.NewID("prg"),
 			Type:    models.MessageTypeAgentProgress,
@@ -576,7 +583,12 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if inJobFolder == nil {
 		mh.markLookOnlyFolder(payload.JobID, payload.Mode, worktreePath)
 	}
-	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(turnCtx, jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(slack.context(turnCtx), jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	if err == nil {
+		claudeResult, err = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
+			return mh.claudeService.ContinueConversationWithProgress(toolContext(ctx, jobRepos, worktreePath), sessionID, prompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+		})
+	}
 	if turnCtx.Err() != nil {
 		stoppedJob := jobDataForStart(payload)
 		stoppedJob.BranchName = branchName
@@ -649,11 +661,13 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	outbound := mh.collectOutboundFiles(payload.JobID, assistantMsgID)
 	assistantPayload := models.AssistantMessagePayload{
 		JobID:              payload.JobID,
-		Message:            claudeResult.Output + outbound.Notes,
+		Message:            claudeResult.Output,
+		SlackTools:         slack != nil,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
 		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
 	}
+	assistantPayload.AddFileNotes(outbound.Notes)
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
 	assistantMsg := models.BaseMessage{
@@ -760,8 +774,10 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	// The job keeps the first thread link it got, across replies and restarts.
 	payload.MessageLink = cmp.Or(jobData.MessageLink, payload.MessageLink)
 
+	slack := mh.openSlackTurn(turnCtx, payload.JobID, payload.ProcessedMessageID, payload.SlackTools)
+
 	// Send processing message notification that agent is starting to process
-	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID); err != nil {
+	if err := mh.sendProcessingMessage(payload.ProcessedMessageID, payload.JobID, slack != nil); err != nil {
 		log.Info("❌ Failed to send processing message notification: %v", err)
 		return fmt.Errorf("failed to send processing message notification: %w", err)
 	}
@@ -916,6 +932,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		ProcessedMessageID: payload.ProcessedMessageID,
 		MessageLink:        payload.MessageLink,
 		Status:             models.JobStatusInProgress,
+		SlackTools:         payload.SlackTools,
 		Mode:               jobData.Mode,
 		SystemPrompt:       jobData.SystemPrompt,
 		ReasoningEffort:    jobData.ReasoningEffort,
@@ -957,7 +974,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		log.Info("✅ Processed %d attachments: %v", len(attachmentPaths), attachmentPaths)
 	}
 	// Prepend sender metadata if available
-	finalPrompt = prependSenderMetadata(finalPrompt, payload.SenderMetadata)
+	finalPrompt = slack.labelled(prependSenderMetadata(finalPrompt, payload.SenderMetadata))
 
 	// Build outbound attachment system prompt for this job
 	outboundAttachmentsDir, outboundDirErr := env.GetOutboundAttachmentsDir(payload.JobID)
@@ -986,11 +1003,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		// Claude Code keeps the system prompt of a session's first turn.
 		finalPrompt = services.WithInstructions(freshBranch, finalPrompt)
 	}
+	finalPrompt = slack.prompt(finalPrompt)
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
 		progress.JobID = payload.JobID
 		progress.ProcessedMessageID = payload.ProcessedMessageID
+		progress.SlackTools = slack != nil
 		progressMsg := models.BaseMessage{
 			ID:      core.NewID("prg"),
 			Type:    models.MessageTypeAgentProgress,
@@ -1009,11 +1028,17 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if !usesJobFolder(jobData) {
 		mh.markLookOnlyFolder(payload.JobID, jobData.Mode, jobData.WorktreePath)
 	}
-	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(turnCtx, jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	claudeResult, err = mh.claudeService.ContinueConversationWithProgress(toolContext(slack.context(turnCtx), jobData.Repos, jobData.WorktreePath), sessionID, finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 	if core.IsSessionMissing(err) && turnGoesOn(turnCtx) {
 		log.Warn("⚠️ The saved session of job %s is gone, starting a new one: %v", payload.JobID, err)
 		finalPrompt, systemPrompt, jobData.SessionHasRules = mh.newSessionPrompts(jobData, message, rules, outboundAttachmentsDir)
-		claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(withoutSteering(turnCtx), jobData.Repos, jobData.WorktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+		finalPrompt = slack.prompt(finalPrompt)
+		claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(slack.context(withoutSteering(turnCtx)), jobData.Repos, jobData.WorktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+	}
+	if err == nil {
+		claudeResult, err = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
+			return mh.claudeService.ContinueConversationWithProgress(toolContext(ctx, jobData.Repos, jobData.WorktreePath), sessionID, prompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
+		})
 	}
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
@@ -1077,11 +1102,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	outbound := mh.collectOutboundFiles(payload.JobID, assistantMsgID)
 	assistantPayload := models.AssistantMessagePayload{
 		JobID:              payload.JobID,
-		Message:            claudeResult.Output + outbound.Notes,
+		Message:            claudeResult.Output,
+		SlackTools:         slack != nil,
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
 		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
 	}
+	assistantPayload.AddFileNotes(outbound.Notes)
 	applyUsageToAssistantPayload(&assistantPayload, claudeResult.Usage)
 
 	assistantMsg := models.BaseMessage{
@@ -1317,13 +1344,14 @@ func errorMessageText(err error) string {
 	return fmt.Sprintf("nairid encountered error: %v", clients.RedactURLCredentials(err.Error()))
 }
 
-func (mh *MessageHandler) sendProcessingMessage(processedMessageID, jobID string) error {
+func (mh *MessageHandler) sendProcessingMessage(processedMessageID, jobID string, slackTools bool) error {
 	processingMessageMsg := models.BaseMessage{
 		ID:   core.NewID("msg"),
 		Type: models.MessageTypeProcessingMessage,
 		Payload: models.ProcessingMessagePayload{
 			ProcessedMessageID: processedMessageID,
 			JobID:              jobID,
+			SlackTools:         slackTools,
 		},
 	}
 

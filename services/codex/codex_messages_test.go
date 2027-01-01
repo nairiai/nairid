@@ -1,8 +1,11 @@
 package codex
 
 import (
+	"context"
 	"strings"
 	"testing"
+
+	"nairid/clients"
 )
 
 func TestMapCodexOutputToMessages(t *testing.T) {
@@ -434,5 +437,23 @@ func TestRealWorldCodexExample(t *testing.T) {
 	expectedResult := "I've analyzed the directory structure. Here's what I found..."
 	if result != expectedResult {
 		t.Errorf("Expected result '%s', got '%s'", expectedResult, result)
+	}
+}
+
+func TestACodexTurnWithTheSlackToolsMayEndWithoutText(t *testing.T) {
+	completed, err := MapCodexOutputToMessages(`{"type":"thread.started","thread_id":"t"}
+{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withTools := clients.WithSlackMCP(context.Background(), &clients.SlackMCP{})
+	if output, err := resultOfTurn(withTools, completed); err != nil || output != "" {
+		t.Errorf("output %q, error %v", output, err)
+	}
+	if _, err := resultOfTurn(context.Background(), completed); err == nil {
+		t.Error("without the tools a turn without text is still an error")
+	}
+	if _, err := resultOfTurn(withTools, completed[:1]); err == nil {
+		t.Error("a turn that never completed is still an error")
 	}
 }

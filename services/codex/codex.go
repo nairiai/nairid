@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -127,6 +128,19 @@ func (c *CodexService) deriveCodexOptions(options *clients.CodexOptions) *client
 	return finalOptions
 }
 
+// resultOfTurn is ExtractCodexResult, except that an agent that said everything in Slack may end with no text.
+func resultOfTurn(ctx context.Context, messages []CodexMessage) (string, error) {
+	output, err := ExtractCodexResult(messages)
+	completed := slices.ContainsFunc(messages, func(m CodexMessage) bool {
+		_, ok := m.(TurnCompletedMessage)
+		return ok
+	})
+	if err != nil && completed && clients.HasSlackMCP(ctx) {
+		return "", nil
+	}
+	return output, err
+}
+
 func (c *CodexService) StartNewConversationWithOptions(
 	ctx context.Context,
 	prompt string,
@@ -169,7 +183,7 @@ func (c *CodexService) StartNewConversationWithOptions(
 	}
 
 	threadID := ExtractCodexThreadID(messages)
-	output, err := ExtractCodexResult(messages)
+	output, err := resultOfTurn(ctx, messages)
 	if err != nil {
 		log.Error("Failed to extract Codex result: %v", err)
 		return nil, fmt.Errorf("failed to extract Codex result: %w", err)
@@ -295,7 +309,7 @@ func (c *CodexService) ContinueConversationWithOptions(
 	}
 
 	actualThreadID := ExtractCodexThreadID(messages)
-	output, err := ExtractCodexResult(messages)
+	output, err := resultOfTurn(ctx, messages)
 	if err != nil {
 		log.Error("Failed to extract Codex result: %v", err)
 		return nil, fmt.Errorf("failed to extract Codex result: %w", err)

@@ -14,7 +14,8 @@ type runningTurn struct {
 	ctx           context.Context
 	cancel        context.CancelFunc
 	toldAboutWork atomic.Bool
-	feed          *turnFeed // nil when messages wait for the turn to end
+	slackTools    atomic.Bool // the agent answers with the Slack tools
+	feed          *turnFeed   // nil when messages wait for the turn to end
 }
 
 type turnRegistry struct {
@@ -167,6 +168,21 @@ func (r *turnRegistry) noteToldAboutWork(jobID string) {
 }
 
 // steeredIDs is the messages that joined the job's running turn.
+func (r *turnRegistry) useSlackTools(jobID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if turn, running := r.turns[jobID]; running {
+		turn.slackTools.Store(true)
+	}
+}
+
+func (r *turnRegistry) usesSlackTools(jobID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	turn, running := r.turns[jobID]
+	return running && turn.slackTools.Load()
+}
+
 func (r *turnRegistry) steeredIDs(jobID string) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()

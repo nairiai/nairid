@@ -103,6 +103,7 @@ func (c *CodexClient) buildServerArgs(ctx context.Context, options *clients.Code
 		set("model_reasoning_effort", options.Effort)
 	}
 	args = append(args, sharedOverrides()...)
+	args = append(args, clients.CodexSlackMCPArgs(ctx)...)
 	set("approval_policy", "never")
 	set("sandbox_mode", c.sandboxMode(options))
 	dirs := clients.ExtraDirs(options.OutboundDir)

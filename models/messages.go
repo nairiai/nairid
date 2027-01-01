@@ -122,6 +122,26 @@ type StartConversationPayload struct {
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
 	// AcceptsSteering: messages sent while this turn runs may join it.
 	AcceptsSteering bool `json:"accepts_steering,omitempty"`
+	// SlackTools: this turn talks to people with the Slack MCP server.
+	SlackTools *SlackToolsOffer `json:"slack_tools,omitempty"`
+}
+
+// SlackToolsOffer is what the backend sends for a turn that may use the Slack MCP server. In its text
+// SlackToolsServerPlaceholder stands for the server's name.
+type SlackToolsOffer struct {
+	ServerName      string `json:"server_name"`
+	OtherServerName string `json:"other_server_name"` // used when the agent has a server called ServerName
+	Instructions    string `json:"instructions"`
+}
+
+const SlackToolsServerPlaceholder = "{{server}}"
+
+// SlackTurnCheckPayload asks the backend whether a turn with the Slack tools may end.
+type SlackTurnCheckPayload struct {
+	JobID              string   `json:"job_id"`
+	ProcessedMessageID string   `json:"processed_message_id"`
+	SteeredMessageIDs  []string `json:"steered_message_ids,omitempty"`
+	HasFiles           bool     `json:"has_files,omitempty"`
 }
 
 // MessageDeliverySteer asks for a message to join the running turn instead of waiting for its own.
@@ -141,6 +161,8 @@ type UserMessagePayload struct {
 	Delivery string `json:"delivery,omitempty"`
 	// AcceptsSteering: messages sent while this message's own turn runs may join it.
 	AcceptsSteering bool `json:"accepts_steering,omitempty"`
+	// SlackTools: this turn talks to people with the Slack MCP server.
+	SlackTools *SlackToolsOffer `json:"slack_tools,omitempty"`
 }
 
 type AssistantMessagePayload struct {
@@ -158,6 +180,18 @@ type AssistantMessagePayload struct {
 	CacheReadTokens  *int64   `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens *int64   `json:"cache_write_tokens,omitempty"`
 	Model            *string  `json:"model,omitempty"`
+	// SlackTools: the turn had the Slack tools, so Message is not posted and FileNotes is.
+	SlackTools bool   `json:"slack_tools,omitempty"`
+	FileNotes  string `json:"file_notes,omitempty"`
+}
+
+// AddFileNotes tells people which files the reply does not have.
+func (p *AssistantMessagePayload) AddFileNotes(notes string) {
+	if p.SlackTools {
+		p.FileNotes += notes
+		return
+	}
+	p.Message += notes
 }
 
 type SystemMessagePayload struct {
@@ -173,11 +207,13 @@ type MessageSteeredPayload struct {
 	JobID              string `json:"job_id"`
 	ProcessedMessageID string `json:"processed_message_id"`
 	IntoMessageID      string `json:"into_message_id"`
+	SlackTools         bool   `json:"slack_tools,omitempty"`
 }
 
 type ProcessingMessagePayload struct {
 	ProcessedMessageID string `json:"processed_message_id"`
 	JobID              string `json:"job_id"`
+	SlackTools         bool   `json:"slack_tools,omitempty"`
 }
 
 type CheckIdleJobsPayload struct {
@@ -239,4 +275,5 @@ type AgentProgressPayload struct {
 	TextDelta          string            `json:"text_delta,omitempty"`
 	Summary            string            `json:"summary,omitempty"`
 	ParentToolUseID    string            `json:"parent_tool_use_id,omitempty"`
+	SlackTools         bool              `json:"slack_tools,omitempty"`
 }

@@ -80,6 +80,7 @@ func startPayloadForUnstartedJob(reply models.UserMessagePayload, job *models.Jo
 		Attachments:          reply.Attachments,
 		PreviousMessages:     historyBefore(first, reply),
 		SenderMetadata:       reply.SenderMetadata,
+		SlackTools:           reply.SlackTools,
 		ReasoningEffort:      job.ReasoningEffort,
 		ReasoningEffortModel: job.EffortModel,
 		SessionTimeoutMs:     latestSessionTimeoutMs(reply.SessionTimeoutMs, job.SessionTimeoutMs),

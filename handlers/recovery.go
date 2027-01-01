@@ -166,6 +166,7 @@ func RecoverJobs(
 					Message:            jobData.LastMessage,
 					ProcessedMessageID: jobData.ProcessedMessageID,
 					MessageLink:        jobData.MessageLink,
+					SlackTools:         jobData.SlackTools,
 				},
 			}
 		}
