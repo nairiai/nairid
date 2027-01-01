@@ -1,3 +1,13 @@
+## [v0.0.165] - 2027-01-01
+
+### Features
+
+- When Nairi turns on the Slack tools for an organization, its agents reply, edit, delete and react in Slack themselves, with Claude Code, Codex and OpenCode. Without them, nothing changes. An agent that ends its turn without an answer is reminded up to three times ([#375](https://github.com/nairiai/nairid/pull/375))
+
+### Upgrade and rollback
+
+- No settings change. To go back, use 0.0.164. Agents then answer in Slack the old way
+
 ## [v0.0.164] - 2026-12-31
 
 ### Features

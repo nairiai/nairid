@@ -132,6 +132,7 @@ func (c *ClaudeClient) run(ctx context.Context, args []string, prompt string, op
 		args = append(args, promptArgs...)
 	}
 	args = appendOptionArgs(args, options)
+	args = append(args, clients.ClaudeSlackMCPArgs(ctx)...)
 
 	log.Info("Claude command: %s", clients.ArgsForLog(args, prompt))
 
@@ -232,10 +233,11 @@ func (c *ClaudeClient) buildPermissionArgs(ctx context.Context, options *clients
 			args = append(args, "--add-dir", dir)
 		}
 	}
-	if c.allowedTools == nil {
-		return args
+	allowed := clients.ClaudeSlackMCPAllowRule(ctx)
+	if c.allowedTools != nil {
+		allowed = append(c.allowedTools(), allowed...)
 	}
-	if allowed := c.allowedTools(); len(allowed) > 0 {
+	if len(allowed) > 0 {
 		args = append(args, "--allowedTools", strings.Join(allowed, " "))
 	}
 	return args

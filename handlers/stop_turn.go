@@ -288,15 +288,15 @@ func (mh *MessageHandler) runSteerableTurn(
 	}
 	steered := turn.feed.consumedIDs()
 	if err != nil {
-		mh.failTurn(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID, steered)
+		mh.failTurn(threadError(err, turn.toldAboutWork.Load()), processedMessageID, jobID, steered, turn.slackTools.Load())
 	}
 	mh.finishTurnMessages(turn, processedMessageID, steered)
 }
 
 // failTurn stores the error, the failed job and every message the error covers in one write before anything is sent
 // or acked. Written apart, a restart in between runs a message again that the thread was told had failed.
-func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID string, steered []string) {
-	replies, files := mh.failedTurnReplies(turnErr, processedMessageID, jobID, steered)
+func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID string, steered []string, slackTools bool) {
+	replies, files := mh.failedTurnReplies(turnErr, processedMessageID, jobID, steered, slackTools)
 	err := mh.messageSender.QueueMessagesWith("cc_message", replies, files, func(entries []*models.OutboxMessage) error {
 		return mh.appState.FailTurn(jobID, processedMessageID, entries, time.Now(), steered...)
 	})
@@ -313,7 +313,7 @@ func (mh *MessageHandler) failTurn(turnErr error, processedMessageID, jobID stri
 
 // failedTurnReplies is the turn's error, after a normal reply to the messages it answered before it failed.
 func (mh *MessageHandler) failedTurnReplies(
-	turnErr error, processedMessageID, jobID string, steered []string,
+	turnErr error, processedMessageID, jobID string, steered []string, slackTools bool,
 ) ([]any, []models.UnsentFile) {
 	onlyError := []any{newSystemMessage(errorMessageText(turnErr), processedMessageID, jobID, steered)}
 	var partly *core.ErrPartlyAnswered
@@ -326,18 +326,18 @@ func (mh *MessageHandler) failedTurnReplies(
 	}
 	answerID := core.NewID("msg")
 	outbound := mh.collectOutboundFiles(jobID, answerID)
+	answer := models.AssistantMessagePayload{
+		JobID:              jobID,
+		Message:            partly.Answer,
+		ProcessedMessageID: answered[0],
+		AttachmentIDs:      outbound.AttachmentIDs,
+		SteeredMessageIDs:  answered[1:],
+		SlackTools:         slackTools,
+		SlackTurnUnchecked: slackTools,
+	}
+	answer.AddFileNotes(outbound.Notes)
 	return []any{
-		models.BaseMessage{
-			ID:   answerID,
-			Type: models.MessageTypeAssistantMessage,
-			Payload: models.AssistantMessagePayload{
-				JobID:              jobID,
-				Message:            partly.Answer + outbound.Notes,
-				ProcessedMessageID: answered[0],
-				AttachmentIDs:      outbound.AttachmentIDs,
-				SteeredMessageIDs:  answered[1:],
-			},
-		},
+		models.BaseMessage{ID: answerID, Type: models.MessageTypeAssistantMessage, Payload: answer},
 		newSystemMessage(errorMessageText(turnErr), failed[0], jobID, failed[1:]),
 	}, outbound.Unsent
 }

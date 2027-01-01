@@ -99,7 +99,9 @@ type MessageAttachment struct {
 
 // PreviousMessage represents a message from the thread history
 type PreviousMessage struct {
-	Message     string              `json:"message"`
+	Message string `json:"message"`
+	// Sender says who wrote it, in a turn with the Slack tools.
+	Sender      string              `json:"sender,omitempty"`
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
 }
 
@@ -122,6 +124,28 @@ type StartConversationPayload struct {
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
 	// AcceptsSteering: messages sent while this turn runs may join it.
 	AcceptsSteering bool `json:"accepts_steering,omitempty"`
+	// SlackTools: this turn talks to people with the Slack MCP server.
+	SlackTools *SlackToolsOffer `json:"slack_tools,omitempty"`
+}
+
+// SlackToolsOffer is what the backend sends for a turn that may use the Slack MCP server. In its text
+// SlackToolsServerPlaceholder stands for the server's name.
+type SlackToolsOffer struct {
+	ServerName   string `json:"server_name"`
+	Instructions string `json:"instructions"`
+}
+
+const SlackToolsServerPlaceholder = "{{server}}"
+
+// SlackTurnCheckPayload asks the backend whether a turn with the Slack tools may end.
+type SlackTurnCheckPayload struct {
+	JobID              string   `json:"job_id"`
+	ProcessedMessageID string   `json:"processed_message_id"`
+	SteeredMessageIDs  []string `json:"steered_message_ids,omitempty"`
+	// SteeredMsAgo is how long ago the agent read each of SteeredMessageIDs. An age, as clocks can differ.
+	SteeredMsAgo []int64 `json:"steered_ms_ago,omitempty"`
+	// NewestFileMsAgo is how long ago the agent saved the last file it sends with the turn, if there is any.
+	NewestFileMsAgo *int64 `json:"newest_file_ms_ago,omitempty"`
 }
 
 // MessageDeliverySteer asks for a message to join the running turn instead of waiting for its own.
@@ -141,6 +165,8 @@ type UserMessagePayload struct {
 	Delivery string `json:"delivery,omitempty"`
 	// AcceptsSteering: messages sent while this message's own turn runs may join it.
 	AcceptsSteering bool `json:"accepts_steering,omitempty"`
+	// SlackTools: this turn talks to people with the Slack MCP server.
+	SlackTools *SlackToolsOffer `json:"slack_tools,omitempty"`
 }
 
 type AssistantMessagePayload struct {
@@ -158,6 +184,21 @@ type AssistantMessagePayload struct {
 	CacheReadTokens  *int64   `json:"cache_read_tokens,omitempty"`
 	CacheWriteTokens *int64   `json:"cache_write_tokens,omitempty"`
 	Model            *string  `json:"model,omitempty"`
+	// SlackTools: the turn had the Slack tools, so Message is not posted and FileNotes is.
+	SlackTools bool `json:"slack_tools,omitempty"`
+	// SlackTurnUnchecked: such a turn ended before the agent could be reminded to answer. The backend then posts
+	// Message if the agent said nothing with the tools.
+	SlackTurnUnchecked bool   `json:"slack_turn_unchecked,omitempty"`
+	FileNotes          string `json:"file_notes,omitempty"`
+}
+
+// AddFileNotes tells people which files the reply does not have.
+func (p *AssistantMessagePayload) AddFileNotes(notes string) {
+	if p.SlackTools {
+		p.FileNotes += notes
+		return
+	}
+	p.Message += notes
 }
 
 type SystemMessagePayload struct {
@@ -173,11 +214,13 @@ type MessageSteeredPayload struct {
 	JobID              string `json:"job_id"`
 	ProcessedMessageID string `json:"processed_message_id"`
 	IntoMessageID      string `json:"into_message_id"`
+	SlackTools         bool   `json:"slack_tools,omitempty"`
 }
 
 type ProcessingMessagePayload struct {
 	ProcessedMessageID string `json:"processed_message_id"`
 	JobID              string `json:"job_id"`
+	SlackTools         bool   `json:"slack_tools,omitempty"`
 }
 
 type CheckIdleJobsPayload struct {
@@ -239,4 +282,5 @@ type AgentProgressPayload struct {
 	TextDelta          string            `json:"text_delta,omitempty"`
 	Summary            string            `json:"summary,omitempty"`
 	ParentToolUseID    string            `json:"parent_tool_use_id,omitempty"`
+	SlackTools         bool              `json:"slack_tools,omitempty"`
 }

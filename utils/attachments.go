@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"nairid/clients"
@@ -256,6 +257,31 @@ func ScanOutboundAttachments(jobID string) ([]string, error) {
 	}
 
 	return paths, nil
+}
+
+// NewestOutboundAttachment returns when the last of the files a turn leaves for its reply was saved, or the zero
+// time when there is none. A file moved or copied into the folder counts from then, whatever its own date says.
+func NewestOutboundAttachment(jobID string) (time.Time, error) {
+	folder, _, err := openOutboundFolder(jobID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer func() { _ = folder.Close() }()
+	names, _, err := regularFileNames(folder)
+	if err != nil {
+		return time.Time{}, err
+	}
+	var newest time.Time
+	for _, name := range names {
+		info, err := folder.Lstat(name)
+		if err != nil {
+			continue
+		}
+		if saved := savedAt(info); saved.After(newest) {
+			newest = saved
+		}
+	}
+	return newest, nil
 }
 
 // OutboundFiles is what became of the files a turn left for its reply.

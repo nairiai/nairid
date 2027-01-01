@@ -207,12 +207,24 @@ func (c *AgentsApiClient) FetchMCPKey() (string, error) {
 // MCP configs come without the servers it serves. With proxyURL the ping goes through that proxy,
 // as the agent CLI's requests do.
 func (c *AgentsApiClient) ProbeAgentMCPGateway(key, proxyURL string) error {
+	return c.pingMCP(context.Background(), c.baseURL+NairiAgentMCPGatewayPath,
+		map[string]string{"Authorization": "Bearer " + key}, proxyURL)
+}
+
+// ProbeSlackMCP asks the turn's Slack server, the way the agent CLI will, whether it answers for this turn.
+func (c *AgentsApiClient) ProbeSlackMCP(ctx context.Context, server *SlackMCP) error {
+	return c.pingMCP(ctx, server.URL, server.headersWith(server.Authorization), AgentHTTPProxy())
+}
+
+func (c *AgentsApiClient) pingMCP(ctx context.Context, address string, headers map[string]string, proxyURL string) error {
 	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)
-	req, err := http.NewRequest("POST", c.baseURL+NairiAgentMCPGatewayPath, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", address, body)
 	if err != nil {
 		return fmt.Errorf("failed to create request: %w", err)
 	}
-	req.Header.Set("Authorization", "Bearer "+key)
+	for name, value := range headers {
+		req.Header.Set(name, value)
+	}
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Content-Type", "application/json")
 	if c.agentID != "" {
@@ -238,6 +250,38 @@ func (c *AgentsApiClient) ProbeAgentMCPGateway(key, proxyURL string) error {
 		return nil
 	}
 	return agentMCPStatusError(resp)
+}
+
+// CheckSlackTurn returns what the backend wants the agent reminded of before its turn ends, or "".
+func (c *AgentsApiClient) CheckSlackTurn(ctx context.Context, payload models.SlackTurnCheckPayload) (string, error) {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal the turn check: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL+"/api/agents/slack-turn", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	if c.agentID != "" {
+		req.Header.Set("X-AGENT-ID", c.agentID)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("failed to check the turn: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("checking the turn: status %d", resp.StatusCode)
+	}
+	var answer struct {
+		Reminder string `json:"reminder"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil {
+		return "", fmt.Errorf("failed to read the turn check: %w", err)
+	}
+	return answer.Reminder, nil
 }
 
 // FetchAttachment fetches an attachment by ID from the Claude Control API

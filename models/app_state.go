@@ -39,19 +39,23 @@ const (
 
 // JobData tracks the state of a specific job/conversation
 type JobData struct {
-	JobID              string    `json:"job_id"`
-	BranchName         string    `json:"branch_name"`
-	WorktreePath       string    `json:"worktree_path,omitempty"` // Path to the job's git worktree (empty if using main repo)
-	ClaudeSessionID    string    `json:"claude_session_id"`
-	PullRequestID      string    `json:"pull_request_id"`            // GitHub PR number (e.g., "123") - empty if no PR created yet
-	LastMessage        string    `json:"last_message"`               // The last message sent to Claude for this job
-	ProcessedMessageID string    `json:"processed_message_id"`       // ID of the chat platform message being processed
-	MessageLink        string    `json:"message_link"`               // Link to the original chat message
-	Status             JobStatus `json:"status"`                     // Current status of the job: "in_progress" or "completed"
-	Mode               AgentMode `json:"mode"`                       // "execute" or "ask" - determines if agent can modify files
-	SystemPrompt       string    `json:"system_prompt,omitempty"`    // The first message's instructions, to start the job over when it has no session or its session is gone
-	ReasoningEffort    string    `json:"reasoning_effort,omitempty"` // CLI effort level the backend sent when the conversation started; empty = model default
-	EffortModel        string    `json:"effort_model,omitempty"`     // --model id the level was checked against; it applies only while the agent runs that model
+	JobID           string `json:"job_id"`
+	BranchName      string `json:"branch_name"`
+	WorktreePath    string `json:"worktree_path,omitempty"` // Path to the job's git worktree (empty if using main repo)
+	ClaudeSessionID string `json:"claude_session_id"`
+	PullRequestID   string `json:"pull_request_id"` // GitHub PR number (e.g., "123") - empty if no PR created yet
+	// SlackTools came with LastMessage.
+	SlackTools *SlackToolsOffer `json:"slack_tools,omitempty"`
+	// SessionHasSlackTools: the session's last turn had the Slack tools, and was told that only they reach people.
+	SessionHasSlackTools bool      `json:"session_has_slack_tools,omitempty"`
+	LastMessage          string    `json:"last_message"`               // The last message sent to Claude for this job
+	ProcessedMessageID   string    `json:"processed_message_id"`       // ID of the chat platform message being processed
+	MessageLink          string    `json:"message_link"`               // Link to the original chat message
+	Status               JobStatus `json:"status"`                     // Current status of the job: "in_progress" or "completed"
+	Mode                 AgentMode `json:"mode"`                       // "execute" or "ask" - determines if agent can modify files
+	SystemPrompt         string    `json:"system_prompt,omitempty"`    // The first message's instructions, to start the job over when it has no session or its session is gone
+	ReasoningEffort      string    `json:"reasoning_effort,omitempty"` // CLI effort level the backend sent when the conversation started; empty = model default
+	EffortModel          string    `json:"effort_model,omitempty"`     // --model id the level was checked against; it applies only while the agent runs that model
 	// Latest per-agent cap on one CLI run the backend sent; 0 means NAIRI_MAX_SESSION_MS or 1h.
 	SessionTimeoutMs int64 `json:"session_timeout_ms,omitempty"`
 	// The first message as received, kept until the job has a session. The CLI only keeps the

@@ -149,6 +149,7 @@ func (c *CodexClient) buildBaseArgs(ctx context.Context, options *clients.CodexO
 	// A ChatGPT login otherwise adds the user's connected apps (codex_apps) and account plugins
 	// (e.g. codex-security) as tools; the agent must only see the MCP servers nairid configured.
 	args = append(args, sharedOverrides()...)
+	args = append(args, clients.CodexSlackMCPArgs(ctx)...)
 
 	// Web search - always enabled
 	args = append(args, "--search")

@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -82,26 +83,21 @@ var agentMCPConfigFiles = map[string]struct{ path, serversKey string }{
 	"codex":    {filepath.Join(".codex", "config.toml"), "mcp_servers"},
 }
 
-// HasNairiMCPEntry reports whether the agent CLI's config under homeDir holds the gateway entry
-// for gatewayURL. A customer server the CLI wrote back under its name doesn't count. An agent CLI
-// without an MCP config reports true.
-func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
-	file, ok := agentMCPConfigFiles[agentType]
-	if !ok {
-		return true, nil
-	}
+// agentCLIServers returns the MCP servers in the agent CLI's config under homeDir, or none when it has no config.
+func agentCLIServers(agentType, homeDir string) (map[string]interface{}, error) {
+	file := agentMCPConfigFiles[agentType]
 	if homeDir == "" {
 		var err error
 		if homeDir, err = os.UserHomeDir(); err != nil {
-			return false, fmt.Errorf("failed to get home directory: %w", err)
+			return nil, fmt.Errorf("failed to get home directory: %w", err)
 		}
 	}
 	content, err := readFileAsTargetUser(filepath.Join(homeDir, file.path))
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	var config map[string]interface{}
 	unmarshal := json.Unmarshal
@@ -109,9 +105,55 @@ func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
 		unmarshal = toml.Unmarshal
 	}
 	if err := unmarshal(content, &config); err != nil {
-		return false, fmt.Errorf("failed to parse %s: %w", file.path, err)
+		return nil, fmt.Errorf("failed to parse %s: %w", file.path, err)
 	}
 	servers, _ := config[file.serversKey].(map[string]interface{})
+	return servers, nil
+}
+
+// projectMCPConfigs is where each agent CLI also reads MCP servers from, in its working folder or one above it.
+var projectMCPConfigs = map[string][]string{
+	"claude":   {".mcp.json"},
+	"codex":    {filepath.Join(".codex", "config.toml")},
+	"opencode": {"opencode.json", "opencode.jsonc", filepath.Join(".opencode", "opencode.json"), filepath.Join(".opencode", "opencode.jsonc")},
+}
+
+// MentionsMCPServer reports whether a config the agent CLI reads in workDir has name in it. Two servers with one name
+// become one, and Codex doesn't start when they are of different kinds. It looks for the text, as a wrong "yes" only
+// gives our server another name.
+func MentionsMCPServer(agentType, homeDir, workDir, name string) bool {
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	files := []string{filepath.Join(homeDir, agentMCPConfigFiles[agentType].path)}
+	for dir := workDir; dir != "" && dir != "."; dir = filepath.Dir(dir) {
+		for _, path := range projectMCPConfigs[agentType] {
+			files = append(files, filepath.Join(dir, path))
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return slices.ContainsFunc(files, func(path string) bool {
+		content, err := readFileAsTargetUser(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("🔌 Could not check %s for an MCP server named %s: %v", path, name, err)
+		}
+		return bytes.Contains(content, []byte(name))
+	})
+}
+
+// HasNairiMCPEntry reports whether the agent CLI's config under homeDir holds the gateway entry
+// for gatewayURL. A customer server the CLI wrote back under its name doesn't count. An agent CLI
+// without an MCP config reports true.
+func HasNairiMCPEntry(agentType, homeDir, gatewayURL string) (bool, error) {
+	if _, ok := agentMCPConfigFiles[agentType]; !ok {
+		return true, nil
+	}
+	servers, err := agentCLIServers(agentType, homeDir)
+	if err != nil {
+		return false, err
+	}
 	entry, _ := servers[NairiMCPServerName].(map[string]interface{})
 	url, _ := entry["url"].(string)
 	return url == gatewayURL, nil

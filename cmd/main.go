@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"os/signal"
@@ -418,6 +419,24 @@ func (c *agentMCPConfig) current() agentMCPSetup {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.setup
+}
+
+// slackServer is the Slack MCP server next to the gateway. Without the gateway there is no key for it.
+func (c *agentMCPConfig) slackServer(offer models.SlackToolsOffer) *clients.SlackMCP {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	nairi := c.setup.nairi
+	if nairi == nil {
+		return nil
+	}
+	name := offer.ServerName
+	for utils.MentionsMCPServer(c.agentType, c.targetHomeDir, c.workDir, name) {
+		name += "-2"
+	}
+	headers := maps.Clone(nairi.Headers)
+	authorization := headers["Authorization"]
+	delete(headers, "Authorization")
+	return &clients.SlackMCP{Name: name, URL: nairi.URL + "/slack", Authorization: authorization, Headers: headers}
 }
 
 // writeMCPConfigs writes the downloaded MCP configs and the setup into the agent CLI's config.
@@ -1108,6 +1127,7 @@ func NewCmdRunner(agentType, permissionMode, model string, repoFlags []string) (
 	messageHandler := handlers.NewMessageHandler(cliAgent, gitUseCase, appState, envManager, messageSender, agentsApiClient)
 	messageHandler.SetSecureMode(inSecureMode(permissionMode))
 	messageHandler.SetMemorySync(memorySyncer.Sync)
+	messageHandler.SetSlackServer(mcpConfig.slackServer)
 
 	// Create the CmdRunner instance
 	cr := &CmdRunner{

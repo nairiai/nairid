@@ -172,6 +172,13 @@ func (f *turnFeed) consumedIDs() []string {
 	return f.steering.ConsumedIDs()
 }
 
+func (f *turnFeed) consumedMsAgo() (ids []string, msAgo []int64) {
+	if f == nil {
+		return nil, nil
+	}
+	return f.steering.ConsumedMsAgo()
+}
+
 func (f *turnFeed) settle(ids []string) {
 	if f == nil {
 		return
@@ -230,13 +237,11 @@ func (f *turnFeed) giveBackUnsettled() {
 }
 
 func (mh *MessageHandler) steeredPrompt(payload models.UserMessagePayload) (string, error) {
-	prompt, _, err := mh.formatThreadContext(
-		payload.PreviousMessages, payload.Message, payload.Attachments, fmt.Sprintf("job_%s", payload.JobID),
-	)
+	prompt, _, err := mh.messagePrompt(mh.turns.usesSlackTools(payload.JobID), payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to process attachments: %w", err)
 	}
-	return prependSenderMetadata(prompt, payload.SenderMetadata), nil
+	return prompt, nil
 }
 
 func (mh *MessageHandler) sendMessageSteered(jobID, processedMessageID, intoMessageID string) {
@@ -247,6 +252,7 @@ func (mh *MessageHandler) sendMessageSteered(jobID, processedMessageID, intoMess
 			JobID:              jobID,
 			ProcessedMessageID: processedMessageID,
 			IntoMessageID:      intoMessageID,
+			SlackTools:         mh.turns.usesSlackTools(jobID),
 		},
 	})
 	log.Info("↪️ Message %s joined the turn of message %s (job %s)", processedMessageID, intoMessageID, jobID)

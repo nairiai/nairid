@@ -210,6 +210,7 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 		filteredEnv = append(filteredEnv, PushGuardVariable+"=1")
 	}
 	filteredEnv = withGitCeiling(ctx, filteredEnv)
+	filteredEnv = withSlackMCP(ctx, name, filteredEnv)
 	filteredEnv = append(filteredEnv, extraEnv...)
 
 	log.Printf("[BuildAgentCommandWithContext] execUser=%q, name=%q", execUser, name)
@@ -231,6 +232,8 @@ func BuildAgentCommandWithEnv(ctx context.Context, extraEnv []string, name strin
 	}
 
 	shellCmd := buildShellCommand(name, args)
+	// sudo's arguments are on a command line that every user of the machine can read, so this key goes by file.
+	filteredEnv, shellCmd = slackKeyByFile(ctx, execUser, filteredEnv, shellCmd)
 	envArgs := make([]string, 0, len(filteredEnv)+2)
 	envArgs = append(envArgs, "env", "-i")
 	for _, entry := range filteredEnv {
@@ -416,3 +419,27 @@ func InjectProxyEnv(env []string) []string {
 }
 
 // configureProcessGroup is defined in process_unix.go and process_windows.go
+
+// slackKeyByFile takes the key of the turn's Slack MCP server out of env. The command reads it from a file that only
+// the user can read, and deletes that before it starts.
+func slackKeyByFile(ctx context.Context, execUser string, env []string, shellCmd string) ([]string, string) {
+	server := SlackMCPFrom(ctx)
+	if server == nil {
+		return env, shellCmd
+	}
+	env = slices.DeleteFunc(slices.Clone(env), func(entry string) bool {
+		return strings.HasPrefix(entry, SlackMCPAuthVariable+"=")
+	})
+	write := exec.CommandContext(ctx, "sudo", "-u", execUser, "bash", "-c",
+		`umask 077 && file=$(mktemp) && cat > "$file" && printf %s "$file"`)
+	write.Stdin = strings.NewReader(server.Authorization)
+	file, err := write.Output()
+	if err != nil {
+		log.Printf("❌ Failed to hand the agent its key for the Slack tools, they will not work in this turn: %v", err)
+		return env, shellCmd
+	}
+	path := shellQuote(string(file))
+	script := SlackMCPAuthVariable + "=$(cat " + path + "); rm -f " + path + "; export " + SlackMCPAuthVariable +
+		"; exec " + shellCmd
+	return env, "bash -c " + shellQuote(script)
+}
