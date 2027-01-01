@@ -143,9 +143,10 @@ func (t *slackTurn) remind(
 		var reminder string
 		err = retrySlack(ctx, func(ctx context.Context) error {
 			var err error
+			steered, msAgo := t.mh.turns.steeredMsAgo(t.jobID)
 			reminder, err = t.mh.agentsApiClient.CheckSlackTurn(ctx, models.SlackTurnCheckPayload{
 				JobID: t.jobID, ProcessedMessageID: t.messageID,
-				SteeredMessageIDs: t.mh.turns.steeredIDs(t.jobID), HasFiles: len(files) > 0,
+				SteeredMessageIDs: steered, SteeredMsAgo: msAgo, HasFiles: len(files) > 0,
 			})
 			return err
 		})

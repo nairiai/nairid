@@ -193,6 +193,17 @@ func (r *turnRegistry) steeredIDs(jobID string) []string {
 	return turn.feed.consumedIDs()
 }
 
+// steeredMsAgo is steeredIDs, and how many milliseconds ago the agent read each.
+func (r *turnRegistry) steeredMsAgo(jobID string) (ids []string, msAgo []int64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	turn, running := r.turns[jobID]
+	if !running {
+		return nil, nil
+	}
+	return turn.feed.consumedMsAgo()
+}
+
 // runningJobs lists first, unless it is "", and then the jobs with a running turn.
 func (r *turnRegistry) runningJobs(first string) []string {
 	r.mu.Lock()

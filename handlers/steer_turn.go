@@ -172,6 +172,13 @@ func (f *turnFeed) consumedIDs() []string {
 	return f.steering.ConsumedIDs()
 }
 
+func (f *turnFeed) consumedMsAgo() (ids []string, msAgo []int64) {
+	if f == nil {
+		return nil, nil
+	}
+	return f.steering.ConsumedMsAgo()
+}
+
 func (f *turnFeed) settle(ids []string) {
 	if f == nil {
 		return

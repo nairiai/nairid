@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
 )
 
 // ErrSteeringClosed: the run takes no more messages, so the message waits for its own turn.
@@ -24,6 +25,7 @@ type Steering struct {
 	mu       sync.Mutex
 	deliver  func(id, prompt string) error
 	consumed []string
+	readAt   []time.Time // of each of consumed
 }
 
 // NewSteering returns a Steering that closes with ctx. onConsumed is called once for each message the CLI reads.
@@ -70,6 +72,7 @@ func (s *Steering) MarkConsumed(id string) {
 		return
 	}
 	s.consumed = append(s.consumed, id)
+	s.readAt = append(s.readAt, time.Now())
 	s.mu.Unlock()
 	if s.onConsumed != nil {
 		s.onConsumed(id)
@@ -84,6 +87,19 @@ func (s *Steering) ConsumedIDs() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.consumed)
+}
+
+// ConsumedMsAgo is the messages the CLI has read, and how many milliseconds ago it read each.
+func (s *Steering) ConsumedMsAgo() (ids []string, msAgo []int64) {
+	if s == nil {
+		return nil, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, at := range s.readAt {
+		msAgo = append(msAgo, time.Since(at).Milliseconds())
+	}
+	return slices.Clone(s.consumed), msAgo
 }
 
 type steeringKey struct{}

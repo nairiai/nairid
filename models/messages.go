@@ -141,6 +141,8 @@ type SlackTurnCheckPayload struct {
 	JobID              string   `json:"job_id"`
 	ProcessedMessageID string   `json:"processed_message_id"`
 	SteeredMessageIDs  []string `json:"steered_message_ids,omitempty"`
+	// SteeredMsAgo is how long ago the agent read each of SteeredMessageIDs. An age, as clocks can differ.
+	SteeredMsAgo []int64 `json:"steered_ms_ago,omitempty"`
 	HasFiles           bool     `json:"has_files,omitempty"`
 }
 

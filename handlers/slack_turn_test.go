@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"nairid/clients"
 	"nairid/models"
@@ -227,6 +228,7 @@ func TestAMessageThatJoinsASlackTurnBringsItsID(t *testing.T) {
 	f.dispatcher.Dispatch(reply("1", "steer"))
 	f.delivered(turn, "cmsg_1: [Message ID: cmsg_1]\n\ntext 1")
 	turn.steering.MarkConsumed("cmsg_1")
+	time.Sleep(30 * time.Millisecond)
 	turn.end <- nil
 	steered := waitFor(t, f.box, models.MessageTypeMessageSteered)
 	want := models.MessageSteeredPayload{JobID: "j1", ProcessedMessageID: "cmsg_1", IntoMessageID: "cmsg_0", SlackTools: true}
@@ -236,6 +238,9 @@ func TestAMessageThatJoinsASlackTurnBringsItsID(t *testing.T) {
 	waitFor(t, f.box, models.MessageTypeAssistantMessage)
 	f.idle()
 	if len(b.checks) != 1 || len(b.checks[0].SteeredMessageIDs) != 1 {
-		t.Errorf("checks = %+v", b.checks)
+		t.Fatalf("checks = %+v", b.checks)
+	}
+	if ages := b.checks[0].SteeredMsAgo; len(ages) != 1 || ages[0] < 30 || ages[0] > 5000 {
+		t.Errorf("steered_ms_ago = %v, want about 30", ages)
 	}
 }
