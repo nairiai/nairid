@@ -261,7 +261,8 @@ func ScanOutboundAttachments(jobID string) ([]string, error) {
 
 // NewestOutboundAttachment returns when the last of the files a turn leaves for its reply was saved, or the zero
 // time when there is none. A file moved or copied into the folder counts from then, whatever its own date says.
-func NewestOutboundAttachment(jobID string) (time.Time, error) {
+// Files that were requested don't count unless they were saved again since.
+func NewestOutboundAttachment(jobID string, requested *RequestedFiles) (time.Time, error) {
 	folder, _, err := openOutboundFolder(jobID)
 	if err != nil {
 		return time.Time{}, err
@@ -277,7 +278,7 @@ func NewestOutboundAttachment(jobID string) (time.Time, error) {
 		if err != nil {
 			continue
 		}
-		if saved := savedAt(info); saved.After(newest) {
+		if saved := savedAt(info); saved.After(newest) && !requested.has(jobID, name, saved) {
 			newest = saved
 		}
 	}

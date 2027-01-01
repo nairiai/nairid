@@ -25,11 +25,13 @@ type slackBackend struct {
 	refuse    int // status of a refused probe
 	reminders []string
 	checks    []models.SlackTurnCheckPayload
+	answers   map[string][]models.UploadedFile // by request
+	uploads   []string
 }
 
 func newSlackBackend(t *testing.T, reminders ...string) *slackBackend {
 	t.Helper()
-	b := &slackBackend{reminders: reminders}
+	b := &slackBackend{reminders: reminders, answers: map[string][]models.UploadedFile{}}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		defer b.mu.Unlock()
@@ -51,6 +53,16 @@ func newSlackBackend(t *testing.T, reminders ...string) *slackBackend {
 				reminder, b.reminders = b.reminders[0], b.reminders[1:]
 			}
 			_ = json.NewEncoder(w).Encode(map[string]string{"reminder": reminder})
+		case "/api/agents/attachments":
+			_, file, _ := r.FormFile("file")
+			b.uploads = append(b.uploads, file.Filename)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"attachment_id": "att_" + file.Filename})
+		case "/api/agents/file-requests/" + filepath.Base(r.URL.Path):
+			var answer struct{ Files []models.UploadedFile }
+			_ = json.NewDecoder(r.Body).Decode(&answer)
+			b.answers[filepath.Base(r.URL.Path)] = answer.Files
+			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	t.Cleanup(b.Close)

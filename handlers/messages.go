@@ -65,6 +65,8 @@ type MessageHandler struct {
 	idleReporter *IdleReporter
 	jobIdleTime  time.Duration                              // how long a job may be inactive before it is closed
 	syncMemory   func(ctx context.Context, jobIDs []string) // nil without agent memory
+	// Files the backend already asked for in the running turns.
+	requestedFiles utils.RequestedFiles
 }
 
 // SetSecureMode says whether the agent runs without permission to run commands unasked.
@@ -337,6 +339,10 @@ func (mh *MessageHandler) HandleJobMessage(msg models.BaseMessage, queue steerQu
 		if err := mh.handleStopTurn(msg); err != nil {
 			log.Error("❌ Error handling StopTurn message: %v", err)
 		}
+	case models.MessageTypeUploadFiles:
+		if err := mh.handleUploadFiles(msg); err != nil {
+			log.Error("❌ Error handling UploadFiles message: %v", err)
+		}
 	default:
 		log.Info("⚠️ Unhandled message type: %s", msg.Type)
 	}
@@ -355,6 +361,7 @@ func (mh *MessageHandler) finishTurnWithReply(
 
 // collectOutboundFiles uploads the files the turn left for its reply and empties the job's folder.
 func (mh *MessageHandler) collectOutboundFiles(jobID, replyID string) utils.OutboundFiles {
+	mh.requestedFiles.Forget(jobID)
 	found, err := utils.ScanOutboundAttachments(jobID)
 	if err != nil {
 		log.Warn("Failed to scan outbound attachments for job %s: %v", jobID, err)

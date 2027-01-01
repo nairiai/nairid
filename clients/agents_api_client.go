@@ -284,6 +284,35 @@ func (c *AgentsApiClient) CheckSlackTurn(ctx context.Context, payload models.Sla
 	return answer.Reminder, nil
 }
 
+// AnswerFileRequest tells the backend what became of the files it asked for.
+func (c *AgentsApiClient) AnswerFileRequest(
+	ctx context.Context, requestID, jobID string, files []models.UploadedFile,
+) error {
+	body, err := json.Marshal(map[string]any{"job_id": jobID, "files": files})
+	if err != nil {
+		return fmt.Errorf("failed to marshal the uploaded files: %w", err)
+	}
+	address := c.baseURL + "/api/agents/file-requests/" + url.PathEscape(requestID)
+	req, err := http.NewRequestWithContext(ctx, "POST", address, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	req.Header.Set("Content-Type", "application/json")
+	if c.agentID != "" {
+		req.Header.Set("X-AGENT-ID", c.agentID)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrRequestFailed, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		return statusError(resp)
+	}
+	return nil
+}
+
 // FetchAttachment fetches an attachment by ID from the Claude Control API
 func (c *AgentsApiClient) FetchAttachment(attachmentID string) (*AttachmentResponse, error) {
 	url := fmt.Sprintf("%s/api/agents/attachments/%s", c.baseURL, attachmentID)

@@ -176,7 +176,7 @@ func (t *slackTurn) remind(
 }
 
 func (t *slackTurn) check(ctx context.Context) (reminder string, err error) {
-	newest, err := utils.NewestOutboundAttachment(t.jobID)
+	newest, err := utils.NewestOutboundAttachment(t.jobID, &t.mh.requestedFiles)
 	if err != nil {
 		log.Warn("Failed to scan outbound attachments for job %s: %v", t.jobID, err)
 	}

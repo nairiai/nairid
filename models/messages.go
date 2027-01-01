@@ -84,6 +84,7 @@ const (
 	MessageTypeTurnStopped       = "turn_stopped_v1"
 	MessageTypeMessageSteered    = "message_steered_v1"
 	MessageTypeRefreshConfig     = "refresh_config_v1"
+	MessageTypeUploadFiles       = "upload_files_v1"
 )
 
 type BaseMessage struct {
@@ -239,6 +240,21 @@ type StopTurnPayload struct {
 	RequestedAt string `json:"requested_at,omitempty"`
 	// Released: the backend gave the job to another agent, so this one forgets it after the stop.
 	Released bool `json:"released,omitempty"`
+}
+
+// UploadFilesPayload is the backend asking for files of a job in the middle of its turn, to post them in Slack at
+// once. Files are names in the job's attachments folder, or full paths of files there.
+type UploadFilesPayload struct {
+	RequestID string   `json:"request_id"`
+	JobID     string   `json:"job_id"`
+	Files     []string `json:"files"`
+}
+
+// UploadedFile answers for one of the files: its attachment, or why there is none, in words for the agent.
+type UploadedFile struct {
+	File         string `json:"file"`
+	AttachmentID string `json:"attachment_id,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 const (
