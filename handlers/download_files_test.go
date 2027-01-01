@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"nairid/models"
@@ -34,8 +35,8 @@ func TestAnAgentGetsAFileInTheMiddleOfItsTurn(t *testing.T) {
 	if err != nil || string(content) != "shared" || answers[0].Error != "" {
 		t.Errorf("answer = %+v, content = %q, %v", answers[0], content, err)
 	}
-	if folder := filepath.Base(filepath.Dir(answers[0].File)); folder != "job_j1" {
-		t.Errorf("folder = %q, want that of the job's other files", folder)
+	if folder := filepath.Dir(answers[0].File); !strings.HasSuffix(folder, filepath.Join("job_j1", "fetched")) {
+		t.Errorf("folder = %q, want one in that of the job's other files", folder)
 	}
 	for _, refused := range answers[1:] {
 		if refused.File != "" || refused.Error == "" {

@@ -21,7 +21,7 @@ func (mh *MessageHandler) handleDownloadFiles(msg models.BaseMessage) error {
 		file := models.UploadedFile{AttachmentID: id, Error: "the file could not be downloaded"}
 		if !known {
 			log.Warn("⚠️ Not downloading a file for job %s, which is not here", payload.JobID)
-		} else if path, err := utils.FetchAndStoreAttachment(mh.agentsApiClient, id, "job_"+payload.JobID); err != nil {
+		} else if path, err := utils.FetchAndStoreAttachment(mh.agentsApiClient, id, utils.FetchedFilesSession(payload.JobID)); err != nil {
 			log.Warn("⚠️ Could not download a file for job %s: %v", payload.JobID, err)
 		} else {
 			file = models.UploadedFile{AttachmentID: id, File: path}

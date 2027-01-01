@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
+	"nairid/core/env"
 	"nairid/models"
+	"nairid/utils"
 )
 
 func agedAttachments(t *testing.T, configDir, jobID string) string {
@@ -82,5 +84,46 @@ func TestEndedJobCleanupKeepsTheAttachmentsOfAJobAnotherInstanceHolds(t *testing
 	}
 	if _, err := os.Stat(heldFolder); err != nil {
 		t.Errorf("the attachments of a job the other instance holds were removed: %v", err)
+	}
+}
+
+// What an agent fetched goes when its job ends. The files of the job's messages stay, as the job can go on.
+func TestEndedJobCleanupRemovesWhatTheAgentFetched(t *testing.T) {
+	configDir := t.TempDir()
+	t.Setenv("NAIRI_CONFIG_DIR", configDir)
+	appState := instanceOf(t, configDir, "agent-a")
+	runner := &CmdRunner{appState: appState, cliAgent: &sessionLogCleaner{}}
+	received := env.AttachmentsDir.Path()
+	t.Cleanup(func() { _ = os.RemoveAll(received) })
+	longAgo := time.Now().Add(-3 * time.Hour)
+	for _, jobID := range []string{"j_open", "j_ended", "j_of_another_config"} {
+		if err := os.MkdirAll(filepath.Join(received, utils.FetchedFilesSession(jobID)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(received, utils.FetchedFilesSession(jobID)), longAgo, longAgo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, jobID := range []string{"j_open", "j_ended"} {
+		if err := appState.UpdateJobData(jobID, models.JobData{
+			JobID: jobID, ClaudeSessionID: "session-" + jobID, UpdatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := appState.EndJob("j_ended"); err != nil {
+		t.Fatal(err)
+	}
+
+	reportUnsupported := true
+	runner.cleanupEndedJobs(&reportUnsupported)
+
+	for jobID, want := range map[string]bool{"j_open": true, "j_ended": false, "j_of_another_config": true} {
+		if _, err := os.Stat(filepath.Join(received, "job_"+jobID)); err != nil {
+			t.Errorf("the folder of %s was removed: %v", jobID, err)
+		}
+		if _, err := os.Stat(filepath.Join(received, utils.FetchedFilesSession(jobID))); (err == nil) != want {
+			t.Errorf("what %s fetched exists = %v, want %v", jobID, err == nil, want)
+		}
 	}
 }

@@ -2142,6 +2142,16 @@ func (cr *CmdRunner) removeEndedAttachments(modifiedBefore time.Time) {
 	if err != nil {
 		log.Warn("⚠️ Failed to remove attachments of ended jobs: %v", err)
 	}
+
+	isKept := func(jobID string) bool { return cr.appState.KeptJobIDs()[jobID] || heldByOtherInstances[jobID] }
+	hasEnded := func(jobID string) bool { return cr.appState.KeptJobIDs()[jobID] && !heldByAnyInstance(jobID) }
+	removed, err = utils.RemoveOldReceivedFiles(hasEnded, isKept, modifiedBefore, time.Now().AddDate(0, 0, -endedJobKeepDays))
+	if removed > 0 {
+		log.Info("🧹 Removed %d folders of files that ended jobs were sent", removed)
+	}
+	if err != nil {
+		log.Warn("⚠️ Failed to remove files that ended jobs were sent: %v", err)
+	}
 }
 
 func (cr *CmdRunner) removeEndedSessions(activeJobIDs map[string]bool, modifiedBefore time.Time, reportUnsupported *bool) {

@@ -2,7 +2,11 @@
 
 ### Features
 
-- When Nairi turns on the Slack tools for an organization, its agents can open a file that was shared in one of their Slack channels. Nairi checks the channel and nairid puts the file next to the files of that conversation's messages. Without the Slack tools, nothing changes ([#377](https://github.com/nairiai/nairid/pull/377))
+- When Nairi turns on the Slack tools for an organization, its agents can open a file that was shared in one of their Slack channels. Nairi checks the channel and nairid puts the file in that conversation's folder. Without the Slack tools, nothing changes ([#377](https://github.com/nairiai/nairid/pull/377))
+
+### Fixes
+
+- Files that conversations received no longer stay in `/tmp/nairid/attachments` until the machine restarts. nairid removes them 30 days after the conversation's last turn, and files that an agent got itself once the conversation has ended, as it can get them again ([#377](https://github.com/nairiai/nairid/pull/377))
 
 ### Upgrade and rollback
 
