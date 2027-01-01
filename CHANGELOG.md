@@ -2,7 +2,7 @@
 
 ### Features
 
-- When Nairi turns on the Slack tools for an organization, its agents can open a file that was shared in one of their Slack channels. Nairi checks the channel and nairid puts the file next to the files of that conversation's messages. Without the Slack tools, nothing changes ([#PRNUM](https://github.com/nairiai/nairid/pull/PRNUM))
+- When Nairi turns on the Slack tools for an organization, its agents can open a file that was shared in one of their Slack channels. Nairi checks the channel and nairid puts the file next to the files of that conversation's messages. Without the Slack tools, nothing changes ([#377](https://github.com/nairiai/nairid/pull/377))
 
 ### Upgrade and rollback
 
