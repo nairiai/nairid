@@ -19,6 +19,7 @@ func TestJobDataIsReadBackWithEveryField(t *testing.T) {
 		WorktreePath:          "/tmp/worktrees/j1",
 		ClaudeSessionID:       "ses_1",
 		PullRequestID:         "42",
+		SlackTools:            &SlackToolsOffer{ServerName: "slack", OtherServerName: "nairi-slack", Instructions: "Reply with the tools."},
 		LastMessage:           "fix the login test",
 		ProcessedMessageID:    "cmsg_1",
 		MessageLink:           "https://example.slack.com/archives/C1/p1",
