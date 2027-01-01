@@ -2,7 +2,7 @@
 
 ### Features
 
-- When Nairi turns on the Slack tools for an organization, its agents can send files in the middle of a turn, also to another channel or thread. nairid uploads the files that the agent names, and only from that conversation's attachments folder. Without the Slack tools, nothing changes ([#NUM](https://github.com/nairiai/nairid/pull/NUM))
+- When Nairi turns on the Slack tools for an organization, its agents can send files in the middle of a turn, also to another channel or thread. nairid uploads the files that the agent names, and only from that conversation's attachments folder. Without the Slack tools, nothing changes ([#376](https://github.com/nairiai/nairid/pull/376))
 
 ### Upgrade and rollback
 
