@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -51,18 +52,26 @@ var errNotInOutboundFolder = errors.New("the file is not in the outbound attachm
 
 // UploadRequestedFiles uploads files of a job's outbound folder in the middle of its turn. They stay in the folder.
 func UploadRequestedFiles(
-	client *clients.AgentsApiClient, requested *RequestedFiles, jobID string, files []string,
+	ctx context.Context, client *clients.AgentsApiClient, requested *RequestedFiles, request models.UploadFilesPayload,
 ) ([]models.UploadedFile, error) {
+	jobID, files := request.JobID, request.Files
 	folder, dir, err := openOutboundFolder(jobID)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = folder.Close() }()
 
+	if size := totalSize(folder, dir, files); size > request.MaxBytes {
+		return refusedFiles(files, fmt.Sprintf("the files have %d MB together and only %d MB can be sent during a turn. "+
+			"Leave them in your attachments folder: they are posted in your own thread when your turn ends",
+			(size+1<<20-1)>>20, request.MaxBytes>>20)), nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(request.TimeoutMs)*time.Millisecond)
+	defer cancel()
 	answers := make([]models.UploadedFile, 0, len(files))
 	for _, file := range files {
 		answer := models.UploadedFile{File: file}
-		answer.AttachmentID, err = uploadRequestedFile(client, requested, folder, dir, jobID, file)
+		answer.AttachmentID, err = uploadRequestedFile(ctx, client, requested, folder, dir, jobID, file)
 		if err != nil {
 			log.Warn("⚠️ Could not upload a file that job %s sends in its turn: %v", jobID, err)
 			answer.Error = requestedFileError(err)
@@ -72,8 +81,24 @@ func UploadRequestedFiles(
 	return answers, nil
 }
 
+// totalSize leaves out files that can't be read, as each of those gets its own answer.
+func totalSize(folder *os.Root, dir string, files []string) (size int64) {
+	for _, file := range files {
+		if name, err := nameInFolder(dir, file); err == nil {
+			if info, err := folder.Lstat(name); err == nil && info.Mode().IsRegular() {
+				size += info.Size()
+			}
+		}
+	}
+	return size
+}
+
+func refusedFiles(files []string, reason string) []models.UploadedFile {
+	return []models.UploadedFile{{File: files[0], Error: reason}}
+}
+
 func uploadRequestedFile(
-	client *clients.AgentsApiClient, requested *RequestedFiles, folder *os.Root, dir, jobID, file string,
+	ctx context.Context, client *clients.AgentsApiClient, requested *RequestedFiles, folder *os.Root, dir, jobID, file string,
 ) (string, error) {
 	name, err := nameInFolder(dir, file)
 	if err != nil {
@@ -87,7 +112,7 @@ func uploadRequestedFile(
 	if info.Mode().IsRegular() && info.Size() == 0 {
 		return "", errEmptyFile
 	}
-	uploaded, err := uploadRegularFile(client, folder, name, name)
+	uploaded, err := uploadRegularFile(ctx, client, folder, name, name)
 	if err != nil {
 		return "", err
 	}
@@ -123,6 +148,9 @@ func nameInFolder(dir, file string) (string, error) {
 func requestedFileError(err error) string {
 	var tooLarge *fileTooLargeError
 	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "uploading it took too long and was stopped. Leave it in your attachments folder: it is posted in your " +
+			"own thread when your turn ends"
 	case errors.Is(err, errNotInOutboundFolder):
 		return "it is not directly in your attachments folder"
 	case errors.Is(err, fs.ErrNotExist):

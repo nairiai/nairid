@@ -353,7 +353,9 @@ type UploadAttachmentResponse struct {
 }
 
 // UploadAttachment uploads a file's content under its file name to the backend and returns the attachment ID
-func (c *AgentsApiClient) UploadAttachment(fileName string, content io.Reader) (*UploadAttachmentResponse, error) {
+func (c *AgentsApiClient) UploadAttachment(
+	ctx context.Context, fileName string, content io.Reader,
+) (*UploadAttachmentResponse, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
 
@@ -371,7 +373,7 @@ func (c *AgentsApiClient) UploadAttachment(fileName string, content io.Reader) (
 	}
 
 	url := fmt.Sprintf("%s/api/agents/attachments", c.baseURL)
-	req, err := http.NewRequest("POST", url, &buf)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, &buf)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

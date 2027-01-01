@@ -15,7 +15,7 @@ import (
 func (p *agentProcess) requestFiles(id, jobID string, files ...string) {
 	// As it comes off the socket: a map, not the struct.
 	p.handler.HandleMessage(models.BaseMessage{Type: models.MessageTypeUploadFiles, Payload: map[string]any{
-		"request_id": id, "job_id": jobID, "files": files,
+		"request_id": id, "job_id": jobID, "files": files, "max_bytes": 100, "timeout_ms": 10_000,
 	}})
 }
 

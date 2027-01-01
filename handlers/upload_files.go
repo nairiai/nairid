@@ -38,5 +38,5 @@ func (mh *MessageHandler) uploadRequested(payload models.UploadFilesPayload) ([]
 	if _, exists := mh.appState.GetJobData(payload.JobID); !exists {
 		return nil, fmt.Errorf("the job is not here")
 	}
-	return utils.UploadRequestedFiles(mh.agentsApiClient, &mh.requestedFiles, payload.JobID, payload.Files)
+	return utils.UploadRequestedFiles(context.Background(), mh.agentsApiClient, &mh.requestedFiles, payload)
 }

@@ -248,6 +248,8 @@ type UploadFilesPayload struct {
 	RequestID string   `json:"request_id"`
 	JobID     string   `json:"job_id"`
 	Files     []string `json:"files"`
+	MaxBytes  int64    `json:"max_bytes"`  // for all files together
+	TimeoutMs int64    `json:"timeout_ms"` // uploads stop then
 }
 
 // UploadedFile answers for one of the files: its attachment, or why there is none, in words for the agent.

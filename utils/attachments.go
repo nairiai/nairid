@@ -2,6 +2,7 @@ package utils
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -310,7 +311,7 @@ func UploadOutboundAttachments(
 	}
 
 	for number, name := range names {
-		resp, err := uploadRegularFile(client, folder, name, name)
+		resp, err := uploadRegularFile(context.Background(), client, folder, name, name)
 		if err == nil {
 			files.AttachmentIDs = append(files.AttachmentIDs, resp.AttachmentID)
 			continue
@@ -406,14 +407,14 @@ func regularFileNames(folder *os.Root) (names, skipped []string, err error) {
 
 // uploadRegularFile uploads the file called stored in folder under the given name.
 func uploadRegularFile(
-	client *clients.AgentsApiClient, folder *os.Root, stored, name string,
+	ctx context.Context, client *clients.AgentsApiClient, folder *os.Root, stored, name string,
 ) (*clients.UploadAttachmentResponse, error) {
 	file, size, err := openRegularFile(folder, stored)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = file.Close() }()
-	return uploadUpToLimit(client, name, file, size)
+	return uploadUpToLimit(ctx, client, name, file, size)
 }
 
 func openRegularFile(folder *os.Root, name string) (*os.File, int64, error) {
@@ -447,11 +448,11 @@ func (e *fileTooLargeError) Error() string {
 }
 
 // uploadUpToLimit sends nothing for a file over the limit, also when it grows past the limit while it is read.
-func uploadUpToLimit(client *clients.AgentsApiClient, name string, file io.Reader, size int64) (*clients.UploadAttachmentResponse, error) {
+func uploadUpToLimit(ctx context.Context, client *clients.AgentsApiClient, name string, file io.Reader, size int64) (*clients.UploadAttachmentResponse, error) {
 	if size > maxOutboundFileBytes {
 		return nil, &fileTooLargeError{size: size}
 	}
-	return client.UploadAttachment(name, &readUpToLimit{file: file, left: maxOutboundFileBytes})
+	return client.UploadAttachment(ctx, name, &readUpToLimit{file: file, left: maxOutboundFileBytes})
 }
 
 type readUpToLimit struct {

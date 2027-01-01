@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -104,7 +105,7 @@ func (u *UnsentFiles) Upload(replyID string, file models.UnsentFile) (string, er
 		return "", err
 	}
 	defer func() { _ = folder.Close() }()
-	resp, err := uploadRegularFile(u.client, folder, file.StoredAs, file.Name)
+	resp, err := uploadRegularFile(context.Background(), u.client, folder, file.StoredAs, file.Name)
 	if err != nil {
 		return "", err
 	}
