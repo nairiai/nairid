@@ -181,13 +181,10 @@ func FetchedFilesSession(jobID string) string { return filepath.Join("job_"+jobI
 
 const fetchedFilesDir = "fetched"
 
-// RemoveOldReceivedFiles removes the files that jobs were sent: those an agent asked for itself once hasEnded says so
-// and they have not changed since fetchedBefore, and the whole folder of a job that isKept does not know after
-// forgottenBefore. Every nairid of this machine has its folders here, also those with another config folder, whose jobs
-// nobody can ask for. So hasEnded must be true only for jobs of this config folder, and forgottenBefore far back.
-func RemoveOldReceivedFiles(
-	hasEnded, isKept func(jobID string) bool, fetchedBefore, forgottenBefore time.Time,
-) (int, error) {
+// RemoveFetchedFiles removes the files that agents asked for themselves, of each job that hasEnded is sure of and that
+// have not changed since modifiedBefore. Every nairid of this machine has its folders here, so nothing else may go: not
+// the files of a job this nairid does not know, and not those of a job's messages.
+func RemoveFetchedFiles(hasEnded func(jobID string) bool, modifiedBefore time.Time) (int, error) {
 	dir := env.AttachmentsDir.Path()
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -204,37 +201,29 @@ func RemoveOldReceivedFiles(
 
 	removed := 0
 	var failures []error
-	remove := func(name string, before time.Time, mayGo func() bool) {
-		info, err := root.Lstat(name)
-		if err != nil || !info.IsDir() {
-			return
-		}
-		changed, err := LatestChange(filepath.Join(dir, name))
-		if err == nil && (!changed.Before(before) || !mayGo()) {
-			return
-		}
-		if err == nil {
-			err = root.RemoveAll(name)
-		}
-		switch {
-		case errors.Is(err, fs.ErrPermission): // of another user's nairid
-		case err != nil:
-			failures = append(failures, fmt.Errorf("failed to remove received files in %s: %w", name, err))
-		default:
-			removed++
-		}
-	}
 	for _, entry := range entries {
 		jobID, isJob := strings.CutPrefix(entry.Name(), "job_")
-		if !isJob || !entry.IsDir() {
+		if !isJob || !entry.IsDir() || !hasEnded(jobID) {
 			continue
 		}
-		if hasEnded(jobID) {
-			remove(filepath.Join(entry.Name(), fetchedFilesDir), fetchedBefore, func() bool { return hasEnded(jobID) })
+		fetched := FetchedFilesSession(jobID)
+		if info, err := root.Lstat(fetched); err != nil || !info.IsDir() {
+			continue
 		}
-		if !isKept(jobID) {
-			remove(entry.Name(), forgottenBefore, func() bool { return !isKept(jobID) })
+		changed, err := LatestChange(filepath.Join(dir, fetched))
+		if err != nil {
+			failures = append(failures, fmt.Errorf("failed to check the fetched files of job %s: %w", jobID, err))
+			continue
 		}
+		jobCameBackDuringThePass := !hasEnded(jobID)
+		if !changed.Before(modifiedBefore) || jobCameBackDuringThePass {
+			continue
+		}
+		if err := root.RemoveAll(fetched); err != nil {
+			failures = append(failures, fmt.Errorf("failed to remove the fetched files of job %s: %w", jobID, err))
+			continue
+		}
+		removed++
 	}
 	return removed, errors.Join(failures...)
 }
