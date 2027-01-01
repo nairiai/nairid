@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -110,11 +111,36 @@ func agentCLIServers(agentType, homeDir string) (map[string]interface{}, error) 
 	return servers, nil
 }
 
-// HasMCPServer reports whether the agent CLI's config under homeDir has a server called name.
-func HasMCPServer(agentType, homeDir, name string) (bool, error) {
-	servers, err := agentCLIServers(agentType, homeDir)
-	_, has := servers[name]
-	return has, err
+// projectMCPConfigs is where each agent CLI also reads MCP servers from, in its working folder or one above it.
+var projectMCPConfigs = map[string][]string{
+	"claude":   {".mcp.json"},
+	"codex":    {filepath.Join(".codex", "config.toml")},
+	"opencode": {"opencode.json", "opencode.jsonc", filepath.Join(".opencode", "opencode.json"), filepath.Join(".opencode", "opencode.jsonc")},
+}
+
+// MentionsMCPServer reports whether a config the agent CLI reads in workDir has name in it. Two servers with one name
+// become one, and Codex doesn't start when they are of different kinds. It looks for the text, as a wrong "yes" only
+// gives our server another name.
+func MentionsMCPServer(agentType, homeDir, workDir, name string) bool {
+	if homeDir == "" {
+		homeDir, _ = os.UserHomeDir()
+	}
+	files := []string{filepath.Join(homeDir, agentMCPConfigFiles[agentType].path)}
+	for dir := workDir; dir != "" && dir != "."; dir = filepath.Dir(dir) {
+		for _, path := range projectMCPConfigs[agentType] {
+			files = append(files, filepath.Join(dir, path))
+		}
+		if dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	return slices.ContainsFunc(files, func(path string) bool {
+		content, err := readFileAsTargetUser(path)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Warn("🔌 Could not check %s for an MCP server named %s: %v", path, name, err)
+		}
+		return bytes.Contains(content, []byte(name))
+	})
 }
 
 // HasNairiMCPEntry reports whether the agent CLI's config under homeDir holds the gateway entry

@@ -237,15 +237,9 @@ func (f *turnFeed) giveBackUnsettled() {
 }
 
 func (mh *MessageHandler) steeredPrompt(payload models.UserMessagePayload) (string, error) {
-	prompt, _, err := mh.formatThreadContext(
-		payload.PreviousMessages, payload.Message, payload.Attachments, fmt.Sprintf("job_%s", payload.JobID),
-	)
+	prompt, _, err := mh.messagePrompt(mh.turns.usesSlackTools(payload.JobID), payload)
 	if err != nil {
 		return "", fmt.Errorf("failed to process attachments: %w", err)
-	}
-	prompt = prependSenderMetadata(prompt, payload.SenderMetadata)
-	if mh.turns.usesSlackTools(payload.JobID) {
-		prompt = withMessageID(prompt, payload.ProcessedMessageID)
 	}
 	return prompt, nil
 }

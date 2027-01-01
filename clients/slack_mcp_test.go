@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"nairid/internal/testsupport"
 )
 
 func testSlackMCP() *SlackMCP {
 	return &SlackMCP{
-		Name: "slack", URL: "https://api.test/api/agents/mcp/slack", Authorization: "Bearer key-1",
+		Name: "nairi-slack", URL: "https://api.test/api/agents/mcp/slack", Authorization: "Bearer key-1",
 		Headers: map[string]string{"X-AGENT-ID": "agent", "X-Nairi-Job-ID": "j_1", "X-Nairi-Turn-ID": "cmsg_1"},
 	}
 }
@@ -33,16 +35,16 @@ func TestSlackMCPKeyIsOnlyInTheEnvironment(t *testing.T) {
 		t.Errorf("the key is in the arguments: %s", args)
 	}
 	for _, want := range []string{
-		`"X-Nairi-Job-ID":"j_1"`, `"Authorization":"${NAIRI_SLACK_MCP_AUTH}"`,
-		`mcp_servers.slack.http_headers={"X-AGENT-ID"="agent","X-Nairi-Job-ID"="j_1","X-Nairi-Turn-ID"="cmsg_1"}`,
-		`mcp_servers.slack.env_http_headers={"Authorization"="NAIRI_SLACK_MCP_AUTH"}`,
+		`"X-Nairi-Job-ID":"j_1"`, `"Authorization":"${NAIRI_SLACK_MCP_KEY}"`,
+		`mcp_servers.nairi-slack.http_headers={"X-AGENT-ID"="agent","X-Nairi-Job-ID"="j_1","X-Nairi-Turn-ID"="cmsg_1"}`,
+		`mcp_servers.nairi-slack.env_http_headers={"Authorization"="NAIRI_SLACK_MCP_KEY"}`,
 	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("arguments lack %s:\n%s", want, args)
 		}
 	}
 	for _, name := range []string{"claude", "codex", "opencode"} {
-		if env := withSlackMCP(ctx, name, nil); !slices.Contains(env, "NAIRI_SLACK_MCP_AUTH=Bearer key-1") {
+		if env := withSlackMCP(ctx, name, nil); !slices.Contains(env, "NAIRI_SLACK_MCP_KEY=Bearer key-1") {
 			t.Errorf("%s does not get the key", name)
 		}
 	}
@@ -67,7 +69,24 @@ func TestSlackMCPJoinsTheOpenCodeConfigOfTheEnvironment(t *testing.T) {
 	if err := json.Unmarshal([]byte(values[0]), &config); err != nil {
 		t.Fatal(err)
 	}
-	if config.Theme != "x" || config.MCP["own"] == nil || config.MCP["slack"]["url"] != testSlackMCP().URL {
+	if config.Theme != "x" || config.MCP["own"] == nil || config.MCP["nairi-slack"]["url"] != testSlackMCP().URL {
 		t.Errorf("config = %s", values[0])
+	}
+}
+
+func TestManagedAgentGetsTheSlackKeyByFile(t *testing.T) {
+	user := testsupport.InstallFakeAgentUser(t)
+	t.Setenv("AGENT_EXEC_USER", "agent")
+	ctx := WithSlackMCP(context.Background(), testSlackMCP())
+	cmd := BuildAgentCommandWithContext(ctx, "sh", "-c", `printf '%s|%s' "$`+SlackMCPAuthVariable+`" "$1"`, "sh", "it's fine")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := testSlackMCP().Authorization + "|it's fine"; string(out) != want {
+		t.Errorf("the agent got %q, want %q", out, want)
+	}
+	if calls := user.SudoCalls(); strings.Contains(calls, "key-1") {
+		t.Errorf("the key is on a command line: %s", calls)
 	}
 }

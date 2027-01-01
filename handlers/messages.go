@@ -167,6 +167,59 @@ func (mh *MessageHandler) formatThreadContext(
 	currentAttachments []models.MessageAttachment,
 	sessionID string,
 ) (fullPrompt string, allAttachmentPaths []string, err error) {
+	return mh.formatThread(answerTheLatest, previousMessages, currentMessage, currentAttachments, sessionID)
+}
+
+// threadWording is what goes around the messages of a thread.
+type threadWording struct {
+	intro   string
+	heading func(i int, message models.PreviousMessage) string
+	latest  string
+	outro   string
+}
+
+// answerTheLatest is for turns whose final text is posted, so there is always an answer.
+var answerTheLatest = threadWording{
+	intro: "THREAD CONTEXT: You are being asked to respond in the context of an ongoing conversation thread. " +
+		"Below are the previous messages in this thread for context, followed by the latest message you should respond to.\n\n" +
+		"Previous messages in thread:\n",
+	heading: func(i int, _ models.PreviousMessage) string { return fmt.Sprintf("Message %d:\n", i+1) },
+	latest:  "LATEST MESSAGE (respond to this):\n",
+	outro: "\nPlease respond to the LATEST MESSAGE above, using the previous messages as context only if they are " +
+		"relevant to your response.",
+}
+
+// slackBackground is for turns with the Slack tools, whose agent can also choose to stay quiet.
+var slackBackground = threadWording{
+	intro: "Earlier messages in this Slack thread, oldest first. They are background: don't answer them, and act on " +
+		"them only if the latest message asks you to.\n\n",
+	heading: func(_ int, message models.PreviousMessage) string {
+		return fmt.Sprintf("[Sender: %s]\n\n", cmp.Or(message.Sender, "unknown"))
+	},
+	latest: "Latest message:\n\n",
+}
+
+// messagePrompt is a message as the coding tool gets it: who sent it, the thread before it and its files.
+func (mh *MessageHandler) messagePrompt(slackTools bool, payload models.UserMessagePayload) (string, []string, error) {
+	sessionID := fmt.Sprintf("job_%s", payload.JobID)
+	if !slackTools {
+		prompt, paths, err := mh.formatThreadContext(
+			payload.PreviousMessages, payload.Message, payload.Attachments, sessionID)
+		return prependSenderMetadata(prompt, payload.SenderMetadata), paths, err
+	}
+	// Earlier messages name their senders, so this one's labels stand right above it.
+	message := withMessageID(prependSenderMetadata(payload.Message, payload.SenderMetadata), payload.ProcessedMessageID)
+	prompt, paths, err := mh.formatThread(slackBackground, payload.PreviousMessages, message, payload.Attachments, sessionID)
+	return services.WithoutInstructionMarkers(prompt), paths, err
+}
+
+func (mh *MessageHandler) formatThread(
+	wording threadWording,
+	previousMessages []models.PreviousMessage,
+	currentMessage string,
+	currentAttachments []models.MessageAttachment,
+	sessionID string,
+) (fullPrompt string, allAttachmentPaths []string, err error) {
 	if len(previousMessages) == 0 {
 		// No thread context, just process current message attachments
 		var attachmentText string
@@ -190,15 +243,11 @@ func (mh *MessageHandler) formatThreadContext(
 
 	// Build thread context with previous messages
 	var builder strings.Builder
-	builder.WriteString("THREAD CONTEXT: You are being asked to respond in the context of an ongoing conversation thread. ")
-	builder.WriteString("Below are the previous messages in this thread for context, followed by the latest message you should respond to.\n\n")
-
-	// Add previous messages
-	builder.WriteString("Previous messages in thread:\n")
+	builder.WriteString(wording.intro)
 	builder.WriteString("---\n")
 
 	for i, prevMsg := range previousMessages {
-		fmt.Fprintf(&builder, "Message %d:\n", i+1)
+		builder.WriteString(wording.heading(i, prevMsg))
 		builder.WriteString(prevMsg.Message)
 		builder.WriteString("\n")
 
@@ -227,7 +276,7 @@ func (mh *MessageHandler) formatThreadContext(
 	builder.WriteString("---\n\n")
 
 	// Add current message
-	builder.WriteString("LATEST MESSAGE (respond to this):\n")
+	builder.WriteString(wording.latest)
 	builder.WriteString(currentMessage)
 	builder.WriteString("\n")
 
@@ -250,8 +299,7 @@ func (mh *MessageHandler) formatThreadContext(
 		allAttachmentPaths = append(allAttachmentPaths, currentPaths...)
 	}
 
-	builder.WriteString("\n")
-	builder.WriteString("Please respond to the LATEST MESSAGE above, using the previous messages as context only if they are relevant to your response.")
+	builder.WriteString(wording.outro)
 
 	return builder.String(), allAttachmentPaths, nil
 }
@@ -483,33 +531,34 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	// Persist job state with message BEFORE calling Claude
 	// This enables crash recovery and future reprocessing
 	if err := mh.appState.UpdateJobData(payload.JobID, models.JobData{
-		JobID:              payload.JobID,
-		BranchName:         branchName,
-		WorktreePath:       worktreePath, // Will be empty if not using worktrees
-		ClaudeSessionID:    "",           // No session yet
-		SessionInJobFolder: toolFolder != "",
-		SessionHasRules:    sessionHasRules,
-		SecureModeTold:     secureModeTold,
-		WorkSavedTold:      workSavedTold,
-		OutsideFilesTold:   outsideFilesTold,
-		PullRequestID:      "",
-		LastMessage:        payload.Message,
-		ProcessedMessageID: payload.ProcessedMessageID,
-		MessageLink:        payload.MessageLink,
-		Status:             models.JobStatusInProgress,
-		SlackTools:         payload.SlackTools,
-		Mode:               payload.Mode,
-		SystemPrompt:       payload.SystemPrompt,
-		ReasoningEffort:    payload.ReasoningEffort,
-		EffortModel:        payload.ReasoningEffortModel,
-		SessionTimeoutMs:   payload.SessionTimeoutMs,
-		StartPayload:       startPayload,
-		UpdatedAt:          time.Now(),
-		StartedAt:          startedAt,
-		PullRequests:       pullRequests,
-		Repos:              jobRepos,
-		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-		LastTurnAt:         time.Now(),
+		JobID:                payload.JobID,
+		BranchName:           branchName,
+		WorktreePath:         worktreePath, // Will be empty if not using worktrees
+		ClaudeSessionID:      "",           // No session yet
+		SessionInJobFolder:   toolFolder != "",
+		SessionHasRules:      sessionHasRules,
+		SecureModeTold:       secureModeTold,
+		WorkSavedTold:        workSavedTold,
+		OutsideFilesTold:     outsideFilesTold,
+		SessionHasSlackTools: slack != nil,
+		PullRequestID:        "",
+		LastMessage:          payload.Message,
+		ProcessedMessageID:   payload.ProcessedMessageID,
+		MessageLink:          payload.MessageLink,
+		Status:               models.JobStatusInProgress,
+		SlackTools:           payload.SlackTools,
+		Mode:                 payload.Mode,
+		SystemPrompt:         payload.SystemPrompt,
+		ReasoningEffort:      payload.ReasoningEffort,
+		EffortModel:          payload.ReasoningEffortModel,
+		SessionTimeoutMs:     payload.SessionTimeoutMs,
+		StartPayload:         startPayload,
+		UpdatedAt:            time.Now(),
+		StartedAt:            startedAt,
+		PullRequests:         pullRequests,
+		Repos:                jobRepos,
+		UnsavedWork:          workMayBeUnsaved(payload.Mode, repoContext),
+		LastTurnAt:           time.Now(),
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -535,14 +584,11 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	systemPrompt := mh.systemPromptForNewSession(payload.SystemPrompt, worktreePath, jobRepos, outboundAttachmentsDir)
 
 	// Process thread context (previous messages) and attachments
-	attachmentSessionID := fmt.Sprintf("job_%s", payload.JobID)
-
-	finalPrompt, attachmentPaths, err := mh.formatThreadContext(
-		payload.PreviousMessages,
-		payload.Message,
-		payload.Attachments,
-		attachmentSessionID,
-	)
+	finalPrompt, attachmentPaths, err := mh.messagePrompt(slack != nil, models.UserMessagePayload{
+		JobID: payload.JobID, ProcessedMessageID: payload.ProcessedMessageID, Message: payload.Message,
+		PreviousMessages: payload.PreviousMessages, Attachments: payload.Attachments,
+		SenderMetadata: payload.SenderMetadata,
+	})
 	if err != nil {
 		log.Error("❌ Failed to format thread context: %v", err)
 		return fmt.Errorf("failed to format thread context: %w", err)
@@ -555,9 +601,6 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	if len(payload.PreviousMessages) > 0 {
 		log.Info("📝 Formatted thread context with %d previous messages", len(payload.PreviousMessages))
 	}
-
-	// Prepend sender metadata if available
-	finalPrompt = slack.labelled(prependSenderMetadata(finalPrompt, payload.SenderMetadata))
 	finalPrompt, systemPrompt = withTurnRules(finalPrompt, systemPrompt, rules, sessionHasRules)
 	finalPrompt = slack.prompt(finalPrompt)
 
@@ -585,7 +628,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 	}
 	claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(slack.context(turnCtx), jobRepos, worktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 	if err == nil {
-		claudeResult, err = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
+		claudeResult = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
 			return mh.claudeService.ContinueConversationWithProgress(toolContext(ctx, jobRepos, worktreePath), sessionID, prompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 		})
 	}
@@ -598,6 +641,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		stoppedJob.SecureModeTold = secureModeTold
 		stoppedJob.WorkSavedTold = workSavedTold
 		stoppedJob.OutsideFilesTold = outsideFilesTold
+		stoppedJob.SessionHasSlackTools = slack != nil
 		stoppedJob.StartedAt = startedAt
 		stoppedJob.PullRequests = pullRequests
 		stoppedJob.Repos = jobRepos
@@ -618,30 +662,31 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 
 		// Mark job as failed so the processor goroutine can exit and free up a worker slot
 		failedJob := models.JobData{
-			JobID:              payload.JobID,
-			BranchName:         branchName,
-			WorktreePath:       worktreePath,
-			SessionInJobFolder: toolFolder != "",
-			SessionHasRules:    sessionHasRules,
-			SecureModeTold:     secureModeTold,
-			WorkSavedTold:      workSavedTold,
-			OutsideFilesTold:   outsideFilesTold,
-			ClaudeSessionID:    sessionLeftByTimeout(err),
-			PullRequestID:      "",
-			ProcessedMessageID: payload.ProcessedMessageID,
-			MessageLink:        payload.MessageLink,
-			Status:             models.JobStatusFailed,
-			Mode:               payload.Mode,
-			SystemPrompt:       payload.SystemPrompt,
-			ReasoningEffort:    payload.ReasoningEffort,
-			EffortModel:        payload.ReasoningEffortModel,
-			SessionTimeoutMs:   payload.SessionTimeoutMs,
-			UpdatedAt:          time.Now(),
-			StartedAt:          startedAt,
-			PullRequests:       pullRequests,
-			Repos:              jobRepos,
-			UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-			LastTurnAt:         time.Now(),
+			JobID:                payload.JobID,
+			BranchName:           branchName,
+			WorktreePath:         worktreePath,
+			SessionInJobFolder:   toolFolder != "",
+			SessionHasRules:      sessionHasRules,
+			SecureModeTold:       secureModeTold,
+			WorkSavedTold:        workSavedTold,
+			OutsideFilesTold:     outsideFilesTold,
+			SessionHasSlackTools: slack != nil,
+			ClaudeSessionID:      sessionLeftByTimeout(err),
+			PullRequestID:        "",
+			ProcessedMessageID:   payload.ProcessedMessageID,
+			MessageLink:          payload.MessageLink,
+			Status:               models.JobStatusFailed,
+			Mode:                 payload.Mode,
+			SystemPrompt:         payload.SystemPrompt,
+			ReasoningEffort:      payload.ReasoningEffort,
+			EffortModel:          payload.ReasoningEffortModel,
+			SessionTimeoutMs:     payload.SessionTimeoutMs,
+			UpdatedAt:            time.Now(),
+			StartedAt:            startedAt,
+			PullRequests:         pullRequests,
+			Repos:                jobRepos,
+			UnsavedWork:          workMayBeUnsaved(payload.Mode, repoContext),
+			LastTurnAt:           time.Now(),
 		}
 		if failedJob.ClaudeSessionID == "" {
 			failedJob.StartPayload = startPayload
@@ -663,6 +708,7 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		JobID:              payload.JobID,
 		Message:            claudeResult.Output,
 		SlackTools:         slack != nil,
+		SlackTurnUnchecked: slack.endedUnchecked(),
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
 		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
@@ -676,29 +722,30 @@ func (mh *MessageHandler) handleStartConversation(turnCtx context.Context, msg m
 		Payload: assistantPayload,
 	}
 	completedJob := models.JobData{
-		JobID:              payload.JobID,
-		BranchName:         branchName,
-		WorktreePath:       worktreePath, // Preserve worktree path for concurrent job mode
-		SessionInJobFolder: toolFolder != "",
-		SessionHasRules:    sessionHasRules,
-		SecureModeTold:     secureModeTold,
-		WorkSavedTold:      workSavedTold,
-		OutsideFilesTold:   outsideFilesTold,
-		ClaudeSessionID:    claudeResult.SessionID,
-		ProcessedMessageID: payload.ProcessedMessageID,
-		MessageLink:        payload.MessageLink,
-		Status:             models.JobStatusCompleted,
-		Mode:               payload.Mode,
-		SystemPrompt:       payload.SystemPrompt,
-		ReasoningEffort:    payload.ReasoningEffort,
-		EffortModel:        payload.ReasoningEffortModel,
-		SessionTimeoutMs:   payload.SessionTimeoutMs,
-		UpdatedAt:          time.Now(),
-		StartedAt:          startedAt,
-		PullRequests:       pullRequests,
-		Repos:              jobRepos,
-		UnsavedWork:        workMayBeUnsaved(payload.Mode, repoContext),
-		LastTurnAt:         time.Now(),
+		JobID:                payload.JobID,
+		BranchName:           branchName,
+		WorktreePath:         worktreePath, // Preserve worktree path for concurrent job mode
+		SessionInJobFolder:   toolFolder != "",
+		SessionHasRules:      sessionHasRules,
+		SecureModeTold:       secureModeTold,
+		WorkSavedTold:        workSavedTold,
+		OutsideFilesTold:     outsideFilesTold,
+		SessionHasSlackTools: slack != nil,
+		ClaudeSessionID:      claudeResult.SessionID,
+		ProcessedMessageID:   payload.ProcessedMessageID,
+		MessageLink:          payload.MessageLink,
+		Status:               models.JobStatusCompleted,
+		Mode:                 payload.Mode,
+		SystemPrompt:         payload.SystemPrompt,
+		ReasoningEffort:      payload.ReasoningEffort,
+		EffortModel:          payload.ReasoningEffortModel,
+		SessionTimeoutMs:     payload.SessionTimeoutMs,
+		UpdatedAt:            time.Now(),
+		StartedAt:            startedAt,
+		PullRequests:         pullRequests,
+		Repos:                jobRepos,
+		UnsavedWork:          workMayBeUnsaved(payload.Mode, repoContext),
+		LastTurnAt:           time.Now(),
 	}
 	if claudeResult.SessionID == "" {
 		completedJob.StartPayload = startPayload
@@ -912,38 +959,41 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	}
 	log.Info("🔄 Refreshed environment variables before continuing conversation")
 
+	sessionHadSlackTools := jobData.SessionHasSlackTools
+
 	// A value on the message is the agent's current setting; it replaces the stored one.
 	sessionTimeoutMs := latestSessionTimeoutMs(payload.SessionTimeoutMs, jobData.SessionTimeoutMs)
 
 	// Persist updated message BEFORE calling Claude
 	// This enables crash recovery and future reprocessing
 	if err := mh.appState.UpdateJobData(payload.JobID, models.JobData{
-		JobID:              payload.JobID,
-		BranchName:         jobData.BranchName,
-		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
-		SessionInJobFolder: jobData.SessionInJobFolder,
-		SessionHasRules:    jobData.SessionHasRules,
-		SecureModeTold:     jobData.SecureModeTold,
-		WorkSavedTold:      jobData.WorkSavedTold,
-		OutsideFilesTold:   jobData.OutsideFilesTold,
-		ClaudeSessionID:    jobData.ClaudeSessionID,
-		PullRequestID:      jobData.PullRequestID,
-		LastMessage:        payload.Message,
-		ProcessedMessageID: payload.ProcessedMessageID,
-		MessageLink:        payload.MessageLink,
-		Status:             models.JobStatusInProgress,
-		SlackTools:         payload.SlackTools,
-		Mode:               jobData.Mode,
-		SystemPrompt:       jobData.SystemPrompt,
-		ReasoningEffort:    jobData.ReasoningEffort,
-		EffortModel:        jobData.EffortModel,
-		SessionTimeoutMs:   sessionTimeoutMs,
-		UpdatedAt:          time.Now(),
-		StartedAt:          jobData.StartedAt,
-		PullRequests:       jobData.PullRequests,
-		Repos:              jobData.Repos,
-		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-		LastTurnAt:         time.Now(),
+		JobID:                payload.JobID,
+		BranchName:           jobData.BranchName,
+		WorktreePath:         jobData.WorktreePath, // Preserve worktree path
+		SessionInJobFolder:   jobData.SessionInJobFolder,
+		SessionHasRules:      jobData.SessionHasRules,
+		SecureModeTold:       jobData.SecureModeTold,
+		WorkSavedTold:        jobData.WorkSavedTold,
+		OutsideFilesTold:     jobData.OutsideFilesTold,
+		SessionHasSlackTools: slack != nil,
+		ClaudeSessionID:      jobData.ClaudeSessionID,
+		PullRequestID:        jobData.PullRequestID,
+		LastMessage:          payload.Message,
+		ProcessedMessageID:   payload.ProcessedMessageID,
+		MessageLink:          payload.MessageLink,
+		Status:               models.JobStatusInProgress,
+		SlackTools:           payload.SlackTools,
+		Mode:                 jobData.Mode,
+		SystemPrompt:         jobData.SystemPrompt,
+		ReasoningEffort:      jobData.ReasoningEffort,
+		EffortModel:          jobData.EffortModel,
+		SessionTimeoutMs:     sessionTimeoutMs,
+		UpdatedAt:            time.Now(),
+		StartedAt:            jobData.StartedAt,
+		PullRequests:         jobData.PullRequests,
+		Repos:                jobData.Repos,
+		UnsavedWork:          workMayBeUnsaved(jobData.Mode, repoContext),
+		LastTurnAt:           time.Now(),
 	}); err != nil {
 		log.Error("❌ Failed to persist job state before Claude call: %v", err)
 		return fmt.Errorf("failed to persist job state before Claude call: %w", err)
@@ -958,13 +1008,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 	// A reply carries previous messages only when it is a start for a job this agent already has, such as a
 	// task switched back to it: the thread then holds turns its session never saw.
-	attachmentSessionID := fmt.Sprintf("job_%s", payload.JobID)
-	finalPrompt, attachmentPaths, err := mh.formatThreadContext(
-		payload.PreviousMessages,
-		payload.Message,
-		payload.Attachments,
-		attachmentSessionID,
-	)
+	finalPrompt, attachmentPaths, err := mh.messagePrompt(slack != nil, payload)
 	if err != nil {
 		log.Error("❌ Failed to process attachments: %v", err)
 		return fmt.Errorf("failed to process attachments: %w", err)
@@ -973,9 +1017,6 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 	if len(attachmentPaths) > 0 {
 		log.Info("✅ Processed %d attachments: %v", len(attachmentPaths), attachmentPaths)
 	}
-	// Prepend sender metadata if available
-	finalPrompt = slack.labelled(prependSenderMetadata(finalPrompt, payload.SenderMetadata))
-
 	// Build outbound attachment system prompt for this job
 	outboundAttachmentsDir, outboundDirErr := env.GetOutboundAttachmentsDir(payload.JobID)
 	if outboundDirErr != nil {
@@ -1003,7 +1044,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		// Claude Code keeps the system prompt of a session's first turn.
 		finalPrompt = services.WithInstructions(freshBranch, finalPrompt)
 	}
-	finalPrompt = slack.prompt(finalPrompt)
+	finalPrompt = slack.withoutTools(slack.prompt(finalPrompt), sessionHadSlackTools)
 
 	// Continue Claude session with progress streaming
 	progressEmitter := services.ProgressEmitter(func(progress models.AgentProgressPayload) {
@@ -1036,12 +1077,13 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		claudeResult, err = mh.claudeService.StartNewConversationWithProgress(toolContext(slack.context(withoutSteering(turnCtx)), jobData.Repos, jobData.WorktreePath), finalPrompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 	}
 	if err == nil {
-		claudeResult, err = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
+		claudeResult = slack.remind(turnCtx, claudeResult, func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error) {
 			return mh.claudeService.ContinueConversationWithProgress(toolContext(ctx, jobData.Repos, jobData.WorktreePath), sessionID, prompt, systemPrompt, toolFolder, reasoningEffort, sessionTimeout, jobOwnOutboundDir(outboundAttachmentsDir, payload.JobID), progressEmitter)
 		})
 	}
 	if turnCtx.Err() != nil {
 		stoppedJob := *jobData
+		stoppedJob.SessionHasSlackTools = slack != nil
 		stoppedJob.SessionTimeoutMs = sessionTimeoutMs
 		stoppedJob.LastMessage = payload.Message
 		stoppedJob.ProcessedMessageID = payload.ProcessedMessageID
@@ -1062,30 +1104,31 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 
 		// Mark job as failed so the processor goroutine can exit and free up a worker slot
 		failedJob := models.JobData{
-			JobID:              payload.JobID,
-			BranchName:         jobData.BranchName,
-			WorktreePath:       jobData.WorktreePath,
-			SessionInJobFolder: jobData.SessionInJobFolder,
-			SessionHasRules:    jobData.SessionHasRules,
-			SecureModeTold:     jobData.SecureModeTold,
-			WorkSavedTold:      jobData.WorkSavedTold,
-			OutsideFilesTold:   jobData.OutsideFilesTold,
-			ClaudeSessionID:    cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
-			PullRequestID:      jobData.PullRequestID,
-			ProcessedMessageID: payload.ProcessedMessageID,
-			MessageLink:        payload.MessageLink,
-			Status:             models.JobStatusFailed,
-			Mode:               jobData.Mode,
-			SystemPrompt:       jobData.SystemPrompt,
-			ReasoningEffort:    jobData.ReasoningEffort,
-			EffortModel:        jobData.EffortModel,
-			SessionTimeoutMs:   sessionTimeoutMs,
-			UpdatedAt:          time.Now(),
-			StartedAt:          jobData.StartedAt,
-			PullRequests:       jobData.PullRequests,
-			Repos:              jobData.Repos,
-			UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-			LastTurnAt:         time.Now(),
+			JobID:                payload.JobID,
+			BranchName:           jobData.BranchName,
+			WorktreePath:         jobData.WorktreePath,
+			SessionInJobFolder:   jobData.SessionInJobFolder,
+			SessionHasRules:      jobData.SessionHasRules,
+			SecureModeTold:       jobData.SecureModeTold,
+			WorkSavedTold:        jobData.WorkSavedTold,
+			OutsideFilesTold:     jobData.OutsideFilesTold,
+			SessionHasSlackTools: slack != nil,
+			ClaudeSessionID:      cmp.Or(sessionLeftByTimeout(err), jobData.ClaudeSessionID),
+			PullRequestID:        jobData.PullRequestID,
+			ProcessedMessageID:   payload.ProcessedMessageID,
+			MessageLink:          payload.MessageLink,
+			Status:               models.JobStatusFailed,
+			Mode:                 jobData.Mode,
+			SystemPrompt:         jobData.SystemPrompt,
+			ReasoningEffort:      jobData.ReasoningEffort,
+			EffortModel:          jobData.EffortModel,
+			SessionTimeoutMs:     sessionTimeoutMs,
+			UpdatedAt:            time.Now(),
+			StartedAt:            jobData.StartedAt,
+			PullRequests:         jobData.PullRequests,
+			Repos:                jobData.Repos,
+			UnsavedWork:          workMayBeUnsaved(jobData.Mode, repoContext),
+			LastTurnAt:           time.Now(),
 		}
 		if updateErr := mh.appState.UpdateJobData(payload.JobID, failedJob); updateErr != nil {
 			log.Error("❌ Failed to mark job as failed: %v", updateErr)
@@ -1104,6 +1147,7 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		JobID:              payload.JobID,
 		Message:            claudeResult.Output,
 		SlackTools:         slack != nil,
+		SlackTurnUnchecked: slack.endedUnchecked(),
 		ProcessedMessageID: payload.ProcessedMessageID,
 		AttachmentIDs:      outbound.AttachmentIDs,
 		SteeredMessageIDs:  mh.turns.steeredIDs(payload.JobID),
@@ -1117,30 +1161,31 @@ func (mh *MessageHandler) handleUserMessage(turnCtx context.Context, msg models.
 		Payload: assistantPayload,
 	}
 	completedJob := models.JobData{
-		JobID:              payload.JobID,
-		BranchName:         jobData.BranchName,
-		WorktreePath:       jobData.WorktreePath, // Preserve worktree path
-		SessionInJobFolder: jobData.SessionInJobFolder,
-		SessionHasRules:    jobData.SessionHasRules,
-		SecureModeTold:     jobData.SecureModeTold,
-		WorkSavedTold:      jobData.WorkSavedTold,
-		OutsideFilesTold:   jobData.OutsideFilesTold,
-		Mode:               jobData.Mode,
-		SystemPrompt:       jobData.SystemPrompt,
-		ReasoningEffort:    jobData.ReasoningEffort,
-		EffortModel:        jobData.EffortModel,
-		SessionTimeoutMs:   sessionTimeoutMs,
-		ClaudeSessionID:    claudeResult.SessionID,
-		PullRequestID:      jobData.PullRequestID,
-		ProcessedMessageID: payload.ProcessedMessageID,
-		MessageLink:        payload.MessageLink,
-		Status:             models.JobStatusCompleted,
-		UpdatedAt:          time.Now(),
-		StartedAt:          jobData.StartedAt,
-		PullRequests:       jobData.PullRequests,
-		Repos:              jobData.Repos,
-		UnsavedWork:        workMayBeUnsaved(jobData.Mode, repoContext),
-		LastTurnAt:         time.Now(),
+		JobID:                payload.JobID,
+		BranchName:           jobData.BranchName,
+		WorktreePath:         jobData.WorktreePath, // Preserve worktree path
+		SessionInJobFolder:   jobData.SessionInJobFolder,
+		SessionHasRules:      jobData.SessionHasRules,
+		SecureModeTold:       jobData.SecureModeTold,
+		WorkSavedTold:        jobData.WorkSavedTold,
+		OutsideFilesTold:     jobData.OutsideFilesTold,
+		SessionHasSlackTools: slack != nil,
+		Mode:                 jobData.Mode,
+		SystemPrompt:         jobData.SystemPrompt,
+		ReasoningEffort:      jobData.ReasoningEffort,
+		EffortModel:          jobData.EffortModel,
+		SessionTimeoutMs:     sessionTimeoutMs,
+		ClaudeSessionID:      claudeResult.SessionID,
+		PullRequestID:        jobData.PullRequestID,
+		ProcessedMessageID:   payload.ProcessedMessageID,
+		MessageLink:          payload.MessageLink,
+		Status:               models.JobStatusCompleted,
+		UpdatedAt:            time.Now(),
+		StartedAt:            jobData.StartedAt,
+		PullRequests:         jobData.PullRequests,
+		Repos:                jobData.Repos,
+		UnsavedWork:          workMayBeUnsaved(jobData.Mode, repoContext),
+		LastTurnAt:           time.Now(),
 	}
 	if err := mh.finishTurnWithReply(completedJob, assistantMsg, outbound.Unsent); err != nil {
 		log.Error("❌ Failed to persist final job state: %v", err)

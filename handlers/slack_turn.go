@@ -41,6 +41,8 @@ type slackTurn struct {
 	messageID    string
 	server       *clients.SlackMCP
 	instructions string
+	// unchecked: the turn ended before the agent could be reminded to answer.
+	unchecked bool
 }
 
 // openSlackTurn returns nil unless the backend offers the tools and they answer for this turn.
@@ -115,59 +117,90 @@ func withMessageID(message, messageID string) string {
 	return label + message
 }
 
-// labelled is withMessageID in a turn with the tools, and message in any other.
-func (t *slackTurn) labelled(message string) string {
-	if t == nil {
+// slackToolsGone is for the first turn without the tools in a session that had them.
+const slackToolsGone = "The Slack tools from earlier in this conversation are off now, and so are their rules. " +
+	"Your final message is posted in the thread, so give your answer there."
+
+// withoutTools corrects what a session with the tools was told before, when this turn has none.
+func (t *slackTurn) withoutTools(message string, sessionHadThem bool) string {
+	if t != nil || !sessionHadThem {
 		return message
 	}
-	return withMessageID(message, t.messageID)
+	return services.WithInstructions(slackToolsGone, message)
 }
 
+// endedUnchecked reports whether the backend must see to an answer itself.
+func (t *slackTurn) endedUnchecked() bool { return t != nil && t.unchecked }
+
 // remind has the agent go on while it ends its turn without having answered. continueWith runs the same session again.
+// The turn's work is done by then, so nothing that goes wrong here fails the turn or loses its session.
 func (t *slackTurn) remind(
 	ctx context.Context,
 	result *services.CLIAgentResult,
 	continueWith func(ctx context.Context, sessionID, prompt string) (*services.CLIAgentResult, error),
-) (*services.CLIAgentResult, error) {
+) *services.CLIAgentResult {
 	if t == nil || result == nil {
-		return result, nil
+		return result
 	}
+	t.unchecked = true
 	for range maxSlackReminders {
 		if ctx.Err() != nil || IsShuttingDown() || result.SessionID == "" {
-			return result, nil
+			return result
 		}
-		files, err := utils.ScanOutboundAttachments(t.jobID)
-		if err != nil {
-			log.Warn("Failed to scan outbound attachments for job %s: %v", t.jobID, err)
-		}
-		var reminder string
-		err = retrySlack(ctx, func(ctx context.Context) error {
-			var err error
-			steered, msAgo := t.mh.turns.steeredMsAgo(t.jobID)
-			reminder, err = t.mh.agentsApiClient.CheckSlackTurn(ctx, models.SlackTurnCheckPayload{
-				JobID: t.jobID, ProcessedMessageID: t.messageID,
-				SteeredMessageIDs: steered, SteeredMsAgo: msAgo, HasFiles: len(files) > 0,
-			})
-			return err
-		})
+		reminder, err := t.check(ctx)
 		if err != nil {
 			log.Warn("💬 Could not check whether job %s answered in Slack, ending its turn: %v", t.jobID, err)
-			return result, nil
+			return result
 		}
 		if reminder == "" {
-			return result, nil
+			break
+		}
+		if err := t.mh.keepSession(t.jobID, result.SessionID); err != nil {
+			log.Warn("⚠️ Failed to save the session of job %s before a reminder: %v", t.jobID, err)
 		}
 		log.Info("💬 Reminding the agent of job %s to answer in Slack", t.jobID)
 		next, err := continueWith(t.context(withoutSteering(ctx)), result.SessionID,
 			services.WithInstructions(namingServer(reminder, t.server.Name), ""))
 		if err != nil {
-			return next, err
+			log.Warn("💬 The reminder for job %s failed, ending its turn: %v", t.jobID, err)
+			return result
 		}
+		// The answer is in the first run; a reminded one often ends with just "Done".
+		next.Output = cmp.Or(result.Output, next.Output)
+		next.SessionID = cmp.Or(next.SessionID, result.SessionID)
 		next.Usage = addUsage(result.Usage, next.Usage)
-		next.Output = cmp.Or(next.Output, result.Output)
 		result = next
 	}
-	return result, nil
+	t.unchecked = false
+	return result
+}
+
+func (t *slackTurn) check(ctx context.Context) (reminder string, err error) {
+	newest, err := utils.NewestOutboundAttachment(t.jobID)
+	if err != nil {
+		log.Warn("Failed to scan outbound attachments for job %s: %v", t.jobID, err)
+	}
+	err = retrySlack(ctx, func(ctx context.Context) error {
+		payload := models.SlackTurnCheckPayload{JobID: t.jobID, ProcessedMessageID: t.messageID}
+		payload.SteeredMessageIDs, payload.SteeredMsAgo = t.mh.turns.steeredMsAgo(t.jobID)
+		if !newest.IsZero() {
+			ago := time.Since(newest).Milliseconds()
+			payload.NewestFileMsAgo = &ago
+		}
+		reminder, err = t.mh.agentsApiClient.CheckSlackTurn(ctx, payload)
+		return err
+	})
+	return reminder, err
+}
+
+// keepSession saves the session of a turn that goes on, so a crash does not start the conversation over.
+func (mh *MessageHandler) keepSession(jobID, sessionID string) error {
+	job, exists := mh.appState.GetJobData(jobID)
+	if !exists || job.ClaudeSessionID == sessionID {
+		return nil
+	}
+	job.ClaudeSessionID = sessionID
+	return mh.appState.UpdateJobData(jobID, *job)
 }
 
 func addUsage(a, b *services.CLIAgentUsage) *services.CLIAgentUsage {

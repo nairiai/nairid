@@ -430,12 +430,8 @@ func (c *agentMCPConfig) slackServer(offer models.SlackToolsOffer) *clients.Slac
 		return nil
 	}
 	name := offer.ServerName
-	taken, err := utils.HasMCPServer(c.agentType, c.targetHomeDir, name)
-	if err != nil {
-		log.Warn("🔌 Failed to check the agent's MCP config for a server named %s: %v", name, err)
-	}
-	if taken {
-		name = offer.OtherServerName
+	for utils.MentionsMCPServer(c.agentType, c.targetHomeDir, c.workDir, name) {
+		name += "-2"
 	}
 	headers := maps.Clone(nairi.Headers)
 	authorization := headers["Authorization"]

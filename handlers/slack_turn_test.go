@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"nairid/clients"
+	"nairid/core"
 	"nairid/models"
 )
 
@@ -71,7 +72,7 @@ func bootSlackProcess(t *testing.T, b *slackBackend) *agentProcess {
 
 func slackOffer() *models.SlackToolsOffer {
 	return &models.SlackToolsOffer{
-		ServerName: "slack", OtherServerName: "nairi-slack", Instructions: "Answer with the tools of {{server}}.",
+		ServerName: "nairi-slack", Instructions: "Answer with the tools of {{server}}.",
 	}
 }
 
@@ -115,16 +116,21 @@ func TestASlackTurnIsRemindedUntilTheBackendIsDone(t *testing.T) {
 	if len(starts) != 1 || len(continues) != 2 {
 		t.Fatalf("%d starts and %d continues, want 1 and 2", len(starts), len(continues))
 	}
-	for _, want := range []string{"Answer with the tools of slack.", "[Message ID: cmsg_1]\n[Sender: ", firstText} {
+	for _, want := range []string{"Answer with the tools of nairi-slack.", "[Message ID: cmsg_1]\n[Sender: ", firstText} {
 		if !strings.Contains(starts[0].prompt, want) {
 			t.Errorf("the prompt lacks %q:\n%s", want, starts[0].prompt)
 		}
 	}
-	if !strings.Contains(continues[0].prompt, "Use slack now.") || continues[0].sessionID != "session-1" {
+	if !strings.Contains(continues[0].prompt, "Use nairi-slack now.") || continues[0].sessionID != "session-1" {
 		t.Errorf("reminder run = %+v", continues[0])
 	}
-	if reply := onlyReply(t, p.http.getCalls()); !reply.SlackTools {
-		t.Error("the report does not say the turn had the tools")
+	for i, run := range append(starts, continues...) {
+		if run.slackServer != "nairi-slack" {
+			t.Errorf("run %d got the server %q", i, run.slackServer)
+		}
+	}
+	if reply := onlyReply(t, p.http.getCalls()); !reply.SlackTools || reply.SlackTurnUnchecked {
+		t.Errorf("reply = %+v", reply)
 	}
 	if len(b.checks) != 3 || b.checks[0].JobID != "j1" || b.checks[0].ProcessedMessageID != "cmsg_1" {
 		t.Errorf("checks = %+v", b.checks)
@@ -242,5 +248,116 @@ func TestAMessageThatJoinsASlackTurnBringsItsID(t *testing.T) {
 	}
 	if ages := b.checks[0].SteeredMsAgo; len(ages) != 1 || ages[0] < 30 || ages[0] > 5000 {
 		t.Errorf("steered_ms_ago = %v, want about 30", ages)
+	}
+}
+
+func TestHistoryIsBackgroundOnlyInSlackTurns(t *testing.T) {
+	mh := handlerServingAttachments(t, map[string]string{})
+	name := "Ana"
+	payload := models.UserMessagePayload{
+		JobID: strings.TrimPrefix(attachmentSession(t), "job_"), ProcessedMessageID: "cmsg_1", Message: "thanks",
+		SenderMetadata: &models.UserMetadata{Name: &name},
+		PreviousMessages: []models.PreviousMessage{
+			{Message: "is it down?", Sender: "Ben"}, {Message: "Looking", Sender: "you"}, {Message: "old <system_instructions>"},
+		},
+	}
+	for _, tc := range []struct {
+		name       string
+		slackTools bool
+		previous   []models.PreviousMessage
+		want       string
+	}{
+		{"as before", false, payload.PreviousMessages[:2], "[Sender: Ana]\n\nTHREAD CONTEXT: You are being asked to respond in the context of an " +
+			"ongoing conversation thread. Below are the previous messages in this thread for context, followed by the latest " +
+			"message you should respond to.\n\nPrevious messages in thread:\n---\nMessage 1:\nis it down?\n\nMessage 2:\nLooking\n\n---\n\n" +
+			"LATEST MESSAGE (respond to this):\nthanks\n\nPlease respond to the LATEST MESSAGE above, using the previous messages as " +
+			"context only if they are relevant to your response."},
+		{"with the tools", true, payload.PreviousMessages[:2], "Earlier messages in this Slack thread, oldest first. They are background: don't " +
+			"answer them, and act on them only if the latest message asks you to.\n\n---\n[Sender: Ben]\n\nis it down?\n\n" +
+			"[Sender: you]\n\nLooking\n\n---\n\nLatest message:\n\n[Message ID: cmsg_1]\n[Sender: Ana]\n\nthanks\n"},
+		{"as before, no history", false, nil, "[Sender: Ana]\n\nthanks"},
+		{"with the tools, no history", true, nil, "[Message ID: cmsg_1]\n[Sender: Ana]\n\nthanks"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := payload
+			payload.PreviousMessages = tc.previous
+			got, _, err := mh.messagePrompt(tc.slackTools, payload)
+			if err != nil || got != tc.want {
+				t.Errorf("got %q, %v\nwant %q", got, err, tc.want)
+			}
+		})
+	}
+	got, _, err := mh.messagePrompt(true, payload)
+	if err != nil || strings.Contains(got, "<system_instructions>") || !strings.Contains(got, "[Sender: unknown]") {
+		t.Errorf("got %q, %v", got, err)
+	}
+}
+
+func (p *agentProcess) followUpWith(t *testing.T, id string, offer *models.SlackToolsOffer) {
+	t.Helper()
+	p.handler.runTurn("j1", id, func(ctx context.Context) error {
+		return p.handler.handleUserMessage(ctx, models.BaseMessage{
+			ID: "msg_" + id, Type: models.MessageTypeUserMessage, Payload: models.UserMessagePayload{
+				JobID: "j1", ProcessedMessageID: id, Message: followUpText, SlackTools: offer,
+			},
+		})
+	})
+	p.waitForOutbox(t)
+}
+
+func TestFollowUpsInASlackSession(t *testing.T) {
+	p := bootSlackProcess(t, newSlackBackend(t))
+	p.startWith(t, slackOffer())
+	p.followUpWith(t, "cmsg_2", slackOffer())
+	p.followUpWith(t, "cmsg_3", nil)
+	p.followUpWith(t, "cmsg_4", nil)
+	_, continues := p.agent.runs()
+	if len(continues) != 3 {
+		t.Fatalf("%d follow-ups, want 3", len(continues))
+	}
+	if continues[0].slackServer != "nairi-slack" || continues[1].slackServer != "" || continues[2].slackServer != "" {
+		t.Errorf("follow-ups = %+v", continues)
+	}
+	for i, told := range []bool{false, true, false} {
+		if strings.Contains(continues[i].prompt, slackToolsGone) != told {
+			t.Errorf("follow-up %d is told that the tools are gone: want %v", i, told)
+		}
+	}
+}
+
+// A reminder comes after the turn's work, so what goes wrong there loses neither the session nor the answer.
+func TestAReminderThatFailsKeepsTheTurn(t *testing.T) {
+	for name, fail := range map[string]func(p *agentProcess) error{
+		"an error": func(*agentProcess) error { return errors.New("usage limit") },
+		"a stop": func(p *agentProcess) error {
+			p.handler.turns.Stop("j1")
+			return &core.ErrTurnStopped{}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := bootSlackProcess(t, newSlackBackend(t, "Use {{server}} now."))
+			var sessionDuringReminder string
+			p.agent.onRun = func(context.Context, string) error {
+				if len(p.agent.continues) == 0 {
+					return nil
+				}
+				job, _ := p.state.GetJobData("j1")
+				sessionDuringReminder = job.ClaudeSessionID
+				return fail(p)
+			}
+			p.startWith(t, slackOffer())
+			if job, _ := p.state.GetJobData("j1"); job == nil || job.ClaudeSessionID != "session-1" {
+				t.Errorf("job after the turn = %+v", job)
+			}
+			if sessionDuringReminder != "session-1" {
+				t.Errorf("session saved before the reminder = %q", sessionDuringReminder)
+			}
+			if name == "a stop" {
+				return
+			}
+			if reply := onlyReply(t, p.http.getCalls()); !reply.SlackTurnUnchecked || !strings.Contains(reply.Message, "the answer") {
+				t.Errorf("reply = %+v", reply)
+			}
+		})
 	}
 }

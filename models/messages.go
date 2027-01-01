@@ -99,7 +99,9 @@ type MessageAttachment struct {
 
 // PreviousMessage represents a message from the thread history
 type PreviousMessage struct {
-	Message     string              `json:"message"`
+	Message string `json:"message"`
+	// Sender says who wrote it, in a turn with the Slack tools.
+	Sender      string              `json:"sender,omitempty"`
 	Attachments []MessageAttachment `json:"attachments,omitempty"`
 }
 
@@ -129,9 +131,8 @@ type StartConversationPayload struct {
 // SlackToolsOffer is what the backend sends for a turn that may use the Slack MCP server. In its text
 // SlackToolsServerPlaceholder stands for the server's name.
 type SlackToolsOffer struct {
-	ServerName      string `json:"server_name"`
-	OtherServerName string `json:"other_server_name"` // used when the agent has a server called ServerName
-	Instructions    string `json:"instructions"`
+	ServerName   string `json:"server_name"`
+	Instructions string `json:"instructions"`
 }
 
 const SlackToolsServerPlaceholder = "{{server}}"
@@ -143,7 +144,8 @@ type SlackTurnCheckPayload struct {
 	SteeredMessageIDs  []string `json:"steered_message_ids,omitempty"`
 	// SteeredMsAgo is how long ago the agent read each of SteeredMessageIDs. An age, as clocks can differ.
 	SteeredMsAgo []int64 `json:"steered_ms_ago,omitempty"`
-	HasFiles           bool     `json:"has_files,omitempty"`
+	// NewestFileMsAgo is how long ago the agent saved the last file it sends with the turn, if there is any.
+	NewestFileMsAgo *int64 `json:"newest_file_ms_ago,omitempty"`
 }
 
 // MessageDeliverySteer asks for a message to join the running turn instead of waiting for its own.
@@ -183,8 +185,11 @@ type AssistantMessagePayload struct {
 	CacheWriteTokens *int64   `json:"cache_write_tokens,omitempty"`
 	Model            *string  `json:"model,omitempty"`
 	// SlackTools: the turn had the Slack tools, so Message is not posted and FileNotes is.
-	SlackTools bool   `json:"slack_tools,omitempty"`
-	FileNotes  string `json:"file_notes,omitempty"`
+	SlackTools bool `json:"slack_tools,omitempty"`
+	// SlackTurnUnchecked: such a turn ended before the agent could be reminded to answer. The backend then posts
+	// Message if the agent said nothing with the tools.
+	SlackTurnUnchecked bool   `json:"slack_turn_unchecked,omitempty"`
+	FileNotes          string `json:"file_notes,omitempty"`
 }
 
 // AddFileNotes tells people which files the reply does not have.

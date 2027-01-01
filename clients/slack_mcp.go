@@ -13,7 +13,7 @@ import (
 
 // SlackMCPAuthVariable carries the key of the turn's Slack MCP server, so it is in no command line or log.
 // Codex drops names with KEY, SECRET or TOKEN from its shell.
-const SlackMCPAuthVariable = "NAIRI_SLACK_MCP_AUTH"
+const SlackMCPAuthVariable = "NAIRI_SLACK_MCP_KEY"
 
 const openCodeConfigVariable = "OPENCODE_CONFIG_CONTENT"
 
@@ -33,13 +33,14 @@ func WithSlackMCP(ctx context.Context, server *SlackMCP) context.Context {
 	return context.WithValue(ctx, slackMCPKey{}, server)
 }
 
-func slackMCPFrom(ctx context.Context) *SlackMCP {
+// SlackMCPFrom is the server WithSlackMCP gave, or nil.
+func SlackMCPFrom(ctx context.Context) *SlackMCP {
 	server, _ := ctx.Value(slackMCPKey{}).(*SlackMCP)
 	return server
 }
 
 // HasSlackMCP reports whether the coding tool started with ctx can answer in Slack itself.
-func HasSlackMCP(ctx context.Context) bool { return slackMCPFrom(ctx) != nil }
+func HasSlackMCP(ctx context.Context) bool { return SlackMCPFrom(ctx) != nil }
 
 func (s *SlackMCP) headersWith(authorization string) map[string]string {
 	headers := maps.Clone(s.Headers)
@@ -49,7 +50,7 @@ func (s *SlackMCP) headersWith(authorization string) map[string]string {
 
 // ClaudeSlackMCPArgs adds the turn's Slack server to the ones in Claude Code's config.
 func ClaudeSlackMCPArgs(ctx context.Context) []string {
-	server := slackMCPFrom(ctx)
+	server := SlackMCPFrom(ctx)
 	if server == nil {
 		return nil
 	}
@@ -67,7 +68,7 @@ func ClaudeSlackMCPArgs(ctx context.Context) []string {
 
 // ClaudeSlackMCPAllowRule lets Claude Code call the tools outside bypass mode, where nobody answers a prompt.
 func ClaudeSlackMCPAllowRule(ctx context.Context) []string {
-	if server := slackMCPFrom(ctx); server != nil {
+	if server := SlackMCPFrom(ctx); server != nil {
 		return []string{"mcp__" + server.Name}
 	}
 	return nil
@@ -75,7 +76,7 @@ func ClaudeSlackMCPAllowRule(ctx context.Context) []string {
 
 // CodexSlackMCPArgs adds the turn's Slack server to the ones in Codex's config.
 func CodexSlackMCPArgs(ctx context.Context) []string {
-	server := slackMCPFrom(ctx)
+	server := SlackMCPFrom(ctx)
 	if server == nil {
 		return nil
 	}
@@ -97,7 +98,7 @@ func CodexSlackMCPArgs(ctx context.Context) []string {
 // withSlackMCP gives the coding tool the key of the turn's Slack server, and OpenCode the server itself: it takes
 // more config only from its environment.
 func withSlackMCP(ctx context.Context, name string, env []string) []string {
-	server := slackMCPFrom(ctx)
+	server := SlackMCPFrom(ctx)
 	if server == nil {
 		return env
 	}

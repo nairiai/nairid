@@ -333,6 +333,7 @@ func (mh *MessageHandler) failedTurnReplies(
 		AttachmentIDs:      outbound.AttachmentIDs,
 		SteeredMessageIDs:  answered[1:],
 		SlackTools:         slackTools,
+		SlackTurnUnchecked: slackTools,
 	}
 	answer.AddFileNotes(outbound.Notes)
 	return []any{

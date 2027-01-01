@@ -40,6 +40,14 @@ const (
 
 type agentRun struct {
 	prompt, systemPrompt, sessionID string
+	slackServer                     string // the name of the Slack MCP server the run got
+}
+
+func slackServerOf(ctx context.Context) string {
+	if server := clients.SlackMCPFrom(ctx); server != nil {
+		return server.Name
+	}
+	return ""
 }
 
 // recordingAgent finishes a turn at once, or fails it when told to, and records how it was run.
@@ -66,7 +74,7 @@ func (a *recordingAgent) StartNewConversationWithProgress(
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.starts = append(a.starts, agentRun{prompt: prompt, systemPrompt: systemPrompt})
+	a.starts = append(a.starts, agentRun{prompt: prompt, systemPrompt: systemPrompt, slackServer: slackServerOf(ctx)})
 	if err := a.runHook(ctx, workDir); err != nil {
 		return nil, err
 	}
@@ -82,7 +90,9 @@ func (a *recordingAgent) ContinueConversationWithProgress(
 ) (*services.CLIAgentResult, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.continues = append(a.continues, agentRun{prompt: prompt, systemPrompt: systemPrompt, sessionID: sessionID})
+	a.continues = append(a.continues, agentRun{
+		prompt: prompt, systemPrompt: systemPrompt, sessionID: sessionID, slackServer: slackServerOf(ctx),
+	})
 	if err := a.runHook(ctx, workDir); err != nil {
 		return nil, err
 	}
