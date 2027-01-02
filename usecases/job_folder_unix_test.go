@@ -54,7 +54,7 @@ func TestCleanupOrphanedJobFolders_NeverWaitsOnAFIFO(t *testing.T) {
 			finished := make(chan error, 1)
 			go func() { finished <- folders.CleanupOrphanedJobFolders() }()
 			select {
-			case <-finished:
+			case <-finished: //nolint:errcheck // only the timing matters here
 			case <-time.After(10 * time.Second):
 				if w, err := os.OpenFile(fifo, os.O_WRONLY, 0); err == nil {
 					_ = w.Close()

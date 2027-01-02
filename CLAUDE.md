@@ -77,7 +77,7 @@ The release process includes:
 - `NAIRI_API_KEY`: Required API key from the Nairi platform (legacy `EKSEC_API_KEY` still read)
 - `NAIRI_WS_API_URL`: Optional WebSocket URL (defaults to production; legacy `EKSEC_WS_API_URL` still read)
 - Git and GitHub CLI (`gh`) must be configured
-- Go 1.26 for building from source
+- Go 1.27 for building from source
 
 ## Security
 
