@@ -38,7 +38,7 @@ brew upgrade presmihaylov/taps/nairid
 
 ### From source
 
-You need Go 1.26:
+You need Go 1.27:
 
 ```bash
 git clone https://github.com/nairiai/nairid.git

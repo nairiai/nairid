@@ -351,7 +351,7 @@ func startNairid(t *testing.T, backendURL string, extraEnv ...string) *nairidPro
 	go func() { p.done <- cmd.Wait() }()
 	t.Cleanup(func() {
 		_ = cmd.Process.Kill()
-		<-p.done
+		<-p.done //nolint:errcheck // only waits for the process to end
 	})
 	return p
 }

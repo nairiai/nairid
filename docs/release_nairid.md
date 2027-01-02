@@ -4,7 +4,7 @@ This page describes how to release nairid: bump the version, update the changelo
 
 ## Prerequisites
 
-- Go 1.26 or newer (the exact version is in `go.mod`)
+- Go 1.27 or newer (the exact version is in `go.mod`)
 - GitHub CLI (`gh`), installed and logged in. Check with `gh auth status`
 - Write access to the nairiai/nairid repository, over SSH
 

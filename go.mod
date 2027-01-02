@@ -1,6 +1,6 @@
 module nairid
 
-go 1.26.12
+go 1.27.5
 
 require (
 	github.com/cenkalti/backoff/v4 v4.3.0
@@ -34,7 +34,7 @@ require (
 	github.com/quic-go/webtransport-go v0.14.0 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
-	github.com/xo/terminfo v1.3.1 // indirect
+	github.com/xo/terminfo v1.7.0 // indirect
 	github.com/zishang520/socket.io/parsers/socket/v3 v3.0.6 // indirect
 	github.com/zishang520/socket.io/servers/engine/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.62.0 // indirect

@@ -76,7 +76,7 @@ jobs:
         golines --max-len=120 --dry-run .
         
     - name: Run golangci-lint on eksecd
-      uses: golangci/golangci-lint-action@v9
+      uses: golangci/golangci-lint-action@v10
       with:
-        version: v2.12.2
+        version: v2.16.0
         args: --timeout=5m
